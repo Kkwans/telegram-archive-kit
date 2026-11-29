@@ -1,8 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { AlertCircle, ArrowDownUp, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
+import { refreshOnlineChats, reuseOnlineChats } from "./onlineChatsCache";
 import { call } from "./rpc";
 import { Select } from "./Select";
 import type { Bootstrap, OnlineChat, OnlineChats, TaskInfo } from "./types";
@@ -19,9 +20,16 @@ const SCOPE_OPTIONS = [
 ];
 const ARCHIVE_FILTERS = [
   ...ONLINE_CHAT_FILTERS.map(({ key, label }) => ({ value: key, label: key === "all" ? "全部聊天" : label })),
-  { value: "owned", label: "我拥有的聊天" },
+  { value: "owned", label: "我拥有的" },
 ];
 type ArchiveChatFilter = OnlineChatFilter | "owned";
+type ArchiveChatSort = "recent" | "name" | "name-desc" | "archived";
+const ARCHIVE_SORT_OPTIONS = [
+  { value: "recent", label: "最近活跃" },
+  { value: "name", label: "名称 A–Z" },
+  { value: "name-desc", label: "名称 Z–A" },
+  { value: "archived", label: "最近归档" },
+];
 const MEDIA = [
   { kind: "image", label: "图片", icon: Image }, { kind: "video", label: "视频", icon: Video },
   { kind: "audio", label: "音频", icon: Music }, { kind: "file", label: "文件", icon: FileText },
@@ -603,6 +611,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
   const [anchorPeer, setAnchorPeer] = useState("");
   const [folderId, setFolderId] = useState<number | null>(null);
   const [onlySelected, setOnlySelected] = useState(false);
+  const [sort, setSort] = useState<ArchiveChatSort>("recent");
   const [chatPage, setChatPage] = useState(1);
   const chatList = useRef<HTMLDivElement>(null);
   const [online, setOnline] = useState<OnlineChats | null>(null);
@@ -645,29 +654,33 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
 
   useEffect(() => {
     if (!canFetchChats) { setOnline(null); setLoading(false); setChatError(""); return; }
-    const controller = new AbortController();
-    const { signal } = controller;
-    let live = false;
+    let cancelled = false;
+    const force = refreshSeq > 0;
     setLoading(true);
     setChatError("");
-    void call<OnlineChats | null>("onlineChatsCached", undefined, signal).then((cached) => {
-      if (!signal.aborted && !live && cached?.chats?.length) setOnline(cached);
-    }).catch(() => undefined);
-    void Promise.resolve().then(async () => {
-      if (signal.aborted) return;
+    void (async () => {
+      let cached: OnlineChats | null = null;
+      try { cached = await call<OnlineChats | null>("onlineChatsCached"); } catch { /* refresh without a local snapshot */ }
+      if (cancelled) return;
+      const snapshot = reuseOnlineChats(cached);
+      if (snapshot) setOnline(snapshot);
+      if (snapshot?.chats.length && !force) {
+        setLoading(false);
+        return;
+      }
       try {
-        const next = await call<OnlineChats>("onlineChats", { timeout: 35 }, signal);
-        if (signal.aborted) return;
-        live = true;
-        if (!next.error || next.chats?.length) setOnline(next);
+        const key = snapshot?.accountKey ?? `${boot?.configPath ?? ""}|${initialLibrary.key ?? ""}`;
+        const next = await refreshOnlineChats(key);
+        if (cancelled) return;
+        setOnline(next);
         if (next.error) setChatError(next.error);
       } catch (e) {
-        if (!signal.aborted) setChatError((e as Error).message);
+        if (!cancelled) setChatError((e as Error).message);
       } finally {
-        if (!signal.aborted) setLoading(false);
+        if (!cancelled) setLoading(false);
       }
-    });
-    return () => controller.abort();
+    })();
+    return () => { cancelled = true; };
   }, [canFetchChats, refreshSeq]);
 
   const allChats = useMemo<Array<Omit<OnlineChat, "id" | "hasPhoto"> & { id?: number }>>(() => {
@@ -681,11 +694,18 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
     ...ARCHIVE_FILTERS,
     ...(online?.folders ?? []).map((folder) => ({ value: `folder:${folder.id}`, label: `分组 · ${folder.title}` })),
   ], [online?.folders]);
-  const visible = useMemo(() => allChats.filter((chat) =>
-    (!onlySelected || selected.has(chat.peer)) &&
-    (folderPeers ? folderPeers.has(chat.peer) : filter === "owned" ? onlineChatOwnership(chat) === "owned" : matchesOnlineChatFilter(chat, filter)) &&
-    matchesOnlineChatSearch(chat, queryValue)
-  ), [allChats, onlySelected, selected, filter, folderPeers, queryValue]);
+  const visible = useMemo(() => {
+    const filtered = allChats.filter((chat) =>
+      (!onlySelected || selected.has(chat.peer)) &&
+      (folderPeers ? folderPeers.has(chat.peer) : filter === "owned" ? onlineChatOwnership(chat) === "owned" : matchesOnlineChatFilter(chat, filter)) &&
+      matchesOnlineChatSearch(chat, queryValue)
+    );
+    const byName = (a: (typeof allChats)[number], b: (typeof allChats)[number]) => a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+    if (sort === "name") return filtered.sort(byName);
+    if (sort === "name-desc") return filtered.sort((a, b) => byName(b, a));
+    if (sort === "archived") return filtered.sort((a, b) => (Date.parse(b.localUpdatedAt || "") || 0) - (Date.parse(a.localUpdatedAt || "") || 0));
+    return filtered.sort((a, b) => (b.lastDate || 0) - (a.lastDate || 0));
+  }, [allChats, onlySelected, selected, filter, folderPeers, queryValue, sort]);
   const pages = Math.max(1, Math.ceil(visible.length / CHAT_PAGE_SIZE));
   const page = Math.min(chatPage, pages);
   const firstChat = (page - 1) * CHAT_PAGE_SIZE;
@@ -693,7 +713,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
   const filtered = !!query || filter !== "all" || !!activeFolder || onlySelected;
   useLayoutEffect(() => {
     if (chatList.current) chatList.current.scrollTop = 0;
-  }, [page, queryValue, filter, activeFolder?.id, onlySelected]);
+  }, [page, queryValue, filter, activeFolder?.id, onlySelected, sort]);
 
   const changeFilter = (value: string) => {
     setFolderId(online?.folders?.find((folder) => value === `folder:${folder.id}`)?.id ?? null);
@@ -701,7 +721,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
     setChatPage(1);
   };
 
-  useEffect(() => setAnchorPeer(""), [queryValue, filter, activeFolder?.id, onlySelected]);
+  useEffect(() => setAnchorPeer(""), [queryValue, filter, activeFolder?.id, onlySelected, sort]);
 
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((prev) => ({ ...prev, [key]: value }));
   const setChatsSelected = (chats: Array<(typeof allChats)[number]>, checked: boolean) => setDraft((prev) => {
@@ -773,17 +793,21 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
                 const ChatIcon = chat.type === "channel" ? Megaphone : chat.type === "group" ? UsersRound : MessageCircle;
                 return <button className="plan-chat-option" type="button" key={chat.peer} aria-pressed={checked} onClick={(event) => chooseChat(chat, event)}>
                   <span className="plan-chat-symbol"><ChatIcon size={15} /></span>
-                  <span className="plan-chat-identity"><b data-tip={chat.name}>{chat.name}</b><span className="plan-chat-subline"><span className="plan-chat-username">{onlineChatTypeMeta(chat.type).label}{chat.username ? ` · @${chat.username}` : ""}</span>{(planOwners[chat.peer]?.length ?? 0) > 0 && <span className="plan-chat-owners" data-tip={`归属计划：${planOwners[chat.peer].join("、")}`}>计划 · {planOwners[chat.peer].join("、")}</span>}</span></span>
-                  {(chat.archivedLocally || chat.localSlug) && <span className="plan-chat-local"><CheckCircle2 size={12} /> 已归档</span>}
+                  <span className="plan-chat-identity"><b data-tip={chat.name}>{chat.name}</b><span className="plan-chat-subline"><span className="plan-chat-username">{onlineChatTypeMeta(chat.type).label}{chat.username ? ` · @${chat.username}` : ""}</span></span></span>
+                  <span className="plan-chat-flags">
+                    {(chat.archivedLocally || chat.localSlug) && <span className="plan-chat-local"><CheckCircle2 size={12} /> 已归档</span>}
+                    {(planOwners[chat.peer]?.length ?? 0) > 0 && <span className="plan-chat-owners" data-tip={`归属计划：${planOwners[chat.peer].join("、")}`}>计划 · {planOwners[chat.peer].join("、")}</span>}
+                  </span>
                   <span className="plan-chat-selected" aria-hidden="true">{checked && <><Check size={12} />已选</>}</span>
                 </button>;
               }) : <p className="plan-chat-empty">{!hasSession ? "登录后选择要同步的聊天。" : onlySelected ? "没有符合条件的已选聊天。" : "没有找到符合条件的聊天。"}</p>}
             </div>
             <div className="plan-chat-list-footer">
-              <span aria-live="polite">{loading ? "正在刷新聊天…" : pages > 1 ? `${firstChat + 1}–${firstChat + pageChats.length} / ${visible.length.toLocaleString()} 个聊天` : `${visible.length} 个结果`}</span>
+              <span className="plan-chat-result-count" aria-live="polite">{loading && !online ? "正在读取聊天…" : pages > 1 ? `${firstChat + 1}–${firstChat + pageChats.length} / ${visible.length.toLocaleString()} 个聊天` : `${visible.length} 个结果`}</span>
               <div className="plan-chat-list-actions">
+                <div className="plan-chat-sort"><ArrowDownUp size={13} /><Select value={sort} options={ARCHIVE_SORT_OPTIONS} ariaLabel="聊天排序" disabled={saving} onChange={(value) => { setSort(value as ArchiveChatSort); setChatPage(1); }} /></div>
                 <button type="button" className="btn sm ghost plan-select-all" aria-pressed={allVisibleSelected} disabled={!visible.length} onClick={toggleAllVisible}><ListChecks size={14} />{allVisibleSelected ? "取消全选当前列表" : "全选当前列表"}</button>
-                {filtered && <button type="button" className="plan-text-button" onClick={() => { setQuery(""); changeFilter("all"); setOnlySelected(false); }}>清除筛选</button>}
+                {filtered && <button type="button" className="btn sm ghost" onClick={() => { setQuery(""); changeFilter("all"); setOnlySelected(false); }}>清除筛选</button>}
                 {pages > 1 && <div className="plan-chat-pagination" aria-label="聊天列表分页">
                   <button type="button" className="icon-btn" aria-label="上一页聊天" data-tip="上一页聊天" disabled={page <= 1} onClick={() => setChatPage(page - 1)}><ChevronLeft size={15} /></button>
                   <span aria-label={`第 ${page} 页，共 ${pages} 页`}>{page} / {pages}</span>

@@ -437,6 +437,7 @@ export interface OnlineChats {
   chats: OnlineChat[];
   folders?: OnlineFolder[];
   fetchedAt: number;
+  accountKey?: string;
   source?: string;
   error?: string;
 }

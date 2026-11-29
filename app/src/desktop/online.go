@@ -68,11 +68,12 @@ type OnlineFolder struct {
 }
 
 type OnlineChatsDTO struct {
-	Chats     []OnlineChat   `json:"chats"`
-	Folders   []OnlineFolder `json:"folders,omitempty"`
-	FetchedAt int64          `json:"fetchedAt"`
-	Source    string         `json:"source,omitempty"`
-	Error     string         `json:"error,omitempty"`
+	Chats      []OnlineChat   `json:"chats"`
+	Folders    []OnlineFolder `json:"folders,omitempty"`
+	FetchedAt  int64          `json:"fetchedAt"`
+	AccountKey string         `json:"accountKey,omitempty"`
+	Source     string         `json:"source,omitempty"`
+	Error      string         `json:"error,omitempty"`
 }
 
 type avatarRef struct {
@@ -695,10 +696,12 @@ func mediaLabel(kind string) string {
 func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 	info := b.facade.AccountInfo()
 	ns := info.Namespace
+	accountKey := profileKey(ns)
 	settings := b.facade.GetSettings()
 	if b.facade.Running() {
 		if cached := b.online.Cached(ns); cached != nil {
 			cached.Error = "下载任务正在运行，显示上次在线快照"
+			cached.AccountKey = accountKey
 			b.annotateOnlineLocal(cached)
 			return *cached, nil
 		}
@@ -707,6 +710,7 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 	if !info.HasSessionFile {
 		if cached := b.online.Cached(ns); cached != nil {
 			cached.Error = "当前 Telegram 会话不可用，显示上次保存的聊天列表"
+			cached.AccountKey = accountKey
 			b.annotateOnlineLocal(cached)
 			return *cached, nil
 		}
@@ -717,6 +721,7 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 		if cached := b.online.Cached(ns); cached != nil {
 			_, message := classifyProfileError(err)
 			cached.Error = "在线列表刷新失败，显示上次快照：" + message
+			cached.AccountKey = accountKey
 			b.annotateOnlineLocal(cached)
 			return *cached, nil
 		}
@@ -738,6 +743,7 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 		}
 	}
 	b.annotateOnlineLocal(&dto)
+	dto.AccountKey = accountKey
 	b.online.saveCache(ns, dto)
 	return dto, nil
 }
@@ -747,6 +753,7 @@ func (b *Bridge) OnlineChatsCached() *OnlineChatsDTO {
 	if cached == nil {
 		return nil
 	}
+	cached.AccountKey = profileKey(b.facade.AccountInfo().Namespace)
 	b.annotateOnlineLocal(cached)
 	return cached
 }

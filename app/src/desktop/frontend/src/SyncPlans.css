@@ -214,21 +214,29 @@
 #task-plans .plan-chat-skeleton > div { justify-content: flex-start; gap: 8px; padding-inline: 8px; }
 #task-plans .plan-chat-list .plan-chat-empty { margin: auto 0; }
 #task-plans .plan-editor-grid:has(.plan-content-choice input[value="messages"]:checked) .plan-chat-list { flex-basis: 132px; }
-#task-plans .plan-chat-option { min-height: 45px; padding: 5px 8px; }
-#task-plans .plan-chat-symbol { display: grid; place-items: center; flex: none; width: 29px; height: 29px; border-radius: 6px; background: var(--surface-3); color: var(--muted); }
+#task-plans .plan-chat-option { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(76px, auto) 24px; column-gap: 9px; row-gap: 0; align-items: center; min-height: 50px; padding: 6px 8px; }
+#task-plans .plan-chat-symbol { grid-column: 1; grid-row: 1 / span 2; display: grid; place-items: center; width: 29px; height: 29px; border-radius: 6px; background: var(--surface-3); color: var(--muted); }
 #task-plans .plan-chat-option[aria-pressed="true"] .plan-chat-symbol { background: var(--surface); color: var(--accent); }
-#task-plans .plan-chat-identity { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
-#task-plans .plan-chat-identity > b { font-size: 13px; font-weight: 650; }
-#task-plans .plan-chat-subline { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+#task-plans .plan-chat-identity { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+#task-plans .plan-chat-identity > b { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
+#task-plans .plan-chat-subline { display: flex; align-items: center; min-width: 0; width: 100%; }
 #task-plans .plan-chat-username { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--faint); }
-.plan-chat-owners { margin-left: auto; max-width: 58%; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 10.5px; }
-#task-plans .plan-chat-selected { min-width: 39px; font-size: 11px; }
-#task-plans .plan-chat-list-footer { display: flex; justify-content: space-between; align-items: center; min-height: 28px; gap: 10px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
-#task-plans .plan-chat-list-actions, #task-plans .plan-chat-pagination { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-#task-plans .plan-select-all { height: 28px; padding-inline: 8px; font-size: 11.5px; white-space: nowrap; }
-#task-plans .plan-chat-pagination { font-variant-numeric: tabular-nums; white-space: nowrap; }
-#task-plans .plan-chat-pagination .icon-btn { width: 28px; height: 28px; }
-#task-plans .plan-chat-pagination .icon-btn:disabled { opacity: .5; cursor: not-allowed; }
+#task-plans .plan-chat-flags { grid-column: 3; grid-row: 1 / span 2; display: grid; grid-template-rows: 18px 18px; gap: 2px; justify-items: end; min-width: 76px; max-width: 150px; }
+#task-plans .plan-chat-local { grid-row: 1; display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; color: var(--ok); font-size: 10.5px; white-space: nowrap; }
+#task-plans .plan-chat-owners { grid-row: 2; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); font-size: 10.5px; text-align: right; }
+#task-plans .plan-chat-selected { grid-column: 4; grid-row: 1 / span 2; display: inline-flex; align-items: center; justify-content: flex-end; min-width: 24px; color: var(--accent); font-size: 11px; font-weight: 650; white-space: nowrap; }
+#task-plans .plan-chat-list-footer { display: flex; justify-content: space-between; align-items: center; min-height: 38px; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; flex-wrap: wrap; }
+#task-plans .plan-chat-result-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+#task-plans .plan-chat-list-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+#task-plans .plan-chat-list-actions > .btn { height: 28px; padding-inline: 7px; font-size: 11px; white-space: nowrap; }
+#task-plans .plan-chat-sort { display: flex; align-items: center; gap: 4px; height: 28px; padding-left: 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); }
+#task-plans .plan-chat-sort .ui-select { width: 96px; min-width: 0; }
+#task-plans .plan-chat-sort .ui-select-btn { height: 26px; padding: 0 6px 0 2px; border: 0; background: transparent; font-size: 11px; }
+#task-plans .plan-chat-sort .ui-select-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#task-plans .plan-chat-pagination { display: flex; align-items: center; gap: 0; height: 28px; padding: 1px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#task-plans .plan-chat-pagination > span { min-width: 38px; text-align: center; font-size: 11px; }
+#task-plans .plan-chat-pagination .icon-btn { width: 26px; height: 24px; border: 0; background: transparent; }
+#task-plans .plan-chat-pagination .icon-btn:disabled { opacity: .4; cursor: not-allowed; }
 #task-plans .plan-scope-section { display: grid; grid-template-columns: minmax(0,1fr) 148px; gap: 8px 12px; align-items: center; padding: 10px var(--editor-pad); }
 #task-plans .plan-scope-section h2 { margin: 0; font-size: 14px; }
 #task-plans .plan-scope-section p { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
