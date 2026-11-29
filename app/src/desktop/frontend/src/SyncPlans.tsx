@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video, X } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
@@ -689,6 +689,10 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
     return [...chats, ...draft.targets.filter((target) => !known.has(target.peer)).map((target) => ({ peer: target.peer, name: target.name || target.peer, type: "", username: "", localSlug: target.slug }))];
   }, [online?.chats, draft.targets]);
   const activeFolder = online?.folders?.find((folder) => folder.id === folderId);
+  const selectedChats = useMemo(() => {
+    const byPeer = new Map(allChats.map((chat) => [chat.peer, chat]));
+    return draft.targets.map((target) => ({ target, chat: byPeer.get(target.peer) }));
+  }, [allChats, draft.targets]);
   const folderPeers = useMemo(() => activeFolder ? new Set(activeFolder.peers) : null, [activeFolder]);
   const filterOptions = useMemo(() => [
     ...ARCHIVE_FILTERS,
@@ -745,6 +749,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
   const visibleSelected = visible.filter((chat) => selected.has(chat.peer)).length;
   const allVisibleSelected = visible.length > 0 && visibleSelected === visible.length;
   const toggleAllVisible = () => setChatsSelected(visible, !allVisibleSelected);
+  const removeChat = (peer: string) => setDraft((prev) => ({ ...prev, targets: prev.targets.filter(({ peer: current }) => current !== peer) }));
   const canSave = !libraryChanged && !!draft.name.trim() && validTime && validDays && draft.targets.length > 0 && (!mediaEnabled || draft.mediaKinds.length > 0) && (!!plan || hasSession);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -781,6 +786,20 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
         <section className="panel plan-form-panel plan-chat-panel">
           <div className="plan-form-section">
             <div className="plan-field-heading"><h2>归档对象</h2><span className="plan-selected-count" aria-live="polite">已选 <b>{draft.targets.length}</b> 个</span></div>
+            {selectedChats.length > 0 && <section className="plan-selected-chats" aria-label="已选聊天">
+              <div className="plan-selected-chats-head"><b>已选聊天</b><small>点击 × 从计划中移除</small></div>
+              <div className="plan-selected-chat-list">
+                {selectedChats.map(({ target, chat }) => {
+                  const name = chat?.name || target.name || target.peer;
+                  const ChatIcon = chat?.type === "channel" ? Megaphone : chat?.type === "group" ? UsersRound : MessageCircle;
+                  return <span className="plan-selected-chat" key={target.peer}>
+                    <ChatIcon size={12} aria-hidden="true" />
+                    <b data-tip={name}>{name}</b>
+                    <button type="button" aria-label={`从计划中移除 ${name}`} data-tip="从计划中移除" onClick={() => removeChat(target.peer)}><X size={12} /></button>
+                  </span>;
+                })}
+              </div>
+            </section>}
             <div className="plan-chat-toolbar">
               <label className="task-search"><Search size={14} /><input type="search" aria-label="搜索聊天" placeholder="搜索名称、用户名或 ID" value={query} onChange={(event) => { setQuery(event.target.value); setChatPage(1); }} /></label>
               <Select value={activeFolder ? `folder:${activeFolder.id}` : filter} options={filterOptions} ariaLabel="筛选归档对象" onChange={changeFilter} disabled={saving} />
