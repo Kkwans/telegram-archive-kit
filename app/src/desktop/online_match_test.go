@@ -46,3 +46,30 @@ func TestAnnotateOnlineLocalClearsPreviousLibrary(t *testing.T) {
 		t.Fatalf("unexpected chat after checking an empty library: %+v", got)
 	}
 }
+
+func TestOnlineChatsCachedKeepsSnapshotWithoutLibraryScan(t *testing.T) {
+	t.Setenv("TAK_CONFIG_DIR", t.TempDir())
+	t.Setenv("TAK_LIBRARY_ROOT", t.TempDir())
+	facade, err := takapp.OpenFacade()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer facade.Shutdown()
+	bridge := NewBridge(facade)
+	bridge.online.saveCache(facade.TdlNamespace(), OnlineChatsDTO{
+		Chats: []OnlineChat{{
+			ID: 10, Name: "cached", ArchivedLocally: true, LocalSlug: "saved",
+		}},
+		FetchedAt: 1,
+	})
+	cached := bridge.OnlineChatsCached()
+	if cached == nil || len(cached.Chats) != 1 {
+		t.Fatalf("cached snapshot = %+v", cached)
+	}
+	if got := cached.Chats[0]; !got.ArchivedLocally || got.LocalSlug != "saved" {
+		t.Fatalf("cached local flags were changed by a library scan: %+v", got)
+	}
+	if cached.AccountKey == "" {
+		t.Fatal("cached snapshot must identify its account")
+	}
+}

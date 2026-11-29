@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowDownUp, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, ListFilter, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
@@ -785,6 +785,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
               <label className="task-search"><Search size={14} /><input type="search" aria-label="搜索聊天" placeholder="搜索名称、用户名或 ID" value={query} onChange={(event) => { setQuery(event.target.value); setChatPage(1); }} /></label>
               <Select value={activeFolder ? `folder:${activeFolder.id}` : filter} options={filterOptions} ariaLabel="筛选归档对象" onChange={changeFilter} disabled={saving} />
               <button type="button" className="btn sm plan-pick" aria-pressed={onlySelected} onClick={() => { setOnlySelected((value) => !value); setChatPage(1); }}><ListFilter size={14} /> 仅看已选</button>
+              <button type="button" className="btn sm ghost plan-select-all" aria-pressed={allVisibleSelected} disabled={!visible.length} onClick={toggleAllVisible}><ListChecks size={14} />{allVisibleSelected ? "取消全选" : "全选"}</button>
               <button type="button" className="icon-btn" aria-label="刷新聊天" data-tip="刷新聊天" disabled={!canFetchChats || loading} onClick={() => setRefreshSeq((value) => value + 1)}><RefreshCw size={14} className={loading ? "spin" : ""} /></button>
             </div>
             <div className="plan-chat-list" aria-label="可选择的聊天" ref={chatList}>
@@ -805,8 +806,7 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
             <div className="plan-chat-list-footer">
               <span className="plan-chat-result-count" aria-live="polite">{loading && !online ? "正在读取聊天…" : pages > 1 ? `${firstChat + 1}–${firstChat + pageChats.length} / ${visible.length.toLocaleString()} 个聊天` : `${visible.length} 个结果`}</span>
               <div className="plan-chat-list-actions">
-                <div className="plan-chat-sort"><ArrowDownUp size={13} /><Select value={sort} options={ARCHIVE_SORT_OPTIONS} ariaLabel="聊天排序" disabled={saving} onChange={(value) => { setSort(value as ArchiveChatSort); setChatPage(1); }} /></div>
-                <button type="button" className="btn sm ghost plan-select-all" aria-pressed={allVisibleSelected} disabled={!visible.length} onClick={toggleAllVisible}><ListChecks size={14} />{allVisibleSelected ? "取消全选当前列表" : "全选当前列表"}</button>
+                <div className="plan-chat-sort"><Select value={sort} options={ARCHIVE_SORT_OPTIONS} ariaLabel="聊天排序" disabled={saving} onChange={(value) => { setSort(value as ArchiveChatSort); setChatPage(1); }} /></div>
                 {filtered && <button type="button" className="btn sm ghost" onClick={() => { setQuery(""); changeFilter("all"); setOnlySelected(false); }}>清除筛选</button>}
                 {pages > 1 && <div className="plan-chat-pagination" aria-label="聊天列表分页">
                   <button type="button" className="icon-btn" aria-label="上一页聊天" data-tip="上一页聊天" disabled={page <= 1} onClick={() => setChatPage(page - 1)}><ChevronLeft size={15} /></button>

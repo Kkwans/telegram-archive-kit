@@ -52,6 +52,12 @@ func (a *App) hasSessionFile() bool {
 	return err == nil && !st.IsDir()
 }
 
+func (f *Facade) TdlNamespace() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.a.tdlNamespace()
+}
+
 func (f *Facade) AccountInfo() AccountInfoDTO {
 	file := f.a.tdlSessionFile()
 	running := isTdlRunning()

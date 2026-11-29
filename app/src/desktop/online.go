@@ -749,12 +749,14 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 }
 
 func (b *Bridge) OnlineChatsCached() *OnlineChatsDTO {
-	cached := b.online.Cached(b.facade.AccountInfo().Namespace)
+	ns := b.facade.TdlNamespace()
+	cached := b.online.Cached(ns)
 	if cached == nil {
 		return nil
 	}
-	cached.AccountKey = profileKey(b.facade.AccountInfo().Namespace)
-	b.annotateOnlineLocal(cached)
+	cached.AccountKey = profileKey(ns)
+	// Local flags belong to the saved snapshot; scanning the library here would
+	// turn a cache read into a full archive scan.
 	return cached
 }
 
