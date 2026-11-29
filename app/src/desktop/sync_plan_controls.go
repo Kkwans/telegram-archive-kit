@@ -88,6 +88,7 @@ func (s *SyncPlanService) snapshot() SyncPlanSnapshot {
 	now := s.now()
 	for _, record := range s.state.Plans {
 		plan := cloneSyncPlan(record.SyncPlan)
+		plan.Revision = record.Revision
 		if plan.Enabled {
 			due, next := syncPlanSlots(plan.Schedule, record.EligibleAt, record.LastSlot, now)
 			plan.NextRunAt = next.at
@@ -115,6 +116,7 @@ func (s *SyncPlanService) snapshot() SyncPlanSnapshot {
 	}
 	for i := len(s.state.Runs) - 1; i >= 0; i-- {
 		run := s.state.Runs[i].SyncPlanRun
+		run.Revision = s.state.Runs[i].Revision
 		run.Targets = slices.Clone(run.Targets)
 		out.Runs = append(out.Runs, run)
 	}

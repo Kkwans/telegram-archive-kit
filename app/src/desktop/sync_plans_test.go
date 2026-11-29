@@ -340,6 +340,42 @@ func TestSyncPlanRetryKeepsCheckpointAndCompletedTargets(t *testing.T) {
 	}
 }
 
+func TestSyncPlanSnapshotRevisionsDriveRunAction(t *testing.T) {
+	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
+	s := syncTestService(t, t.TempDir(), &now, SyncPlanHooks{Execute: func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint, func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+		return SyncPlanTargetResult{Cursor: 8}, nil
+	}})
+	draft := syncTestDraft()
+	if err := s.save(t.Context(), draft, true); err != nil {
+		t.Fatal(err)
+	}
+	syncTestRun(t, s)
+	snap := s.snapshot()
+	initialRevision := snap.Plans[0].Revision
+	if initialRevision == 0 || snap.Runs[0].Revision != initialRevision {
+		t.Fatalf("initial revisions = plan %d, run %d", snap.Plans[0].Revision, snap.Runs[0].Revision)
+	}
+	draft.ID = snap.Plans[0].ID
+	draft.FirstScope = "all"
+	if err := s.save(t.Context(), draft, false); err != nil {
+		t.Fatal(err)
+	}
+	snap = s.snapshot()
+	if snap.Plans[0].Revision != initialRevision+1 || snap.Runs[0].Revision != initialRevision {
+		t.Fatalf("edited revisions = plan %d, run %d", snap.Plans[0].Revision, snap.Runs[0].Revision)
+	}
+	if err := s.control("syncPlanRetry", snap.Plans[0].ID); err == nil {
+		t.Fatal("retry accepted a run from the previous plan revision")
+	}
+	if err := s.control("syncPlanRunNow", snap.Plans[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	snap = s.snapshot()
+	if len(snap.Runs) != 2 || snap.Runs[0].Revision != initialRevision+1 {
+		t.Fatalf("new run revisions = %+v", snap.Runs)
+	}
+}
+
 func TestSyncPlanRetriesAreBoundedPerTargetAcrossRestart(t *testing.T) {
 	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()

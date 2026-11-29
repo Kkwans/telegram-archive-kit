@@ -92,6 +92,7 @@ type SyncPlan struct {
 	MaxRetries     *int             `json:"maxRetries,omitempty"`
 	Targets        []SyncPlanTarget `json:"targets"`
 	CreatedAt      int64            `json:"createdAt"`
+	Revision       uint64           `json:"revision"`
 	NextRunAt      time.Time        `json:"nextRunAt,omitzero"`
 	State          string           `json:"state"`
 	BlockedReason  string           `json:"blockedReason,omitempty"`
@@ -154,6 +155,7 @@ type SyncPlanRun struct {
 	ScheduledAt   time.Time           `json:"scheduledAt,omitzero"`
 	StartedAt     time.Time           `json:"startedAt,omitzero"`
 	FinishedAt    time.Time           `json:"finishedAt,omitzero"`
+	Revision      uint64              `json:"revision"`
 	RetryAt       time.Time           `json:"retryAt,omitzero"`
 	BlockedReason string              `json:"blockedReason,omitempty"`
 	Message       string              `json:"message,omitempty"`
