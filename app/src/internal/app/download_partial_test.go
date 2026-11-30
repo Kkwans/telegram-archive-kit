@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestScheduledNetworkFailureDoesNotBypassStallHandling(t *testing.T) {
+	only := map[string]bool{"42": true}
+	if !scheduledNetworkFailure(only, &TdlFailure{Kind: tdlFailureNetwork}) {
+		t.Fatal("ordinary scheduled network failures must return to the scheduler")
+	}
+	if scheduledNetworkFailure(only, &TdlFailure{Kind: tdlFailureNetwork, Stalled: true, ActiveIDs: []string{"42"}}) {
+		t.Fatal("scheduled stalled files must use defer-and-continue handling")
+	}
+	if scheduledNetworkFailure(nil, &TdlFailure{Kind: tdlFailureNetwork, Stalled: true}) {
+		t.Fatal("interactive stalled files must use defer-and-continue handling")
+	}
+	if scheduledNetworkFailure(only, &TdlFailure{Kind: tdlFailureAuth}) {
+		t.Fatal("authorization failures must not be treated as transient network failures")
+	}
+}
+
 func TestPartialBelowThreshold(t *testing.T) {
 	cases := []struct {
 		plan, done int

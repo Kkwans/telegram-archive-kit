@@ -573,6 +573,10 @@ func (a *App) downloadMissing(ctx context.Context, slug, jsonPath string, pass i
 	return a.downloadMissingWithin(ctx, slug, jsonPath, pass, globalEngineRestarts, ui, nil)
 }
 
+func scheduledNetworkFailure(only map[string]bool, failure *TdlFailure) bool {
+	return only != nil && failure != nil && failure.Kind == tdlFailureNetwork && !failure.Stalled
+}
+
 func (a *App) downloadMissingWithin(ctx context.Context, slug, jsonPath string, pass int, globalEngineRestarts *int, ui downloadUI, only map[string]bool) error {
 	if err := a.guardWritable(); err != nil {
 		return err
@@ -783,8 +787,9 @@ func (a *App) downloadMissingWithin(ctx context.Context, slug, jsonPath string, 
 		if failure.Kind == tdlFailureAuth || failure.Kind == tdlFailureContent || failure.Kind == tdlFailureBusy {
 			return failure
 		}
-		if only != nil && failure.Kind == tdlFailureNetwork {
-			// The scheduler owns connection retries for an unattended run.
+		if scheduledNetworkFailure(only, failure) {
+			// The scheduler owns connection retries for an unattended run, but
+			// stalled files still need the normal defer-and-continue path below.
 			return failure
 		}
 		if failure.Stalled && len(failure.ActiveIDs) > 0 {
