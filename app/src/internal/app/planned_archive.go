@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"telegramarchivekit/internal/platform"
 )
@@ -28,6 +29,13 @@ type PlannedArchiveResult struct {
 	Slug    string
 	Pending []string
 }
+
+const (
+	plannedArchiveScanTimeout  = 5 * time.Minute
+	plannedArchiveBuildTimeout = 30 * time.Minute
+)
+
+var ErrPlanArchiveTimeout = errors.New("档案库操作超时")
 
 func (a *App) planWorkspace(chat Chat) (string, bool) {
 	for _, meta := range a.listWorkspaces() {
@@ -155,9 +163,11 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	task.setSlug(result.Slug)
 
 	if len(input.MediaKinds) > 0 {
-		result.Pending, err = a.plannedMissingIDs(result.Slug, input)
+		scanCtx, cancelScan := context.WithTimeout(ctx, plannedArchiveScanTimeout)
+		result.Pending, err = a.plannedMissingIDsContext(scanCtx, result.Slug, input)
+		cancelScan()
 		if err != nil {
-			return result, err
+			return result, plannedArchiveTimeoutError(err)
 		}
 	}
 	if err = committed(result); err != nil {
@@ -165,10 +175,12 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	build := func() error {
 		rep.Phase(ctx, "build", "正在更新网页", name)
-		_, e := a.buildWorkspaceModeWithProgressCtx(ctx, result.Slug, true, func(p OperationProgress) {
+		buildCtx, cancelBuild := context.WithTimeout(ctx, plannedArchiveBuildTimeout)
+		defer cancelBuild()
+		_, e := a.buildWorkspaceModeWithProgressCtx(buildCtx, result.Slug, true, func(p OperationProgress) {
 			f.send("tak:operation", OperationDTO{OpID: op.id, Phase: "build", Stage: p.Stage, Detail: p.Detail, Current: p.Current, Total: p.Total, Unit: p.Unit})
 		})
-		return e
+		return plannedArchiveTimeoutError(e)
 	}
 	if input.Source != "" || input.Rebuild {
 		if err = build(); err != nil {
@@ -182,9 +194,11 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	for _, id := range result.Pending {
 		only[id] = true
 	}
-	_, path, err := a.generateMissingWithin(result.Slug, only)
+	scanCtx, cancelScan := context.WithTimeout(ctx, plannedArchiveScanTimeout)
+	_, path, err := a.generateMissingWithinContext(scanCtx, result.Slug, only)
+	cancelScan()
 	if err != nil || path == "" {
-		return result, err
+		return result, plannedArchiveTimeoutError(err)
 	}
 	mediaPlan, err := loadDownloadPlan(path)
 	if err != nil {
@@ -203,9 +217,11 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	// The persisted candidate set remains available if either the download or
 	// the follow-up filesystem reconciliation is interrupted.
-	pending, pendingErr := a.plannedMissingIDs(result.Slug, PlannedArchiveInput{MediaKinds: input.MediaKinds, NewMedia: result.Pending})
+	scanCtx, cancelScan = context.WithTimeout(ctx, plannedArchiveScanTimeout)
+	pending, pendingErr := a.plannedMissingIDsContext(scanCtx, result.Slug, PlannedArchiveInput{MediaKinds: input.MediaKinds, NewMedia: result.Pending})
+	cancelScan()
 	if pendingErr != nil {
-		return result, errors.Join(err, pendingErr)
+		return result, errors.Join(err, plannedArchiveTimeoutError(pendingErr))
 	}
 	result.Pending = pending
 	if checkpointErr := committed(result); checkpointErr != nil {
@@ -231,8 +247,19 @@ func (f *Facade) hasRunningTasks() bool {
 	return false
 }
 
+func plannedArchiveTimeoutError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w：档案库操作长时间无响应，已停止本轮；请检查网络盘连接后重试", ErrPlanArchiveTimeout)
+	}
+	return err
+}
+
 func (a *App) plannedMissingIDs(slug string, input PlannedArchiveInput) ([]string, error) {
-	plan, _, err := a.estimateMissingPlan(slug)
+	return a.plannedMissingIDsContext(context.Background(), slug, input)
+}
+
+func (a *App) plannedMissingIDsContext(ctx context.Context, slug string, input PlannedArchiveInput) ([]string, error) {
+	plan, _, err := a.estimateMissingPlanContext(ctx, slug)
 	if err != nil {
 		return nil, err
 	}

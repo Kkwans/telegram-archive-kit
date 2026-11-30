@@ -334,6 +334,7 @@ export interface TaskInfo {
   avgSpeed?: number;
   speedNow?: number;
   peakSpeed?: number;
+  planKnown?: boolean;
   planBytes?: number;
   bytes?: number;
   totalBytes?: number;

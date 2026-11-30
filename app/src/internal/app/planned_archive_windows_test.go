@@ -54,6 +54,25 @@ func TestPlannedMessagesOnlyAndScopedMissingMedia(t *testing.T) {
 	}
 }
 
+func TestPlannedArchiveTimeoutError(t *testing.T) {
+	if !errors.Is(plannedArchiveTimeoutError(context.DeadlineExceeded), ErrPlanArchiveTimeout) {
+		t.Fatal("deadline must be reported as an archive timeout")
+	}
+	if got := plannedArchiveTimeoutError(nil); got != nil {
+		t.Fatalf("nil error changed: %v", got)
+	}
+}
+
+func TestGenerateMissingHonorsCanceledContext(t *testing.T) {
+	a := &App{Settings: defaultSettings()}
+	a.Settings.LibraryRoot = t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := a.generateMissingWithinContext(ctx, "missing", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("generate missing error = %v, want context.Canceled", err)
+	}
+}
+
 func TestPlannedArchiveResumesExistingPausedTask(t *testing.T) {
 	root, config := t.TempDir(), t.TempDir()
 	f := &Facade{a: &App{ConfigDir: config, ConfigPath: filepath.Join(config, "config.json"), Settings: Settings{LibraryRoot: root}}}

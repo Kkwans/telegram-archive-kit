@@ -801,27 +801,52 @@ func (a *App) readWorkspaces() ([]WorkspaceMeta, error) {
 }
 
 func (a *App) buildArchiveForWorkspace(slug string) (*Archive, error) {
-	arc, _, err := a.readWorkspaceArchive(slug)
+	return a.buildArchiveForWorkspaceContext(context.Background(), slug)
+}
+
+func (a *App) buildArchiveForWorkspaceContext(ctx context.Context, slug string) (*Archive, error) {
+	arc, _, err := a.readWorkspaceArchiveContext(ctx, slug)
 	return arc, err
 }
 
 func (a *App) readWorkspaceArchive(slug string) (*Archive, RawExport, error) {
+	return a.readWorkspaceArchiveContext(context.Background(), slug)
+}
+
+func sourceFileReadyContext(ctx context.Context, path string) bool {
+	done := make(chan bool, 1)
+	go func() { done <- sourceFileReady(path) }()
+	select {
+	case <-ctx.Done():
+		return false
+	case ready := <-done:
+		return ready
+	}
+}
+
+func (a *App) readWorkspaceArchiveContext(ctx context.Context, slug string) (*Archive, RawExport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, RawExport{}, err
+	}
 	if _, err := checkedWorkspaceDir(a.Settings.LibraryRoot, slug); err != nil {
 		return nil, RawExport{}, err
 	}
 	sourcePath := a.sourcePath(slug)
-	if !sourceFileReady(sourcePath) {
+	if !sourceFileReadyContext(ctx, sourcePath) {
+		if err := ctx.Err(); err != nil {
+			return nil, RawExport{}, err
+		}
 		if a.hasOfficialExport(slug) {
 			arc, err := a.buildOfficialArchive(slug, false)
 			return arc, RawExport{}, err
 		}
 		return nil, RawExport{}, fmt.Errorf("找不到聊天源数据: %s", sourcePath)
 	}
-	raw, err := archive.ReadRawExport(sourcePath)
+	raw, err := archive.ReadRawExportContext(ctx, sourcePath)
 	if err != nil {
 		return nil, RawExport{}, err
 	}
-	arc, err := archive.BuildArchiveFromExport(raw, a.storageDirs(slug), a.officialMediaByID(slug, false))
+	arc, err := archive.BuildArchiveFromExportContext(ctx, raw, a.storageDirs(slug), a.officialMediaByID(slug, false))
 	return arc, raw, err
 }
 
@@ -860,24 +885,29 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	if err := a.ensureLibraryDirs(); err != nil {
 		return nil, err
 	}
-	if _, err := a.organizeDocumentFiles(slug); err != nil {
+	if _, err := a.organizeDocumentFilesContext(ctx, slug); err != nil {
 		return nil, err
 	}
 	jsonPath := a.sourcePath(slug)
 	var arc *Archive
 	var err error
-	if sourceFileReady(jsonPath) {
-		arc, err = archive.BuildArchiveWithDirs(jsonPath, a.storageDirs(slug), a.officialMediaByID(slug, true))
-	} else if a.hasOfficialExport(slug) {
-		// Official HTML exports have no result.json. Parse their pages directly so
-		// thumbnails, search, date navigation and offline pages still work, then
-		// keep a normalized source so later online updates are incremental.
-		arc, err = a.buildOfficialArchive(slug, true)
-		if err == nil {
-			err = a.persistOfficialSource(slug, arc)
-		}
+	if sourceFileReadyContext(ctx, jsonPath) {
+		arc, err = archive.BuildArchiveWithDirsContext(ctx, jsonPath, a.storageDirs(slug), a.officialMediaByID(slug, true))
 	} else {
-		return nil, fmt.Errorf("找不到聊天源数据: %s", jsonPath)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if a.hasOfficialExport(slug) {
+			// Official HTML exports have no result.json. Parse their pages directly so
+			// thumbnails, search, date navigation and offline pages still work, then
+			// keep a normalized source so later online updates are incremental.
+			arc, err = a.buildOfficialArchive(slug, true)
+			if err == nil {
+				err = a.persistOfficialSource(slug, arc)
+			}
+		} else {
+			return nil, fmt.Errorf("找不到聊天源数据: %s", jsonPath)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -1125,16 +1155,23 @@ func (a *App) generateMissingJSON(slug string) (int, string, error) {
 }
 
 func (a *App) generateMissingWithin(slug string, only map[string]bool) (int, string, error) {
+	return a.generateMissingWithinContext(context.Background(), slug, only)
+}
+
+func (a *App) generateMissingWithinContext(ctx context.Context, slug string, only map[string]bool) (int, string, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, "", err
+	}
 	if err := a.guardWritable(); err != nil {
 		return 0, "", err
 	}
 	if _, err := checkedWorkspaceDir(a.Settings.LibraryRoot, slug); err != nil {
 		return 0, "", err
 	}
-	if _, err := a.organizeDocumentFiles(slug); err != nil {
+	if _, err := a.organizeDocumentFilesContext(ctx, slug); err != nil {
 		return 0, "", err
 	}
-	arc, err := a.buildArchiveForWorkspace(slug)
+	arc, err := a.buildArchiveForWorkspaceContext(ctx, slug)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1160,6 +1197,9 @@ func (a *App) generateMissingWithin(slug string, only map[string]bool) (int, str
 	arr, _ := root["messages"].([]any)
 	filtered := make([]any, 0, len(missing))
 	for _, item := range arr {
+		if err := ctx.Err(); err != nil {
+			return 0, "", err
+		}
 		m, ok := item.(map[string]any)
 		if ok && missing[archive.AnyString(m["id"])] {
 			filtered = append(filtered, item)
@@ -1254,10 +1294,34 @@ func (a *App) removeZeroByteMedia(slug string) int {
 // organizeDocumentFiles moves non-media documents out of media/ into files/.
 // It is idempotent and never deletes: a destination that already exists with
 // the same size means the file was relocated earlier or by another library.
+func readDirContext(ctx context.Context, path string) ([]os.DirEntry, error) {
+	done := make(chan struct {
+		entries []os.DirEntry
+		err     error
+	}, 1)
+	go func() {
+		entries, err := os.ReadDir(path)
+		done <- struct {
+			entries []os.DirEntry
+			err     error
+		}{entries: entries, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-done:
+		return r.entries, r.err
+	}
+}
+
 func (a *App) organizeDocumentFiles(slug string) (int, error) {
+	return a.organizeDocumentFilesContext(context.Background(), slug)
+}
+
+func (a *App) organizeDocumentFilesContext(ctx context.Context, slug string) (int, error) {
 	src := a.mediaDir(slug)
 	dst := a.filesDir(slug)
-	entries, err := os.ReadDir(src)
+	entries, err := readDirContext(ctx, src)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -1266,6 +1330,9 @@ func (a *App) organizeDocumentFiles(slug string) (int, error) {
 	}
 	moved := 0
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return moved, err
+		}
 		if e.IsDir() || !archive.IsDocumentKind(e.Name()) {
 			continue
 		}
@@ -1339,7 +1406,11 @@ func (a *App) estimateMissingMedia(slug string) (count int, knownCount int, know
 // with the expected sizes available in result.json. It is read-only: previews
 // use it before a download task exists, without touching the paused task plan.
 func (a *App) estimateMissingPlan(slug string) (downloadPlan, *Archive, error) {
-	arc, raw, err := a.readWorkspaceArchive(slug)
+	return a.estimateMissingPlanContext(context.Background(), slug)
+}
+
+func (a *App) estimateMissingPlanContext(ctx context.Context, slug string) (downloadPlan, *Archive, error) {
+	arc, raw, err := a.readWorkspaceArchiveContext(ctx, slug)
 	if err != nil {
 		return downloadPlan{}, nil, err
 	}

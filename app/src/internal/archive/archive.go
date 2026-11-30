@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,12 +39,34 @@ func BuildArchiveWithExtra(jsonPath, mediaDir string, extra map[string][]Media) 
 // BuildArchiveWithDirs resolves media from several folders. TAK keeps photos,
 // videos and audio in media/ but relocates documents to files/, so a build has
 // to look in both without downloading anything twice.
-func BuildArchiveWithDirs(jsonPath string, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
-	raw, err := ReadRawExport(jsonPath)
+func BuildArchiveWithDirsContext(ctx context.Context, jsonPath string, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
+	raw, err := ReadRawExportContext(ctx, jsonPath)
 	if err != nil {
 		return nil, err
 	}
-	return BuildArchiveFromExport(raw, mediaDirs, extra)
+	return BuildArchiveFromExportContext(ctx, raw, mediaDirs, extra)
+}
+
+func BuildArchiveWithDirs(jsonPath string, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
+	return BuildArchiveWithDirsContext(context.Background(), jsonPath, mediaDirs, extra)
+}
+
+func ReadRawExportContext(ctx context.Context, jsonPath string) (RawExport, error) {
+	type result struct {
+		raw RawExport
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		raw, err := ReadRawExport(jsonPath)
+		done <- result{raw: raw, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return RawExport{}, ctx.Err()
+	case r := <-done:
+		return r.raw, r.err
+	}
 }
 
 func ReadRawExport(jsonPath string) (RawExport, error) {
@@ -62,6 +85,13 @@ func ReadRawExport(jsonPath string) (RawExport, error) {
 }
 
 func BuildArchiveFromExport(raw RawExport, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
+	return BuildArchiveFromExportContext(context.Background(), raw, mediaDirs, extra)
+}
+
+func BuildArchiveFromExportContext(ctx context.Context, raw RawExport, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if len(raw.Messages) == 0 {
 		return nil, errors.New("result.json 中没有 messages；请导出单个聊天，而不是完整账号数据")
 	}
@@ -69,7 +99,7 @@ func BuildArchiveFromExport(raw RawExport, mediaDirs []string, extra map[string]
 	mediaByID := map[string][]Media{}
 	var unmatched []string
 	for _, dir := range mediaDirs {
-		by, um, err := ScanMedia(dir)
+		by, um, err := ScanMediaContext(ctx, dir)
 		if err != nil {
 			return nil, err
 		}
@@ -104,6 +134,9 @@ func BuildArchiveFromExport(raw RawExport, mediaDirs []string, extra map[string]
 
 	used := map[string]bool{}
 	for _, rm := range raw.Messages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		m := normalizeMessage(rm)
 		if files := mediaByID[m.ID]; len(files) > 0 {
 			m.Media = files
@@ -338,6 +371,32 @@ func MessageIDFromFilename(base string) string {
 }
 
 func ScanMedia(dir string) (map[string][]Media, []string, error) {
+	return ScanMediaContext(context.Background(), dir)
+}
+
+func ScanMediaContext(ctx context.Context, dir string) (map[string][]Media, []string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	type result struct {
+		by        map[string][]Media
+		unmatched []string
+		err       error
+	}
+	done := make(chan result, 1)
+	go func() {
+		by, unmatched, err := scanMedia(dir)
+		done <- result{by: by, unmatched: unmatched, err: err}
+	}()
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case r := <-done:
+		return r.by, r.unmatched, r.err
+	}
+}
+
+func scanMedia(dir string) (map[string][]Media, []string, error) {
 	by := map[string][]Media{}
 	var unmatched []string
 	if _, err := os.Stat(dir); os.IsNotExist(err) {

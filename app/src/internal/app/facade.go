@@ -181,7 +181,7 @@ func (f *Facade) send(event string, data any) {
 			f.hasOp = true
 			if f.op != nil && f.op.task != nil {
 				pct := -1
-				if o.Total > 0 {
+				if o.Total > 0 && f.op.task.snapshot().Kind != "sync-plan" {
 					pct = int(o.Current * 100 / o.Total)
 				}
 				f.op.task.update(pct, o.Stage)

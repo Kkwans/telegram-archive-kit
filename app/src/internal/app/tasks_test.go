@@ -70,6 +70,21 @@ func TestPausePlanTaskOnlyPausesMatchingOperation(t *testing.T) {
 	}
 }
 
+func TestPlanBuildProgressDoesNotOverwriteDownloadPercent(t *testing.T) {
+	f := &Facade{a: &App{ConfigDir: t.TempDir()}}
+	task := f.createTaskRecord(TaskDTO{Kind: "sync-plan", PlanID: "plan", PlanRunID: "run", Title: "Scheduled", Chat: "Chat"})
+	task.update(12, "正在下载")
+	f.op = &desktopOp{task: task, cancel: func() {}}
+	f.send("tak:operation", OperationDTO{OpID: "op", Phase: "build", Stage: "步骤 8/8 · 保存统计", Current: 7, Total: 8})
+	got := task.snapshot()
+	if got.Percent != 12 {
+		t.Fatalf("build progress overwrote download percent: %d", got.Percent)
+	}
+	if !strings.Contains(got.Detail, "步骤 8/8") {
+		t.Fatalf("build stage missing from task detail: %q", got.Detail)
+	}
+}
+
 func TestRecoveredRunningTaskClearsLiveSpeed(t *testing.T) {
 	config := t.TempDir()
 	f := &Facade{a: &App{ConfigDir: config}}

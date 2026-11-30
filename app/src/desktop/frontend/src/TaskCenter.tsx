@@ -110,8 +110,8 @@ const TaskElapsed = memo(function TaskElapsed({
 });
 
 function noNewMedia(task: TaskInfo | TaskDetail): boolean {
-  if (task.kind === "online-update-batch") return false;
-  return kindMeta(task.kind).group === "download" && task.state !== "failed" && task.state !== "stopped" && !task.total && !task.bytes && !(task.kind === "sync-plan" && task.messages);
+  if (task.kind === "online-update-batch" || task.state !== "done") return false;
+  return kindMeta(task.kind).group === "download" && !task.total && !task.bytes && !(task.kind === "sync-plan" && task.messages);
 }
 
 function modeLabel(mode?: string): string {
@@ -371,6 +371,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
   // compact summary layout without transfer modules.
   const showTransfer = meta.group === "download" && !batchTask;
   const running = task.state === "running";
+  const preparing = planned && running && !task.planKnown;
   const failed = task.state === "failed";
   const partial = task.state === "partial";
   const paused = task.state === "paused";
@@ -665,20 +666,23 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
       <section className={`download-hero ${running ? "running" : stopped ? "stopped" : warning ? "warning" : failed ? "failed" : "done"}`}>
         <div
           className="download-hero-icon"
-          role="progressbar"
-          aria-valuenow={Math.round(percent)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          style={running ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
+          role={preparing ? "status" : "progressbar"}
+          aria-label={preparing ? "正在准备下载" : undefined}
+          aria-valuenow={preparing ? undefined : Math.round(percent)}
+          aria-valuemin={preparing ? undefined : 0}
+          aria-valuemax={preparing ? undefined : 100}
+          style={running && !preparing ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
         >
-          {running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
+          {preparing ? <Loader2 size={26} className="spin" /> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
         </div>
         <div className="download-hero-main">
           <span className="download-hero-kicker">{planned ? "计划同步" : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
           <div className="download-hero-title">
             <h2>{batchTask || task.kind === "import-official-batch" ? task.title : task.chat || taskTitle(task)}</h2>
           </div>
-          {running && showTransfer ? (
+          {preparing ? (
+            <p className="download-hero-desc">{task.detail || "正在读取聊天与媒体信息"}</p>
+          ) : running && showTransfer ? (
             <div className="download-hero-configline">
               <span className="download-config-chip">并发 <b>{concurrent}</b> 个文件</span>
               <span className="download-config-chip">每文件 <b>{threads}</b> 线程</span>
@@ -692,7 +696,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
             {task.finishedAt ? <span>结束 <b>{dateTime(task.finishedAt)}</b></span> : null}
           </div>
         </div>
-        {running && showTransfer && (
+        {running && showTransfer && !preparing && (
           <div className="download-hero-meter running">
             <span className="download-meter-label"><i />实时速度</span>
             <div className="download-meter-value"><b>{speed.value}</b><em>{speed.unit}</em></div>
@@ -709,7 +713,10 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         )}
       </section>
 
-      {batchTask ? (
+      {preparing ? <section className="panel task-preparing-panel" role="status">
+        <Loader2 size={18} className="spin" />
+        <div><b>正在准备下载</b><span>{task.detail || "正在读取聊天与媒体信息，尚未启动下载任务。"}</span></div>
+      </section> : batchTask ? (
         <section className="stat-grid download-stats four">
           <div className="stat"><span>聊天进度</span><div><b>{batchCompleted}</b><em>/ {batchItems.length} 个</em></div></div>
           <div className="stat"><span>消息</span><div><b>{(task.messages ?? 0).toLocaleString()}</b><em>条</em></div></div>
@@ -851,7 +858,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </div>
       </section>}
 
-      {showTransfer && <section className="panel download-media-panel">
+      {showTransfer && !preparing && <section className="panel download-media-panel">
         <div className="panel-head">
           <h3><ChartPie size={14} /> 本次媒体构成</h3>
           <span className="meta">已下载 {recordedCount.toLocaleString()} / {totalCount.toLocaleString()} 个</span>
@@ -874,7 +881,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </div>
       </section>}
 
-      {running && showTransfer && (
+      {running && showTransfer && !preparing && (
         <section className="panel download-config-panel">
           <div className="panel-head">
             <h3><SlidersHorizontal size={14} /> 下载配置</h3>
@@ -888,7 +895,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </section>
       )}
 
-      {running && showTransfer && (
+      {running && showTransfer && !preparing && (
         <section className="panel download-active-panel">
           <div className="panel-head">
             <h3><Download size={14} /> 正在下载</h3>
@@ -937,7 +944,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </section>
       )}
 
-      {showTransfer && <section className="panel">
+      {showTransfer && !preparing && <section className="panel">
         <div className="panel-head">
           <h3><Activity size={14} /> 速度曲线</h3>
           <span className="chart-legend"><i className="now" /> 实时 <i className="avg" /> 平均</span>
@@ -945,7 +952,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         <TaskSpeedChart task={task} />
       </section>}
 
-      {showTransfer && <section className="panel">
+      {showTransfer && !preparing && <section className="panel">
         <div className="panel-head">
           <h3><CheckCircle2 size={14} /> 最近完成</h3>
           {completed.length > 0 && (
@@ -1612,8 +1619,8 @@ export function TasksPage({
                     <td className="task-duration"><TaskElapsed state={t.state} elapsedMs={t.elapsedMs} startedAt={t.startedAt} finishedAt={t.finishedAt} /></td>
                     <td>
                       <div className="task-progress">
-                        <div className="mini"><i className={t.state} style={{ width: `${t.state === "done" ? 100 : Math.max(t.state === "running" ? 1 : 0, Math.min(100, t.percent))}%` }} /></div>
-                        <span>{t.state === "done" ? "100%" : `${t.percent}%`}</span>
+                        <div className="mini"><i className={t.state} style={{ width: `${t.kind === "sync-plan" && t.state === "running" && !t.planKnown ? 0 : t.state === "done" ? 100 : Math.max(t.state === "running" ? 1 : 0, Math.min(100, t.percent))}%` }} /></div>
+                        <span>{t.kind === "sync-plan" && t.state === "running" && !t.planKnown ? "准备中" : t.state === "done" ? "100%" : `${t.percent}%`}</span>
                       </div>
                     </td>
                     <td className="task-col-actions">

@@ -97,6 +97,9 @@ func classifySyncPlanArchiveError(err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return err
 	}
+	if errors.Is(err, takapp.ErrPlanArchiveTimeout) {
+		return SyncPlanBlocked(SyncPlanBlockRemote, "档案库操作超时，请检查网络盘连接后重试")
+	}
 	if wait, ok := tgerr.AsFloodWait(err); ok {
 		return SyncPlanTransient(SyncPlanReasonFloodWait, "Telegram 暂时限制请求频率", wait)
 	}

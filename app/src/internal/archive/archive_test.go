@@ -1,12 +1,26 @@
 package archive
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestArchiveScanHonorsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := ScanMediaContext(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("scan error = %v, want context.Canceled", err)
+	}
+	raw := RawExport{Messages: []map[string]any{{"id": 1, "type": "message"}}}
+	if _, err := BuildArchiveFromExportContext(ctx, raw, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("build error = %v, want context.Canceled", err)
+	}
+}
 
 func TestMediaMatchingTdlDefault(t *testing.T) {
 	d := t.TempDir()
