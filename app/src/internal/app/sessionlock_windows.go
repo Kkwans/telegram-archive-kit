@@ -243,7 +243,10 @@ func (l *sessionLock) release() {
 	l.identityMu.Lock()
 	if l.identityStop != nil {
 		close(l.identityStop)
-		<-l.identityDone
+		select {
+		case <-l.identityDone:
+		case <-time.After(2 * time.Second):
+		}
 		l.identityStop = nil
 	}
 	l.identityMu.Unlock()

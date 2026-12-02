@@ -179,6 +179,7 @@ func createFFmpegStill(ctx context.Context, exe, src, dst string, isVideo bool) 
 	output := []string{"-i", src, "-an", "-sn", "-dn", "-vf", "scale=w=720:h=720:force_original_aspect_ratio=decrease", "-frames:v", "1", "-q:v", "4", "-y", tmp}
 	args := append(append(common, seek...), output...)
 	cmd := hideWindow(exec.CommandContext(ctx, exe, args...))
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	hasFrame := func() bool { st, err := os.Stat(tmp); return err == nil && st.Size() > 0 }
 	frameReady := err == nil && hasFrame()
@@ -186,7 +187,9 @@ func createFFmpegStill(ctx context.Context, exe, src, dst string, isVideo bool) 
 		// FFmpeg may exit successfully with no frame after a seek past the end.
 		// Retry at the first decodable frame before reporting a missing poster.
 		fallbackArgs := append(common, output...)
-		out, err = hideWindow(exec.CommandContext(ctx, exe, fallbackArgs...)).CombinedOutput()
+		fallbackCmd := hideWindow(exec.CommandContext(ctx, exe, fallbackArgs...))
+		fallbackCmd.WaitDelay = 2 * time.Second
+		out, err = fallbackCmd.CombinedOutput()
 		frameReady = err == nil && hasFrame()
 	}
 	if err != nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"io"
 	"io/fs"
@@ -11,7 +10,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
-	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -136,6 +134,13 @@ func main() {
 			bridge.showWindow()
 		}
 	})
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if bridge.shuttingDown.Load() {
+			return
+		}
+		e.Cancel()
+		go bridge.closeWindow()
+	})
 
 	menu := application.NewMenu()
 	menu.Add("显示主窗口").OnClick(func(*application.Context) { bridge.showWindow() })
@@ -177,18 +182,7 @@ func main() {
 	if bridge.syncPlans != nil {
 		bridge.syncPlans.Start()
 	}
-	defer func() {
-		if bridge.syncPlans != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
-			if err := bridge.syncPlans.Close(ctx); err != nil {
-				log.Printf("stop sync plans: %v", err)
-			}
-		}
-		bridge.remoteConnections.close()
-		facade.Shutdown()
-		bridge.stopAllRcloneMounts()
-	}()
+	defer bridge.shutdownResources()
 
 	if err := app.Run(); err != nil {
 		log.Print(err)

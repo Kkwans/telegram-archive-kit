@@ -58,49 +58,80 @@ var (
 )
 
 type trackedTdl struct {
-	pid      int
-	mu       sync.Mutex
-	exited   bool
-	stopDone chan struct{}
-	stopErr  error
+	pid           int
+	terminateOnce sync.Once
+	terminate     func()
+	mu            sync.Mutex
+	exited        bool
+	stopDone      chan struct{}
+	stopErr       error
 }
 
 // Cancellation, the watchdog and application shutdown all share one stop
 // operation per child. Subsequent callers wait for it within their own bound.
+// If an attempt fails while the child has still not exited, the next caller
+// (such as application shutdown) is allowed to retry instead of reusing a
+// stale timeout error.
 func (p *trackedTdl) stop(ctx context.Context) error {
-	p.mu.Lock()
-	if p.exited {
-		p.mu.Unlock()
-		return nil
-	}
-	if p.stopDone != nil {
-		done := p.stopDone
-		p.mu.Unlock()
-		select {
-		case <-done:
-			p.mu.Lock()
-			err := p.stopErr
+	for {
+		p.mu.Lock()
+		if p.exited {
 			p.mu.Unlock()
-			return err
-		case <-ctx.Done():
-			return ctx.Err()
+			return nil
 		}
+		if p.stopDone != nil {
+			done := p.stopDone
+			p.mu.Unlock()
+			select {
+			case <-done:
+				p.mu.Lock()
+				exited, err := p.exited, p.stopErr
+				p.mu.Unlock()
+				if exited || err == nil {
+					return err
+				}
+				// Previous stop failed and process is still alive; loop to retry if ctx permits.
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		p.stopDone = make(chan struct{})
+		done := p.stopDone
+		term := p.terminate
+		p.mu.Unlock()
+
+		var err error
+		if term != nil {
+			// Closing the Windows Job Object handle immediately terminates the
+			// child process tree in kernel without spawning taskkill.exe.
+			p.terminateOnce.Do(term)
+		}
+		if p.pid > 0 {
+			// Only fall back to taskkill/Kill if no job terminator was attached.
+			if term == nil {
+				err = killProcessTreeContext(ctx, p.pid)
+			}
+		}
+
+		p.mu.Lock()
+		p.stopErr = err
+		if err != nil && !p.exited {
+			p.stopDone = nil
+		}
+		close(done)
+		p.mu.Unlock()
+		return err
 	}
-	p.stopDone = make(chan struct{})
-	done := p.stopDone
-	p.mu.Unlock()
-	err := killProcessTreeContext(ctx, p.pid)
-	p.mu.Lock()
-	p.stopErr = err
-	close(done)
-	p.mu.Unlock()
-	return err
 }
 
 // trackTdlPid remembers child processes launched by TAK so shutdown can remove
 // them without touching a tdl the user started elsewhere.
-func trackTdlPid(pid int) (*trackedTdl, func()) {
-	process := &trackedTdl{pid: pid}
+func trackTdlPid(pid int, terminate func()) (*trackedTdl, func()) {
+	process := &trackedTdl{pid: pid, terminate: terminate}
 	tdlPidMu.Lock()
 	tdlPids[pid] = process
 	tdlPidMu.Unlock()
@@ -949,9 +980,17 @@ func (a *App) runTdlDownloadAttempt(ctx context.Context, exe, slug, jsonPath, ch
 	_ = os.MkdirAll(a.logsDir(), 0755)
 	logPath := filepath.Join(a.logsDir(), "tdl-"+slug+"-"+time.Now().Format("20060102-150405.000")+".log")
 	logFile, _ := os.Create(logPath)
-	if logFile != nil {
-		defer logFile.Close()
+	closeLog := func() {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 	}
+	logOwnedByWait := false
+	defer func() {
+		if !logOwnedByWait {
+			closeLog()
+		}
+	}()
 	capture := newProgressCapture(logFile)
 	// The child can finish a file immediately. Snapshot both the completed
 	// baseline and pre-existing output paths before allowing it to write.
@@ -1002,14 +1041,24 @@ func (a *App) runTdlDownloadAttempt(ctx context.Context, exe, slug, jsonPath, ch
 		f := &TdlFailure{Kind: tdlFailureUnknown, Summary: "无法启动下载引擎，请检查 tdl 安装、权限或安全软件后重试", Detail: startErr.Error(), LogPath: logPath, ExitCode: -1}
 		return f, f
 	}
-	process, untrack := trackTdlPid(cmd.Process.Pid)
+	var releaseOnce sync.Once
+	safeRelease := func() {
+		if release != nil {
+			releaseOnce.Do(release)
+		}
+	}
+	var terminateFn func()
+	if release != nil {
+		terminateFn = safeRelease
+	}
+	process, untrack := trackTdlPid(cmd.Process.Pid, terminateFn)
 	tdlStartMu.Unlock()
+	logOwnedByWait = true
 	result := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
-		if release != nil {
-			release()
-		}
+		safeRelease()
+		closeLog()
 		process.mu.Lock()
 		process.exited = true
 		process.mu.Unlock()
@@ -1062,7 +1111,9 @@ func (a *App) runTdlDownloadAttempt(ctx context.Context, exe, slug, jsonPath, ch
 				return nil, nil
 			}
 			if exited {
-				a.cleanupInterruptedMedia(slug, capture.activeSnapshot(), basePlan, existingPaths)
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 4*time.Second)
+				a.cleanupInterruptedMediaContext(cleanCtx, slug, capture.activeSnapshot(), basePlan, existingPaths)
+				cleanCancel()
 			}
 			return nil, errUserAbort
 		case runErr := <-result:
@@ -1191,12 +1242,19 @@ func (a *App) existingDownloadPaths(slug string) map[string]bool {
 }
 
 func (a *App) cleanupInterruptedMedia(slug string, active map[string]bool, plan downloadPlan, existingPaths map[string]bool) {
+	a.cleanupInterruptedMediaContext(context.Background(), slug, active, plan, existingPaths)
+}
+
+func (a *App) cleanupInterruptedMediaContext(ctx context.Context, slug string, active map[string]bool, plan downloadPlan, existingPaths map[string]bool) {
 	if len(active) == 0 {
 		return
 	}
 	// tdl writes only into media/. Never remove pre-existing paths, unknown-size
 	// files, resized images, or files belonging to another archive operation.
 	_ = filepath.WalkDir(a.mediaDir(slug), func(path string, d os.DirEntry, err error) error {
+		if ctx != nil && ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}

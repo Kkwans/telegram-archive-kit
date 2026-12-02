@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -673,5 +675,55 @@ func TestSyncPlanTargetFailureDoesNotBlockOtherTargets(t *testing.T) {
 	}
 	if run := s.snapshot().Runs[0]; run.State != "succeeded" {
 		t.Fatalf("selective retry did not finish run: %+v", run)
+	}
+}
+
+func TestSyncPlanCloseTimeoutRollsBackClosingAndMigratesLegacyRevision(t *testing.T) {
+	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	// Legacy file with shadowed Revision key.
+	legacy := `{"Version":1,"Sequence":2,"Plans":[{"id":"plan-1","name":"P","libraryId":"lib-1","libraryLabel":"L","accountId":"1","namespace":"ns","schedule":{"frequency":"daily","time":"02:00"},"enabled":true,"firstScope":"30d","mediaKinds":["image"],"targets":[{"peer":"channel:10","name":"C"}],"createdAt":1,"revision":0,"Revision":4}],"Runs":[{"id":"run-1","planId":"plan-1","planName":"P","trigger":"manual","state":"succeeded","revision":0,"Revision":4,"targets":[]}]}`
+	if err := os.WriteFile(filepath.Join(dir, "sync-plans.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s := syncTestService(t, dir, &now, SyncPlanHooks{Execute: func(ctx context.Context, _ SyncPlan, _ SyncPlanTarget, _ SyncPlanCheckpoint, _ func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+		close(started)
+		<-release
+		return SyncPlanTargetResult{}, ctx.Err()
+	}})
+	snap := s.snapshot()
+	if snap.Plans[0].Revision != 4 || snap.Runs[0].Revision != 4 {
+		t.Fatalf("legacy Revision not migrated: plan=%d run=%d", snap.Plans[0].Revision, snap.Runs[0].Revision)
+	}
+	if err := s.control("syncPlanRunNow", "plan-1"); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	<-started
+	shortCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	err := s.Close(shortCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	// Closing flag must roll back so subsequent controls do not fail with "客户端正在退出".
+	if err := s.control("syncPlanPause", "plan-1"); err != nil {
+		t.Fatalf("control blocked after aborted Close: %v", err)
+	}
+	// Persisted JSON must not contain duplicate "Revision" key anymore.
+	raw, err := os.ReadFile(filepath.Join(dir, "sync-plans.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"Revision":`) {
+		t.Fatalf("persisted JSON still contains legacy Revision key: %s", string(raw))
+	}
+	close(release)
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer finalCancel()
+	if err := s.Close(finalCtx); err != nil {
+		t.Fatalf("final Close failed: %v", err)
 	}
 }

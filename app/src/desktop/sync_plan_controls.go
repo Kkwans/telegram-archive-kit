@@ -245,7 +245,7 @@ func (s *SyncPlanService) save(ctx context.Context, d syncPlanDraft, runNow bool
 	now := s.now()
 	state := s.state.clone()
 	i := state.planIndex(d.ID)
-	record := syncPlanRecord{Work: make(map[string]SyncPlanCheckpoint), Revision: 1, EligibleAt: now}
+	record := syncPlanRecord{SyncPlan: SyncPlan{Revision: 1}, Work: make(map[string]SyncPlanCheckpoint), EligibleAt: now}
 	if d.ID != "" {
 		if i < 0 || state.Plans[i].Edit != original.Edit {
 			return errors.New("计划已更新，请刷新后重试")
@@ -370,9 +370,9 @@ func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Ti
 	run := syncRunRecord{
 		SyncPlanRun: SyncPlanRun{
 			ID: s.nextID("run-"), PlanID: p.ID, PlanName: p.Name, State: "queued", Trigger: trigger, ScheduledAt: scheduled,
-			Targets: make([]SyncPlanRunTarget, 0, len(p.Targets)),
+			Revision: p.Revision,
+			Targets:  make([]SyncPlanRunTarget, 0, len(p.Targets)),
 		},
-		Revision: p.Revision,
 	}
 	for _, target := range p.Targets {
 		if from != nil {

@@ -13,6 +13,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -53,6 +54,20 @@ type Bridge struct {
 	remoteCacheSweeps sync.Map
 
 	fsWindow fsWindowState
+
+	shuttingDown atomic.Bool
+	quitOnce     sync.Once
+	cleanupOnce  sync.Once
+	taskbarMu    sync.Mutex
+	taskbarLast  taskbarState
+}
+
+type taskbarState struct {
+	set           bool
+	hwnd          uintptr
+	active        bool
+	indeterminate bool
+	permille      uint64
 }
 
 // fsWindowState is a screen-covering window placement used instead of Wails'
@@ -650,10 +665,10 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		}
 		return nil, nil
 	case "windowClose":
-		b.closeWindow()
+		go b.closeWindow()
 		return nil, nil
 	case "quitApp":
-		b.quit()
+		go b.quit()
 		return nil, nil
 	case "syncCurrent":
 		return b.syncCurrent()
@@ -793,6 +808,9 @@ func (b *Bridge) owner() uintptr {
 // Keep the transition cover visible while Wails switches the native window
 // style and WebView2 resizes.
 func (b *Bridge) setScreenFullscreen(on bool, cover string) bool {
+	if b.shuttingDown.Load() {
+		return false
+	}
 	return application.InvokeSyncWithResult(func() bool {
 		return b.applyScreenFullscreen(on, cover)
 	})
@@ -842,7 +860,7 @@ func (b *Bridge) applyScreenFullscreen(on bool, cover string) bool {
 }
 
 func (b *Bridge) closeWindow() {
-	if b.window == nil {
+	if b.window == nil || b.shuttingDown.Load() {
 		return
 	}
 	running := b.facade.Running()
@@ -863,33 +881,52 @@ func (b *Bridge) closeWindow() {
 	b.quit()
 }
 
+func (b *Bridge) shutdownResources() {
+	b.cleanupOnce.Do(func() {
+		b.shuttingDown.Store(true)
+		// Immediately cancel running operations and reap owned tdl children
+		// via their Job Objects so syncPlans.Close does not stall on downloads.
+		b.facade.Cancel()
+		b.facade.StopTrackedTdl()
+
+		if b.publication != nil {
+			if err := b.publication.Quit(); err != nil {
+				log.Printf("stop web publication: %v", err)
+			}
+		}
+		if b.syncPlans != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			if err := b.syncPlans.Close(ctx); err != nil {
+				log.Printf("stop sync plans timed out, continuing shutdown: %v", err)
+			}
+			cancel()
+		}
+		if b.remoteConnections != nil {
+			b.remoteConnections.close()
+		}
+		b.facade.Shutdown()
+		b.stopAllRcloneMounts()
+	})
+}
+
 func (b *Bridge) quit() {
-	if b.publication != nil {
-		if err := b.publication.Quit(); err != nil {
-			b.QueueNotice("退出前无法停止网页部署：" + err.Error())
-			b.showWindow()
-			return
+	b.quitOnce.Do(func() {
+		b.shuttingDown.Store(true)
+		if b.window != nil {
+			b.window.Hide()
 		}
-	}
-	if b.syncPlans != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		err := b.syncPlans.Close(ctx)
-		cancel()
-		if err != nil {
-			b.QueueNotice("同步计划正在安全停止，请稍后重试退出")
-			b.showWindow()
-			return
+		b.shutdownResources()
+		// Watchdog: if Wails/WebView2 fails to unwind the main loop within 5s,
+		// force exit cleanly so no background ghost process remains.
+		go func() {
+			time.Sleep(5 * time.Second)
+			log.Printf("quit watchdog: forcing process exit")
+			os.Exit(0)
+		}()
+		if app := application.Get(); app != nil {
+			app.Quit()
 		}
-	}
-	if b.remoteConnections != nil {
-		b.remoteConnections.close()
-	}
-	b.facade.Shutdown()
-	b.stopAllRcloneMounts()
-	if b.window != nil {
-		b.window.Hide()
-	}
-	application.Get().Quit()
+	})
 }
 
 func (b *Bridge) syncCurrent() (map[string]string, error) {

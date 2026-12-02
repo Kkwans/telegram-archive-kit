@@ -297,11 +297,29 @@ func (s *remoteConnections) close() {
 	s.closed = true
 	s.cancel()
 	s.mu.Unlock()
-	s.wg.Wait()
-	// Wait for a foreground save or switch to leave the Facade before the
-	// bridge shuts it down and unmounts the drives.
-	s.activation.Lock()
-	s.activation.Unlock()
+
+	wgDone := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(wgDone)
+	}()
+	select {
+	case <-wgDone:
+	case <-time.After(3 * time.Second):
+	}
+
+	// Wait briefly for a foreground save or switch to leave the Facade before
+	// the bridge shuts it down and unmounts the drives, without hanging exit.
+	actDone := make(chan struct{})
+	go func() {
+		s.activation.Lock()
+		s.activation.Unlock()
+		close(actDone)
+	}()
+	select {
+	case <-actDone:
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func (s *remoteConnections) notify() {

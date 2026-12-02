@@ -173,18 +173,18 @@ type SyncPlanSnapshot struct {
 
 type syncPlanRecord struct {
 	SyncPlan
-	EligibleAt time.Time
-	LastSlot   string
-	Revision   uint64
-	Edit       uint64
-	Work       map[string]SyncPlanCheckpoint
+	EligibleAt     time.Time
+	LastSlot       string
+	LegacyRevision uint64 `json:"Revision,omitempty"`
+	Edit           uint64
+	Work           map[string]SyncPlanCheckpoint
 }
 
 type syncRunRecord struct {
 	SyncPlanRun
-	Revision      uint64
-	RetryCount    int
-	LastBlockedAt time.Time
+	LegacyRevision uint64 `json:"Revision,omitempty"`
+	RetryCount     int
+	LastBlockedAt  time.Time
 }
 
 type syncPlanDiskState struct {
@@ -242,7 +242,12 @@ func NewSyncPlanService(configDir string, hooks SyncPlanHooks) (*SyncPlanService
 		if state.Version != syncPlanStateVersion {
 			return nil, fmt.Errorf("不支持的同步计划版本 %d", state.Version)
 		}
-		for _, p := range state.Plans {
+		for i := range state.Plans {
+			p := &state.Plans[i]
+			if p.LegacyRevision > p.Revision {
+				p.Revision = p.LegacyRevision
+			}
+			p.LegacyRevision = 0
 			if p.MaxRetries != nil && (*p.MaxRetries < 0 || *p.MaxRetries > 10) {
 				return nil, errors.New("同步计划的重试上限无效")
 			}
@@ -252,6 +257,13 @@ func NewSyncPlanService(configDir string, hooks SyncPlanHooks) (*SyncPlanService
 			if err := validateSyncPlanSlot(p.LastSlot); err != nil {
 				return nil, err
 			}
+		}
+		for i := range state.Runs {
+			r := &state.Runs[i]
+			if r.LegacyRevision > r.Revision {
+				r.Revision = r.LegacyRevision
+			}
+			r.LegacyRevision = 0
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("无法读取同步计划：%w", err)
@@ -452,6 +464,16 @@ func (s *SyncPlanService) Close(ctx context.Context) error {
 		defer s.mu.Unlock()
 		return s.flushLocked()
 	case <-ctx.Done():
+		// If the worker loop has not exited yet, roll back s.closing so an
+		// aborted quit never permanently locks out subsequent plan controls.
+		s.mu.Lock()
+		select {
+		case <-s.done:
+		default:
+			s.closing = false
+		}
+		s.mu.Unlock()
+		s.notify()
 		return ctx.Err()
 	}
 }

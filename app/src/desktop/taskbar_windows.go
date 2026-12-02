@@ -112,7 +112,7 @@ func (t *taskbarCom) release() {
 
 // updateTaskbar mirrors downloads into the Windows taskbar button.
 func (b *Bridge) updateTaskbar(st takapp.DesktopState) {
-	if b.window == nil {
+	if b.window == nil || b.shuttingDown.Load() {
 		return
 	}
 	hwnd := uintptr(b.window.NativeWindow())
@@ -141,7 +141,27 @@ func (b *Bridge) updateTaskbar(st takapp.DesktopState) {
 	if percent > 100 {
 		percent = 100
 	}
+	next := taskbarState{
+		set:           true,
+		hwnd:          hwnd,
+		active:        active,
+		indeterminate: indeterminate,
+		permille:      uint64(percent * 10),
+	}
+	b.taskbarMu.Lock()
+	if b.taskbarLast == next {
+		b.taskbarMu.Unlock()
+		return
+	}
+	b.taskbarLast = next
+	b.taskbarMu.Unlock()
+	if b.shuttingDown.Load() {
+		return
+	}
 	application.InvokeSync(func() {
+		if b.shuttingDown.Load() {
+			return
+		}
 		t := taskbarInstance()
 		if t == nil {
 			return
@@ -153,7 +173,7 @@ func (b *Bridge) updateTaskbar(st takapp.DesktopState) {
 			t.setState(hwnd, tbpIndeterminate)
 		default:
 			t.setState(hwnd, tbpNormal)
-			t.setProgress(hwnd, uint64(percent*10), 1000)
+			t.setProgress(hwnd, next.permille, 1000)
 		}
 	})
 }

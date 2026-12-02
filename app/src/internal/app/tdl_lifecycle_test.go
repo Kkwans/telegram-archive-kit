@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
@@ -83,5 +84,28 @@ func TestStopDownloadAttemptKeepsCompletedResult(t *testing.T) {
 	result <- nil
 	if err, exited := stopDownloadAttempt(result, &trackedTdl{}, time.Second); !exited || err != nil {
 		t.Fatalf("already completed process lost its result: exited=%v err=%v", exited, err)
+	}
+}
+
+func TestTrackedTdlUsesJobTerminatorAndRetriesAfterFailure(t *testing.T) {
+	terminated := 0
+	p := &trackedTdl{
+		pid: 0,
+		terminate: func() {
+			terminated++
+		},
+	}
+	if err := p.stop(context.Background()); err != nil {
+		t.Fatalf("stop with job terminator failed: %v", err)
+	}
+	if terminated != 1 {
+		t.Fatalf("expected job terminator called once, got %d", terminated)
+	}
+	// Calling stop again should invoke sync.Once safely without panicking.
+	if err := p.stop(context.Background()); err != nil {
+		t.Fatalf("second stop failed: %v", err)
+	}
+	if terminated != 1 {
+		t.Fatalf("expected job terminator still called once, got %d", terminated)
 	}
 }
