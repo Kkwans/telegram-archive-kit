@@ -10,12 +10,18 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"telegramarchivekit/internal/archive"
+	"telegramarchivekit/internal/media"
 )
 
-type catalogReference struct{ id, name, kind, rel, thumb string }
+type catalogReference struct {
+	id, name, kind, rel, thumb string
+	sentAt                     int64
+	duration                   int
+}
 type catalogFile struct {
 	rel           string
 	size, modTime int64
@@ -79,7 +85,7 @@ func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]Medi
 		}
 		for _, msg := range parsed.Messages {
 			for _, x := range msg.Media {
-				refs = append(refs, catalogReference{msg.ID, x.Name, x.Kind, x.Path, x.Thumb})
+				refs = append(refs, catalogReference{id: msg.ID, name: x.Name, kind: x.Kind, rel: x.Path, thumb: x.Thumb, sentAt: msg.TS, duration: x.Duration})
 			}
 		}
 	}
@@ -98,30 +104,51 @@ func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]Medi
 			sort.Strings(ids)
 			for _, id := range ids {
 				for _, x := range ex.Media[id] {
-					refs = append(refs, catalogReference{id, x.Name, x.Kind, x.Path, x.Thumb})
+					refs = append(refs, catalogReference{id: id, name: x.Name, kind: x.Kind, rel: x.Path, thumb: x.Thumb})
 				}
 			}
 		}
 	}
 	dimensions := make(map[string][2]int)
+	durationsByID := make(map[string]int)
+	sentAtByID := make(map[string]int64)
 	if data, err := readOptional("source/result.json"); err != nil {
-		// Dimensions are optional; media and summary do not depend on them.
+		// Dimensions/durations are optional; media and summary do not depend on them.
 		if ctx.Err() != nil {
 			return nil, empty, ctx.Err()
 		}
 	} else if len(data) > 0 {
 		var source struct {
 			Messages []struct {
-				ID     json.RawMessage `json:"id"`
-				Width  int             `json:"width"`
-				Height int             `json:"height"`
+				ID              json.RawMessage `json:"id"`
+				Date            string          `json:"date"`
+				DateUnixtime    any             `json:"date_unixtime"`
+				Width           int             `json:"width"`
+				Height          int             `json:"height"`
+				DurationSeconds json.RawMessage `json:"duration_seconds"`
 			} `json:"messages"`
 		}
 		if json.Unmarshal(data, &source) == nil {
 			for _, msg := range source.Messages {
 				id := strings.Trim(strings.TrimSpace(string(msg.ID)), `"`)
-				if id != "" && msg.Width > 0 && msg.Height > 0 {
+				if id == "" {
+					continue
+				}
+				if msg.Width > 0 && msg.Height > 0 {
 					dimensions[id] = [2]int{msg.Width, msg.Height}
+				}
+				if ts := archive.ParseAnyTimestamp(msg.DateUnixtime, msg.Date); ts > 0 {
+					sentAtByID[id] = ts
+				}
+				if len(msg.DurationSeconds) > 0 {
+					rawDur := strings.Trim(strings.TrimSpace(string(msg.DurationSeconds)), `"`)
+					if f, err := strconv.ParseFloat(rawDur, 64); err == nil && f > 0 {
+						d := int(f + 0.5)
+						if d < 1 {
+							d = 1
+						}
+						durationsByID[id] = d
+					}
 				}
 			}
 		}
@@ -218,7 +245,7 @@ func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]Medi
 				thumbsByID[generatedID] = clean
 			}
 			if rawCandidate {
-				raw = append(raw, catalogReference{mediaMessageID(name), name, mediaKindFromExt(filepath.Ext(name)), clean, ""})
+				raw = append(raw, catalogReference{id: mediaMessageID(name), name: name, kind: mediaKindFromExt(filepath.Ext(name)), rel: clean})
 			}
 		}
 	}
@@ -253,12 +280,29 @@ func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]Medi
 		if !hasThumb {
 			thumb, hasThumb = files[catalogRelKey(thumbsByID[id])]
 		}
-		item := MediaItemDTO{ID: id, Name: name, Kind: kind, Rel: file.rel, Size: file.size, ModTime: file.modTime}
+		item := MediaItemDTO{ID: id, Name: name, Kind: kind, Rel: file.rel, Size: file.size, ModTime: file.modTime, SentAt: ref.sentAt, Duration: ref.duration}
+		if item.SentAt == 0 && id != "" {
+			item.SentAt = sentAtByID[id]
+		}
+		if item.Duration == 0 && id != "" {
+			item.Duration = durationsByID[id]
+		}
 		if hasThumb {
 			item.Thumb, item.ThumbSize, item.ThumbModTime = thumb.rel, thumb.size, thumb.modTime
 		}
 		if dim, ok := dimensions[id]; ok {
 			item.Width, item.Height = dim[0], dim[1]
+		}
+		if item.Kind == "video" && item.Duration == 0 && ctx.Err() == nil {
+			if abs, _, err := checkedWorkspaceFile(root, file.rel, checked); err == nil {
+				w, h, dur := media.VideoMetadata(abs)
+				if dur > 0 {
+					item.Duration = dur
+				}
+				if item.Width == 0 && item.Height == 0 && w > 0 && h > 0 {
+					item.Width, item.Height = w, h
+				}
+			}
 		}
 		items = append(items, item)
 		seen[key] = true

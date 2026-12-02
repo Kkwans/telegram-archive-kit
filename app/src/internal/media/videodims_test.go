@@ -55,3 +55,35 @@ func TestParseTkhdRotatedDimensions(t *testing.T) {
 		t.Fatalf("rotated dimensions = %dx%d ok=%v", width, height, ok)
 	}
 }
+
+func TestParseMvhdDurationV0AndV1(t *testing.T) {
+	// Version 0: timescale=1000, duration=125400 => 125s
+	v0 := make([]byte, 20)
+	v0[0] = 0
+	binary.BigEndian.PutUint32(v0[12:16], 1000)
+	binary.BigEndian.PutUint32(v0[16:20], 125400)
+	p0 := filepath.Join(t.TempDir(), "mvhd0.bin")
+	if err := os.WriteFile(p0, v0, 0644); err != nil {
+		t.Fatal(err)
+	}
+	f0, _ := os.Open(p0)
+	defer f0.Close()
+	if dur, ok := parseMvhdDuration(f0, 0, int64(len(v0))); !ok || dur != 125 {
+		t.Fatalf("v0 duration = %d ok=%v, want 125", dur, ok)
+	}
+
+	// Version 1: timescale=600, duration=360000 => 600s
+	v1 := make([]byte, 32)
+	v1[0] = 1
+	binary.BigEndian.PutUint32(v1[20:24], 600)
+	binary.BigEndian.PutUint64(v1[24:32], 360000)
+	p1 := filepath.Join(t.TempDir(), "mvhd1.bin")
+	if err := os.WriteFile(p1, v1, 0644); err != nil {
+		t.Fatal(err)
+	}
+	f1, _ := os.Open(p1)
+	defer f1.Close()
+	if dur, ok := parseMvhdDuration(f1, 0, int64(len(v1))); !ok || dur != 600 {
+		t.Fatalf("v1 duration = %d ok=%v, want 600", dur, ok)
+	}
+}

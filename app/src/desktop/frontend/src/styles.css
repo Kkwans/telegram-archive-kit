@@ -3536,3 +3536,13 @@ html[data-theme="dark"] .media-type-card { background: rgba(255, 255, 255, .05);
 .side-proxy-copy { display: flex; flex-direction: column; min-width: 0; }
 .side-proxy-copy strong { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-proxy-copy small { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Media Duration Badge (TAK 5.0.0) ---------- */
+.media-dur-badge {
+  position: absolute; right: 7px; top: 7px; z-index: 2;
+  padding: 2px 6px; border-radius: 6px;
+  background: rgba(12, 16, 24, 0.72); color: #fff;
+  font-size: 11px; font-weight: 600; line-height: 1.25;
+  font-variant-numeric: tabular-nums; backdrop-filter: blur(4px);
+  pointer-events: none;
+}

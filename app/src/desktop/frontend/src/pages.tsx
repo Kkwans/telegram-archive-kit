@@ -802,6 +802,27 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
 }
 
 /* =========================== Media gallery =========================== */
+function formatMediaDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${pad(m)}:${pad(rem)}`;
+}
+
+function formatMediaDate(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return "";
+  const d = new Date(unixSec * 1000);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${day} ${hh}:${mm}`;
+}
+
 const MEDIA_FILTERS = [
   { key: "all", label: "全部" },
   { key: "image", label: "图片" },
@@ -1118,9 +1139,21 @@ export function MediaGallery({ ctx, chat, onSummary }: {
     const saved = localStorage.getItem("tak-media-size");
     return saved === "sm" || saved === "lg" || saved === "xl" ? saved : "md";
   });
-  const [sort, setSort] = useState<"newest" | "oldest" | "size-desc" | "size-asc">(() => {
+  type MediaSortKey = "newest" | "oldest" | "size-desc" | "size-asc" | "duration-desc" | "duration-asc" | "name-asc" | "name-desc";
+  const [sort, setSort] = useState<MediaSortKey>(() => {
     const saved = localStorage.getItem("tak-media-sort");
-    return saved === "oldest" || saved === "size-desc" || saved === "size-asc" ? saved : "newest";
+    switch (saved) {
+      case "oldest":
+      case "size-desc":
+      case "size-asc":
+      case "duration-desc":
+      case "duration-asc":
+      case "name-asc":
+      case "name-desc":
+        return saved;
+      default:
+        return "newest";
+    }
   });
   useEffect(() => { localStorage.setItem("tak-media-size", size); }, [size]);
   useEffect(() => { localStorage.setItem("tak-media-sort", sort); }, [sort]);
@@ -1406,9 +1439,15 @@ export function MediaGallery({ ctx, chat, onSummary }: {
         </div>
         <div className="media-tools">
           <div className="media-sort">
-            <Select ariaLabel="媒体排序" value={sort} onChange={(value) => { setPage(1); setSort(value as typeof sort); }} options={[
-              { value: "newest", label: "最新在前" }, { value: "oldest", label: "最早在前" },
-              { value: "size-desc", label: "大小从大到小" }, { value: "size-asc", label: "大小从小到大" },
+            <Select ariaLabel="媒体排序" value={sort} onChange={(value) => { setPage(1); setSort(value as MediaSortKey); }} options={[
+              { value: "newest", label: "发送时间 · 最新在前" },
+              { value: "oldest", label: "发送时间 · 最早在前" },
+              { value: "size-desc", label: "文件大小 · 从大到小" },
+              { value: "size-asc", label: "文件大小 · 从小到大" },
+              { value: "duration-desc", label: "视频时长 · 从长到短" },
+              { value: "duration-asc", label: "视频时长 · 从短到长" },
+              { value: "name-asc", label: "文件名 · A → Z" },
+              { value: "name-desc", label: "文件名 · Z → A" },
             ]} />
           </div>
           <div className="media-size" role="group" aria-label="预览图大小">
@@ -1463,11 +1502,21 @@ export function MediaGallery({ ctx, chat, onSummary }: {
               {media.length > 0 && <div className={"media-grid size-" + size}>
                 {media.map((item) => {
                   const src = previewURL(item, chat.slug, libraryKey, displayed.version);
+                  const durLabel = item.duration && item.duration > 0 ? formatMediaDuration(item.duration) : "";
+                  const sentLabel = item.sentAt && item.sentAt > 0 ? formatMediaDate(item.sentAt) : "";
+                  const tip = [
+                    item.name,
+                    item.id ? `消息 #${item.id}` : "",
+                    sentLabel ? `发送于 ${sentLabel}` : "",
+                    durLabel ? `时长 ${durLabel}` : "",
+                    bytes(item.size),
+                  ].filter(Boolean).join(" · ");
                   return (
-                  <button key={displayed.version + ":" + item.rel} className={"media-tile " + item.kind} data-tip={item.name + (item.id ? " · 消息 #" + item.id : "")}
+                  <button key={displayed.version + ":" + item.rel} className={"media-tile " + item.kind} data-tip={tip}
                     onClick={() => openItem(item)} disabled={loading || searchPending}>
                     <GalleryImage key={src} src={src} kind={item.kind} performanceMode={performanceMode} limiter={limiter} suspended={Boolean(viewer || audioItem)} />
                     {item.kind === "video" && <span className="media-play"><Play size={14} fill="currentColor" /></span>}
+                    {durLabel && <span className="media-dur-badge">{durLabel}</span>}
                     <span className="media-cap"><b>{item.name}</b><i>{bytes(item.size)}</i></span>
                   </button>
                   );

@@ -21,7 +21,7 @@ import (
 const (
 	mediaPageSize          = 50
 	maxMediaPageSize       = 200
-	mediaCatalogSchema     = 1
+	mediaCatalogSchema     = 2
 	mediaCatalogTTL        = 5 * time.Minute
 	mediaCatalogRetryDelay = 30 * time.Second
 	mediaCatalogMaxJobs    = 8
@@ -29,6 +29,11 @@ const (
 	mediaCatalogMaxEntries = 16
 	mediaCatalogMaxLoaded  = 3
 )
+
+var catalogPrecomputedOrders = []string{
+	"newest", "oldest", "size-desc", "size-asc",
+	"duration-desc", "duration-asc", "name-asc", "name-desc",
+}
 
 type mediaCatalogHeader struct {
 	Schema  int                       `json:"schema"`
@@ -115,7 +120,7 @@ func readCatalogHeader(path, key string) (*mediaCatalogHeader, error) {
 	if h.Schema != mediaCatalogSchema || h.Key != key || h.Version == "" || h.BuiltAt <= 0 || h.First == nil {
 		return nil, errors.New("无效的媒体目录缓存")
 	}
-	for _, order := range []string{"newest", "oldest", "size-desc", "size-asc"} {
+	for _, order := range catalogPrecomputedOrders {
 		if _, ok := h.First[order]; !ok || len(h.First[order]) > mediaPageSize {
 			return nil, errors.New("无效的媒体目录首页")
 		}
@@ -187,16 +192,30 @@ func catalogVersion(items []MediaItemDTO) string {
 }
 
 func catalogTimeKey(item MediaItemDTO) int64 {
+	if item.SentAt > 0 {
+		return item.SentAt
+	}
 	if id, err := strconv.ParseInt(item.ID, 10, 64); err == nil && id > 0 {
 		return id
 	}
 	return item.ModTime
 }
 
+func catalogMessageIDKey(item MediaItemDTO) int64 {
+	if id, err := strconv.ParseInt(item.ID, 10, 64); err == nil && id > 0 {
+		return id
+	}
+	return 0
+}
+
 func catalogNewestLess(a, b MediaItemDTO) bool {
 	at, bt := catalogTimeKey(a), catalogTimeKey(b)
 	if at != bt {
 		return at > bt
+	}
+	ai, bi := catalogMessageIDKey(a), catalogMessageIDKey(b)
+	if ai != bi {
+		return ai > bi
 	}
 	if a.Name != b.Name {
 		return a.Name > b.Name
@@ -217,6 +236,32 @@ func sortCatalogItems(items []MediaItemDTO, order string) {
 		case "size-asc":
 			if a.Size != b.Size {
 				return a.Size < b.Size
+			}
+		case "duration-desc":
+			aHas, bHas := a.Duration > 0, b.Duration > 0
+			if aHas != bHas {
+				return aHas
+			}
+			if a.Duration != b.Duration {
+				return a.Duration > b.Duration
+			}
+		case "duration-asc":
+			aHas, bHas := a.Duration > 0, b.Duration > 0
+			if aHas != bHas {
+				return aHas
+			}
+			if a.Duration != b.Duration {
+				return a.Duration < b.Duration
+			}
+		case "name-asc":
+			an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name)
+			if an != bn {
+				return an < bn
+			}
+		case "name-desc":
+			an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name)
+			if an != bn {
+				return an > bn
 			}
 		}
 		return catalogNewestLess(a, b)
@@ -263,7 +308,7 @@ func makeCatalogSnapshot(key string, items []MediaItemDTO, summary MediaSummary)
 	sortCatalogItems(items, "newest")
 	snapshot := &mediaCatalogSnapshot{items: items, orders: map[string][]MediaItemDTO{"newest": items}, thumbnails: indexCatalogThumbnails(items)}
 	header := &mediaCatalogHeader{Schema: mediaCatalogSchema, Key: key, Version: catalogVersion(items), BuiltAt: time.Now().UnixMilli(), Summary: summary, First: map[string][]MediaItemDTO{}}
-	for _, order := range []string{"newest", "oldest", "size-desc", "size-asc"} {
+	for _, order := range catalogPrecomputedOrders {
 		list := snapshot.ordered(order)
 		n := len(list)
 		if n > mediaPageSize {
@@ -473,7 +518,7 @@ func normalizeCatalogQuery(q *MediaQuery) error {
 	}
 	q.PageSize = min(q.PageSize, maxMediaPageSize)
 	switch q.Sort {
-	case "newest", "oldest", "size-desc", "size-asc":
+	case "newest", "oldest", "size-desc", "size-asc", "duration-desc", "duration-asc", "name-asc", "name-desc":
 	default:
 		q.Sort = "newest"
 	}

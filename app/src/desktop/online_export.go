@@ -535,7 +535,7 @@ func convertOnlineMessage(msg tg.MessageClass, chat OnlineChat, entities tgpeer.
 		}
 		hasMedia := false
 		if m.Media != nil {
-			if kind, file, name, size, width, height, ok := mapOnlineMedia(m.Media); ok {
+			if kind, file, name, size, width, height, duration, ok := mapOnlineMedia(m.Media); ok {
 				hasMedia = true
 				raw["media_type"] = kind
 				if size > 0 {
@@ -544,6 +544,9 @@ func convertOnlineMessage(msg tg.MessageClass, chat OnlineChat, entities tgpeer.
 				if width > 0 && height > 0 {
 					raw["width"] = width
 					raw["height"] = height
+				}
+				if duration > 0 {
+					raw["duration_seconds"] = duration
 				}
 				if kind == "photo" {
 					raw["photo"] = file
@@ -729,19 +732,19 @@ func entityName(peer tg.PeerClass, entities tgpeer.Entities) string {
 	return ""
 }
 
-func mapOnlineMedia(media tg.MessageMediaClass) (kind, file, name string, size int64, width, height int, ok bool) {
+func mapOnlineMedia(media tg.MessageMediaClass) (kind, file, name string, size int64, width, height, duration int, ok bool) {
 	switch m := media.(type) {
 	case *tg.MessageMediaPhoto:
 		photo, ok := m.Photo.(*tg.Photo)
 		if !ok {
-			return "", "", "", 0, 0, 0, false
+			return "", "", "", 0, 0, 0, 0, false
 		}
 		width, height = photoDimensions(photo)
-		return "photo", "photo.jpg", "photo.jpg", photoBytes(photo), width, height, true
+		return "photo", "photo.jpg", "photo.jpg", photoBytes(photo), width, height, 0, true
 	case *tg.MessageMediaDocument:
 		doc, ok := m.Document.(*tg.Document)
 		if !ok {
-			return "", "", "", 0, 0, 0, false
+			return "", "", "", 0, 0, 0, 0, false
 		}
 		kind = "file"
 		fileName := ""
@@ -752,6 +755,12 @@ func mapOnlineMedia(media tg.MessageMediaClass) (kind, file, name string, size i
 				fileName = a.FileName
 			case *tg.DocumentAttributeVideo:
 				width, height = a.W, a.H
+				if a.Duration > 0 {
+					duration = int(a.Duration + 0.5)
+					if duration < 1 {
+						duration = 1
+					}
+				}
 				if a.RoundMessage {
 					kind = "video_message"
 					round = true
@@ -759,6 +768,9 @@ func mapOnlineMedia(media tg.MessageMediaClass) (kind, file, name string, size i
 					kind = "video_file"
 				}
 			case *tg.DocumentAttributeAudio:
+				if a.Duration > 0 {
+					duration = a.Duration
+				}
 				if a.Voice {
 					kind = "voice_message"
 				} else {
@@ -776,9 +788,9 @@ func mapOnlineMedia(media tg.MessageMediaClass) (kind, file, name string, size i
 			fileName = "media" + ext
 		}
 		fileName = filepath.Base(fileName)
-		return kind, fileName, fileName, doc.Size, width, height, true
+		return kind, fileName, fileName, doc.Size, width, height, duration, true
 	default:
-		return "", "", "", 0, 0, 0, false
+		return "", "", "", 0, 0, 0, 0, false
 	}
 }
 

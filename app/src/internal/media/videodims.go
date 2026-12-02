@@ -5,6 +5,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +16,25 @@ import (
 // result.json, but the viewer still needs the real aspect ratio before the
 // video has loaded.
 func VideoDimensions(path string) (width, height int) {
+	w, h, _ := VideoMetadata(path)
+	return w, h
+}
+
+// VideoDuration reads rounded duration in seconds from an MP4/MOV container
+// header without invoking ffmpeg.
+func VideoDuration(path string) int {
+	_, _, dur := VideoMetadata(path)
+	return dur
+}
+
+// VideoMetadata reads display dimensions and rounded duration in seconds from
+// an MP4/MOV container in a single pass without invoking ffmpeg.
+func VideoMetadata(path string) (width, height, durationSeconds int) {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".mp4", ".m4v", ".mov", ".3gp":
-		return mp4Dimensions(path)
+		return mp4Metadata(path)
 	default:
-		return 0, 0
+		return 0, 0, 0
 	}
 }
 
@@ -36,29 +51,38 @@ func ImageDimensions(path string) (width, height int) {
 	return cfg.Width, cfg.Height
 }
 
-func mp4Dimensions(path string) (width, height int) {
+func mp4Metadata(path string) (width, height, durationSeconds int) {
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
-	width, height, _ = findTkhd(f, 0, info.Size(), 0)
-	return width, height
+	var meta mp4Probe
+	scanMP4Boxes(f, 0, info.Size(), 0, &meta)
+	return meta.width, meta.height, meta.duration
 }
 
-func findTkhd(f *os.File, start, end int64, depth int) (width, height int, ok bool) {
-	if depth > 6 || start < 0 || end <= start {
-		return 0, 0, false
+type mp4Probe struct {
+	width    int
+	height   int
+	hasDims  bool
+	duration int
+	hasDur   bool
+}
+
+func scanMP4Boxes(f *os.File, start, end int64, depth int, out *mp4Probe) {
+	if depth > 6 || start < 0 || end <= start || (out.hasDims && out.hasDur) {
+		return
 	}
 	offset := start
-	for offset+8 <= end {
+	for offset+8 <= end && !(out.hasDims && out.hasDur) {
 		var head [8]byte
 		if _, err := f.ReadAt(head[:], offset); err != nil {
-			return 0, 0, false
+			return
 		}
 		size := int64(binary.BigEndian.Uint32(head[:4]))
 		kind := string(head[4:8])
@@ -66,7 +90,7 @@ func findTkhd(f *os.File, start, end int64, depth int) (width, height int, ok bo
 		if size == 1 {
 			var large [8]byte
 			if _, err := f.ReadAt(large[:], offset+8); err != nil {
-				return 0, 0, false
+				return
 			}
 			size = int64(binary.BigEndian.Uint64(large[:]))
 			header = 16
@@ -74,23 +98,72 @@ func findTkhd(f *os.File, start, end int64, depth int) (width, height int, ok bo
 			size = end - offset
 		}
 		if size < header || offset+size > end {
-			return 0, 0, false
+			return
 		}
 		payload := offset + header
 		payloadEnd := offset + size
 		switch kind {
 		case "moov", "trak":
-			if w, h, found := findTkhd(f, payload, payloadEnd, depth+1); found {
-				return w, h, true
+			scanMP4Boxes(f, payload, payloadEnd, depth+1, out)
+		case "mvhd":
+			if !out.hasDur {
+				if dur, ok := parseMvhdDuration(f, payload, payloadEnd); ok {
+					out.duration = dur
+					out.hasDur = true
+				}
 			}
 		case "tkhd":
-			if w, h, found := parseTkhd(f, payload, payloadEnd); found {
-				return w, h, true
+			if !out.hasDims {
+				if w, h, ok := parseTkhd(f, payload, payloadEnd); ok {
+					out.width, out.height = w, h
+					out.hasDims = true
+				}
 			}
 		}
 		offset = payloadEnd
 	}
-	return 0, 0, false
+}
+
+func parseMvhdDuration(f *os.File, start, end int64) (int, bool) {
+	length := end - start
+	if length < 20 || length > 4096 {
+		return 0, false
+	}
+	var buf [32]byte
+	n := int64(len(buf))
+	if length < n {
+		n = length
+	}
+	if _, err := f.ReadAt(buf[:n], start); err != nil {
+		return 0, false
+	}
+	version := buf[0]
+	var timescale uint32
+	var rawDur uint64
+	switch version {
+	case 0:
+		if n < 20 {
+			return 0, false
+		}
+		timescale = binary.BigEndian.Uint32(buf[12:16])
+		rawDur = uint64(binary.BigEndian.Uint32(buf[16:20]))
+	case 1:
+		if n < 32 {
+			return 0, false
+		}
+		timescale = binary.BigEndian.Uint32(buf[20:24])
+		rawDur = binary.BigEndian.Uint64(buf[24:32])
+	default:
+		return 0, false
+	}
+	if timescale == 0 || rawDur == 0 {
+		return 0, false
+	}
+	sec := int(math.Round(float64(rawDur) / float64(timescale)))
+	if sec < 1 {
+		sec = 1
+	}
+	return sec, true
 }
 
 func parseTkhd(f *os.File, start, end int64) (width, height int, ok bool) {

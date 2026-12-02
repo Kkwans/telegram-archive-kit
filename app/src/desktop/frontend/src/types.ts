@@ -202,6 +202,8 @@ export interface MediaItem {
   kind: "image" | "video" | "audio" | "file";
   size: number;
   modTime: number;
+  sentAt?: number;
+  duration?: number;
   rel: string;
   thumb?: string;
   thumbSize?: number;

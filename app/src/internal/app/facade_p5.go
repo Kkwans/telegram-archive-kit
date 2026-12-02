@@ -16,6 +16,8 @@ type MediaItemDTO struct {
 	Kind         string `json:"kind"`
 	Size         int64  `json:"size"`
 	ModTime      int64  `json:"modTime"`
+	SentAt       int64  `json:"sentAt,omitempty"`
+	Duration     int    `json:"duration,omitempty"`
 	Rel          string `json:"rel"`
 	Thumb        string `json:"thumb,omitempty"`
 	ThumbSize    int64  `json:"thumbSize,omitempty"`
@@ -86,13 +88,15 @@ func mediaMessageID(name string) string {
 
 type archiveDataMessage struct {
 	ID    string `json:"id"`
+	TS    int64  `json:"ts"`
 	Media []struct {
-		Path  string `json:"path"`
-		Thumb string `json:"thumb"`
-		Name  string `json:"name"`
-		Kind  string `json:"kind"`
-		Size  int64  `json:"size"`
-		Ext   string `json:"ext"`
+		Path     string `json:"path"`
+		Thumb    string `json:"thumb"`
+		Name     string `json:"name"`
+		Kind     string `json:"kind"`
+		Size     int64  `json:"size"`
+		Duration int    `json:"duration"`
+		Ext      string `json:"ext"`
 	} `json:"media"`
 }
 

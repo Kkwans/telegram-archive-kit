@@ -18,12 +18,13 @@ type Reaction struct {
 }
 
 type Media struct {
-	Path  string `json:"path"`
-	Thumb string `json:"thumb,omitempty"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Size  int64  `json:"size"`
-	Ext   string `json:"ext,omitempty"`
+	Path     string `json:"path"`
+	Thumb    string `json:"thumb,omitempty"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Size     int64  `json:"size"`
+	Duration int    `json:"duration,omitempty"`
+	Ext      string `json:"ext,omitempty"`
 }
 
 type Message struct {

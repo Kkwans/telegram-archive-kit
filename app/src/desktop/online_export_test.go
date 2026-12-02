@@ -102,19 +102,19 @@ func TestLocalMaxMessageID(t *testing.T) {
 
 func TestMapOnlineMedia(t *testing.T) {
 	photo := &tg.MessageMediaPhoto{Photo: &tg.Photo{}}
-	kind, file, _, _, _, _, ok := mapOnlineMedia(photo)
+	kind, file, _, _, _, _, _, ok := mapOnlineMedia(photo)
 	if !ok || kind != "photo" || file == "" {
 		t.Errorf("photo mapping = %q %q %v", kind, file, ok)
 	}
 
 	doc := &tg.Document{MimeType: "video/mp4", Size: 123, Attributes: []tg.DocumentAttributeClass{
 		&tg.DocumentAttributeFilename{FileName: "clip.mp4"},
-		&tg.DocumentAttributeVideo{},
+		&tg.DocumentAttributeVideo{Duration: 42.6, W: 1280, H: 720},
 	}}
 	media := &tg.MessageMediaDocument{Document: doc}
-	kind, file, name, size, width, height, ok := mapOnlineMedia(media)
-	if !ok || kind != "video_file" || file != "clip.mp4" || name != "clip.mp4" || size != 123 || width != 0 || height != 0 {
-		t.Errorf("document mapping = %q %q %q %d %dx%d %v", kind, file, name, size, width, height, ok)
+	kind, file, name, size, width, height, duration, ok := mapOnlineMedia(media)
+	if !ok || kind != "video_file" || file != "clip.mp4" || name != "clip.mp4" || size != 123 || width != 1280 || height != 720 || duration != 43 {
+		t.Errorf("document mapping = %q %q %q %d %dx%d dur=%d %v", kind, file, name, size, width, height, duration, ok)
 	}
 }
 

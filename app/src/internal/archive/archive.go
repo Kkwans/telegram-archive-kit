@@ -138,7 +138,18 @@ func BuildArchiveFromExportContext(ctx context.Context, raw RawExport, mediaDirs
 			return nil, err
 		}
 		m := normalizeMessage(rm)
+		rawDuration := int(AnyInt64(rm["duration_seconds"]))
 		if files := mediaByID[m.ID]; len(files) > 0 {
+			if rawDuration > 0 {
+				cloned := make([]Media, len(files))
+				copy(cloned, files)
+				for i := range cloned {
+					if cloned[i].Duration == 0 && (cloned[i].Kind == "video" || cloned[i].Kind == "audio") {
+						cloned[i].Duration = rawDuration
+					}
+				}
+				files = cloned
+			}
 			m.Media = files
 			for _, x := range files {
 				used[x.Path] = true
