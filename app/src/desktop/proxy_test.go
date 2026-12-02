@@ -1,0 +1,117 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v2"
+)
+
+func TestParseSubscriptionUserInfo(t *testing.T) {
+	u := parseSubscriptionUserInfo("upload=12345; download=67890; total=1099511627776; expire=1800000000")
+	if u.Upload != 12345 || u.Download != 67890 || u.Total != 1099511627776 || u.Expire != 1800000000 {
+		t.Fatalf("unexpected usage: %+v", u)
+	}
+}
+
+func TestSelectPhysicalInterfaceSkipsVirtualAndFlClashTun(t *testing.T) {
+	candidates := []netAdapterCandidate{
+		{Name: "VMware Network Adapter VMnet1", Description: "VMware Virtual Ethernet Adapter", Index: 23, IfType: ifTypeEthernetCsmacd, IPv4: "192.168.10.1", HasGateway: false, OperUp: true},
+		{Name: "Tailscale", Description: "Tailscale Tunnel", Index: 3, IfType: ifTypePropVirtual, IPv4: "100.64.0.1", HasGateway: false, OperUp: true},
+		{Name: "FlClash", Description: "Meta Tunnel", Index: 57, IfType: ifTypePropVirtual, IPv4: "198.18.0.1", HasGateway: true, OperUp: true},
+		{Name: "WLAN", Description: "Intel(R) Wi-Fi 6E AX210 160MHz", Index: 5, IfType: ifTypeIEEE80211, IPv4: "192.168.5.100", HasGateway: true, OperUp: true},
+	}
+	list, preferred := selectPhysicalInterface(candidates)
+	if preferred != "WLAN" {
+		t.Fatalf("expected preferred physical NIC WLAN, got %q (list=%+v)", preferred, list)
+	}
+	for _, item := range list {
+		if item.Name == "FlClash" && item.Physical {
+			t.Fatalf("FlClash Meta Tunnel must not be marked physical")
+		}
+		if item.Name == "WLAN" && (!item.Physical || !item.Preferred) {
+			t.Fatalf("WLAN must be marked physical and preferred: %+v", item)
+		}
+	}
+}
+
+func TestBuildMihomoRuntimeConfigIsolatesAndBindsInterface(t *testing.T) {
+	raw := []byte(`
+port: 7890
+socks-port: 7891
+allow-lan: true
+mode: rule
+tun:
+  enable: true
+  stack: system
+proxies:
+  - name: "日本S02 | IEPL"
+    type: ss
+    server: jp02.example.com
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+proxy-groups:
+  - name: "选择节点"
+    type: select
+    proxies:
+      - "日本S02 | IEPL"
+rules:
+  - "GEOIP,CN,DIRECT"
+  - "MATCH,选择节点"
+`)
+	out, err := buildMihomoRuntimeConfig(raw, mihomoRuntimeOptions{
+		MixedPort:      23456,
+		ControllerPort: 23457,
+		Secret:         "deadbeef",
+		InterfaceName:  "WLAN",
+	})
+	if err != nil {
+		t.Fatalf("buildMihomoRuntimeConfig failed: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("invalid generated YAML: %v", err)
+	}
+	if doc["mixed-port"] != 23456 {
+		t.Fatalf("unexpected mixed-port: %v", doc["mixed-port"])
+	}
+	if doc["bind-address"] != "127.0.0.1" || doc["allow-lan"] != false {
+		t.Fatalf("must bind localhost only: bind=%v lan=%v", doc["bind-address"], doc["allow-lan"])
+	}
+	if doc["mode"] != "global" {
+		t.Fatalf("expected global mode, got %v", doc["mode"])
+	}
+	if doc["interface-name"] != "WLAN" {
+		t.Fatalf("expected interface-name WLAN, got %v", doc["interface-name"])
+	}
+	if _, hasRules := doc["rules"]; hasRules {
+		t.Fatalf("upstream rules must be stripped")
+	}
+	tunMap, ok := doc["tun"].(map[any]any)
+	if !ok || tunMap["enable"] != false {
+		t.Fatalf("tun.enable must be forced false, got %#v", doc["tun"])
+	}
+	if !strings.Contains(string(out), "proxy-server-nameserver") {
+		t.Fatalf("expected direct proxy-server-nameserver for interface bypass")
+	}
+}
+
+func TestNormalizeClashYAMLDecodesBase64AndSynthesizesGroup(t *testing.T) {
+	raw := []byte("proxies:\n  - name: NodeA\n    type: ss\n    server: 1.2.3.4\n    port: 8388\n")
+	encoded := []byte(base64.StdEncoding.EncodeToString(raw))
+	out, err := buildMihomoRuntimeConfig(encoded, mihomoRuntimeOptions{
+		MixedPort:      20001,
+		ControllerPort: 20002,
+		Secret:         "abc",
+	})
+	if err != nil {
+		t.Fatalf("base64 clash yaml failed: %v", err)
+	}
+	if !strings.Contains(string(out), "选择节点") {
+		t.Fatalf("expected synthesized default group when proxy-groups omitted")
+	}
+}

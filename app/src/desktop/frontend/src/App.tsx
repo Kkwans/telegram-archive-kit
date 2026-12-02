@@ -17,6 +17,7 @@ import {
   MessagesSquare,
   Minus,
   Moon,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
@@ -29,7 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { call } from "./rpc";
-import type { Bootstrap, ChatGroup, ChatRow, DesktopState, DoneState, DownloadState, LoginState, MediaPage, MediaSummary, OperationState, PendingInput, TaskInfo, ToastAction, ToastKind, ViewerPrefs } from "./types";
+import type { Bootstrap, ChatGroup, ChatRow, DesktopState, DoneState, DownloadState, LoginState, MediaPage, MediaSummary, OperationState, PendingInput, ProxySummary, TaskInfo, ToastAction, ToastKind, ViewerPrefs } from "./types";
 import { chatDisplayName } from "./chatDisplay";
 import { ChatOrganizationDialog } from "./ChatOrganizationDialog";
 import { ChatAvatar, useLocalChatAvatars } from "./ChatAvatar";
@@ -40,6 +41,7 @@ import { OnlineChatsPage } from "./OnlineChats";
 import { Select } from "./Select";
 import { OnlineUpdateDialog, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
 import { WebPublication } from "./WebPublication";
+import { ProxyPage } from "./ProxyPage";
 
 type Theme = "light" | "dark";
 const initialTheme = (): Theme => (localStorage.getItem("tak-theme") === "dark" ? "dark" : "light");
@@ -61,6 +63,7 @@ const NAV = [
   { key: "tasks", label: "任务中心", desc: "下载、导入与重建记录", icon: ListTodo },
   { key: "library", label: "档案管理", desc: "导入、批量管理与库切换", icon: Database },
   { key: "publish", label: "网页部署", desc: "在局域网或 Tailscale 浏览档案", icon: Globe },
+  { key: "proxy", label: "网络代理", desc: "内置独立代理与节点切换", icon: Network },
   { key: "account", label: "账号管理", desc: "登录、资料与授权状态", icon: UserRound },
   { key: "diagnostics", label: "诊断工具", desc: "环境检查与日志浏览", icon: Stethoscope },
   { key: "settings", label: "系统设置", desc: "下载、网络与播放器参数", icon: Settings },
@@ -161,6 +164,7 @@ export default function App() {
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteActive, setPaletteActive] = useState(0);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
+  const [proxySummary, setProxySummary] = useState<ProxySummary | null>(null);
   const [prefs, setPrefs] = useState<ViewerPrefs>({ seekSeconds: 5, longPressRate: 4, longPressDelayMs: 300, maxVolume: 200, volumeStep: 10, videoFrameAspect: "original", speedWindowSeconds: 180, backdrop: "ambient" });
   const [sideWidth, setSideWidth] = useState(initialSideWidth);
   const [sideCollapsed, setSideCollapsed] = useState(initialCollapsed);
@@ -246,7 +250,7 @@ export default function App() {
   }, [palette]);
 
   const consume = useCallback((st: DesktopState) => {
-    const content = JSON.stringify([st.download, st.operation, st.done, st.login, st.tasks, st.running]);
+    const content = JSON.stringify([st.download, st.operation, st.done, st.login, st.tasks, st.running, st.proxy]);
     if (desktopContent.current !== content) {
       desktopContent.current = content;
       setDl(st.download ?? null);
@@ -255,6 +259,7 @@ export default function App() {
       setLogin(st.login ?? null);
       setTasks(st.tasks ?? []);
       setRunning(st.running);
+      setProxySummary(st.proxy ?? null);
     }
     if (st.notice && st.notice.seq !== lastNotice.current) {
       lastNotice.current = st.notice.seq;
@@ -302,6 +307,17 @@ export default function App() {
   const pickFolder = (purpose: string, title: string) =>
     requestPick("pickFolder", purpose, title, lastPickerDir()).then((paths) => {
       if (paths[0]) rememberPickerDir(paths[0]);
+      return paths[0] ?? "";
+    });
+
+  const pickYAML = () =>
+    requestPick("pickYAML", "proxy-yaml", "", lastPickerDir()).then((paths) => {
+      if (paths[0]) rememberPickerDir(directoryOf(paths[0]));
+      return paths[0] ?? "";
+    });
+  const pickExe = () =>
+    requestPick("pickExe", "proxy-core", "", lastPickerDir()).then((paths) => {
+      if (paths[0]) rememberPickerDir(directoryOf(paths[0]));
       return paths[0] ?? "";
     });
 
@@ -695,6 +711,7 @@ export default function App() {
       { id: "nav-tasks", label: "前往：任务中心", hint: "下载与任务", section: "页面", run: () => go("tasks") },
       { id: "nav-library", label: "前往：档案管理", hint: "导入与管理", section: "页面", run: () => go("library") },
       { id: "nav-publish", label: "前往：网页部署", hint: "局域网与 Tailscale", section: "页面", run: () => go("publish") },
+      { id: "nav-proxy", label: "前往：网络代理", hint: "内置独立代理与节点", section: "页面", run: () => go("proxy") },
       { id: "nav-account", label: "前往：账号管理", hint: "登录与授权", section: "页面", run: () => go("account") },
       { id: "nav-settings", label: "前往：系统设置", hint: "参数", section: "页面", run: () => go("settings") },
       { id: "nav-diagnostics", label: "前往：诊断工具", hint: "环境与日志", section: "页面", run: () => go("diagnostics") },
@@ -1014,6 +1031,20 @@ export default function App() {
               );
             })}
           </div>
+          <button
+            className={`side-proxy-pill ${proxySummary?.running ? "on" : ""}`}
+            onClick={() => go("proxy")}
+            data-tip={proxySummary?.running ? `独立代理运行中 · ${proxySummary.profileName || ""} · ${proxySummary.nodeName || ""}${proxySummary.interfaceName ? ` · 经 ${proxySummary.interfaceName} 绕过外部 TUN` : ""}` : "配置 TAK 独立内置代理"}
+            aria-label="网络代理状态"
+          >
+            <span className={`side-proxy-dot ${proxySummary?.running ? "on" : ""}`} />
+            {!sideCollapsed && (
+              <span className="side-proxy-copy">
+                <strong>{proxySummary?.running ? (proxySummary.nodeName || "独立代理已启用") : "独立代理未开启"}</strong>
+                <small>{proxySummary?.running ? `${proxySummary.profileName || "Mihomo"}${proxySummary.delay ? ` · ${proxySummary.delay}ms` : ""}` : "点击配置订阅与节点"}</small>
+              </span>
+            )}
+          </button>
           {!sideCollapsed && <div className="side-resizer" onPointerDown={startResize} aria-hidden="true" />}
         </aside>
 
@@ -1030,6 +1061,7 @@ export default function App() {
               setPage("tasks");
             }} />}
             {page === "publish" && <WebPublication ctx={ctx} />}
+            {page === "proxy" && <ProxyPage toast={toast} pickYAML={pickYAML} pickExe={pickExe} />}
             {page === "account" && <Account ctx={ctx} />}
             {page === "tasks" && (
               <TasksPage

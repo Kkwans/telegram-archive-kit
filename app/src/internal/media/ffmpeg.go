@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,8 +46,27 @@ func validatedFFmpeg(path string) bool {
 	return hideWindow(exec.CommandContext(ctx, path, "-hide_banner", "-version")).Run() == nil
 }
 
+var httpProxyResolver func() string
+
+// SetHTTPProxyResolver lets the application route FFmpeg downloads through
+// the active proxy (such as the desktop's built-in Mihomo proxy).
+func SetHTTPProxyResolver(fn func() string) {
+	httpProxyResolver = fn
+}
+
 func ffmpegClient() *http.Client {
-	return &http.Client{Timeout: 0, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second}}
+	proxyFn := http.ProxyFromEnvironment
+	if httpProxyResolver != nil {
+		if raw := strings.TrimSpace(httpProxyResolver()); raw != "" {
+			if !strings.Contains(raw, "://") {
+				raw = "http://" + raw
+			}
+			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+				proxyFn = http.ProxyURL(u)
+			}
+		}
+	}
+	return &http.Client{Timeout: 0, Transport: &http.Transport{Proxy: proxyFn, ResponseHeaderTimeout: 30 * time.Second}}
 }
 func ffmpegHash(ctx context.Context, c *http.Client) (string, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", ffmpegReleaseHash, nil)

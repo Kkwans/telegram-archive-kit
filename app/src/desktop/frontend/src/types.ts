@@ -389,6 +389,95 @@ export interface Notice {
   text?: string;
 }
 
+export interface ProxySubscriptionUsage {
+  upload: number;
+  download: number;
+  total: number;
+  expire: number;
+}
+
+export interface ProxyProfile {
+  id: string;
+  name: string;
+  url?: string;
+  source: string;
+  updatedAt: number;
+  usage: ProxySubscriptionUsage;
+  nodeCount: number;
+  selectedGroup?: string;
+  selectedNode?: string;
+  lastError?: string;
+}
+
+export interface ProxyInterface {
+  name: string;
+  description: string;
+  index: number;
+  ipv4?: string;
+  hasGateway: boolean;
+  physical: boolean;
+  preferred: boolean;
+}
+
+export interface ProxyNode {
+  name: string;
+  type: string;
+  delay: number;
+}
+
+export interface ProxyGroup {
+  name: string;
+  type: string;
+  now: string;
+  nodes: ProxyNode[];
+}
+
+export interface ProxySummary {
+  enabled: boolean;
+  running: boolean;
+  profileName?: string;
+  nodeName?: string;
+  delay?: number;
+  interfaceName?: string;
+  mixedPort?: number;
+  coreInstalled: boolean;
+}
+
+export interface ProxyStatus {
+  coreInstalled: boolean;
+  corePath?: string;
+  coreVersion?: string;
+  enabled: boolean;
+  running: boolean;
+  mixedPort?: number;
+  interfaceMode: "auto" | "manual" | "system";
+  interfaceName?: string;
+  resolvedInterface?: string;
+  interfaces: ProxyInterface[];
+  subscriptionUseProxy: boolean;
+  activeProfileId?: string;
+  activeProfileName?: string;
+  activeNode?: string;
+  activeGroup?: string;
+  profiles: ProxyProfile[];
+  groups: ProxyGroup[];
+  lastError?: string;
+}
+
+export interface ProxyEgress {
+  ok: boolean;
+  ip?: string;
+  country?: string;
+  region?: string;
+  city?: string;
+  org?: string;
+  latencyMs?: number;
+  telegramMs?: number;
+  interfaceName?: string;
+  nodeName?: string;
+  error?: string;
+}
+
 export interface DesktopState {
   chats: ChatRow[];
   download?: DownloadState;
@@ -398,6 +487,7 @@ export interface DesktopState {
   pending?: PendingInput;
   notice?: Notice;
   dialog?: PickedDialog;
+  proxy?: ProxySummary;
   tasks: TaskInfo[];
   running: boolean;
 }

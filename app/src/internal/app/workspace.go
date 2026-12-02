@@ -31,6 +31,19 @@ type App struct {
 	Settings         Settings
 	workspaceChanged func(root, slug string)
 	startTdlProcess  func(*exec.Cmd) (func(), error)
+	proxyResolver    func() string
+}
+
+func (a *App) effectiveProxy() string {
+	if a != nil && a.proxyResolver != nil {
+		if p := strings.TrimSpace(a.proxyResolver()); p != "" {
+			return p
+		}
+	}
+	if a == nil {
+		return ""
+	}
+	return strings.TrimSpace(a.Settings.Proxy)
 }
 
 func newApp() (*App, error) {

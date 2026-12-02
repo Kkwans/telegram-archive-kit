@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,14 +367,32 @@ func (a *App) ensureTdlInstalled(progress func(string)) (string, error) {
 	if progress != nil {
 		progress("未发现 tdl，正在从官方 GitHub Release 安装…")
 	}
-	if err := installLatestTdl(progress); err != nil {
+	if err := installLatestTdlWithProxy(a.effectiveProxy(), progress); err != nil {
 		return "", err
 	}
 	return globalTdlExe(), nil
 }
 
 func installLatestTdl(progress func(string)) error {
-	client := &http.Client{Timeout: 3 * time.Minute}
+	return installLatestTdlWithProxy("", progress)
+}
+
+func httpClientForProxy(rawProxy string, timeout time.Duration) *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	rawProxy = strings.TrimSpace(rawProxy)
+	if rawProxy != "" {
+		if !strings.Contains(rawProxy, "://") {
+			rawProxy = "http://" + rawProxy
+		}
+		if u, err := url.Parse(rawProxy); err == nil && u.Host != "" {
+			transport.Proxy = http.ProxyURL(u)
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+func installLatestTdlWithProxy(rawProxy string, progress func(string)) error {
+	client := httpClientForProxy(rawProxy, 3*time.Minute)
 	req, _ := http.NewRequest("GET", "https://api.github.com/repos/iyear/tdl/releases/latest", nil)
 	req.Header.Set("User-Agent", "TelegramArchiveKit/"+version)
 	resp, err := client.Do(req)
@@ -483,8 +502,8 @@ func installLatestTdl(progress func(string)) error {
 
 func (a *App) tdlBaseArgs() []string {
 	args := []string{"-n", a.Settings.TdlNamespace, "--reconnect-timeout", a.Settings.ReconnectTimeout}
-	if strings.TrimSpace(a.Settings.Proxy) != "" {
-		args = append(args, "--proxy", strings.TrimSpace(a.Settings.Proxy))
+	if proxy := a.effectiveProxy(); proxy != "" {
+		args = append(args, "--proxy", proxy)
 	}
 	return args
 }

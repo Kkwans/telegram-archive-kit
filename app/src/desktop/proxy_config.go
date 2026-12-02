@@ -1,0 +1,249 @@
+package main
+
+import (
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v2"
+)
+
+type ProxySubscriptionUsage struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+	Expire   int64 `json:"expire"`
+}
+
+func parseSubscriptionUserInfo(header string) ProxySubscriptionUsage {
+	var usage ProxySubscriptionUsage
+	for _, part := range strings.Split(header, ";") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		if err != nil || n < 0 {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "upload":
+			usage.Upload = n
+		case "download":
+			usage.Download = n
+		case "total":
+			usage.Total = n
+		case "expire":
+			usage.Expire = n
+		}
+	}
+	return usage
+}
+
+type mihomoRuntimeOptions struct {
+	MixedPort      int
+	ControllerPort int
+	Secret         string
+	InterfaceName  string
+}
+
+type parsedClashSummary struct {
+	NodeCount    int
+	DefaultGroup string
+	FirstNode    string
+}
+
+// normalizeYAMLBytes strips UTF-8 BOM and decodes base64 if a provider returned
+// an encoded Clash YAML body.
+func normalizeClashYAML(raw []byte) ([]byte, error) {
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, errors.New("订阅内容为空")
+	}
+	var probe map[string]any
+	if err := yaml.Unmarshal(trimmed, &probe); err == nil && hasClashProxies(probe) {
+		return trimmed, nil
+	}
+	// Some providers wrap Clash YAML in base64.
+	cleanB64 := strings.Join(strings.Fields(string(trimmed)), "")
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		decoded, err := enc.DecodeString(cleanB64)
+		if err != nil || len(decoded) == 0 {
+			continue
+		}
+		decoded = bytes.TrimPrefix(bytes.TrimSpace(decoded), []byte{0xEF, 0xBB, 0xBF})
+		var probe2 map[string]any
+		if yaml.Unmarshal(decoded, &probe2) == nil && hasClashProxies(probe2) {
+			return decoded, nil
+		}
+	}
+	return nil, errors.New("订阅不是有效的 Clash / Mihomo YAML 配置（未发现 proxies 或 proxy-providers）")
+}
+
+func hasClashProxies(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	if p, ok := doc["proxies"]; ok && p != nil {
+		if list, ok := p.([]any); ok && len(list) > 0 {
+			return true
+		}
+	}
+	if pp, ok := doc["proxy-providers"]; ok && pp != nil {
+		if m, ok := pp.(map[any]any); ok && len(m) > 0 {
+			return true
+		}
+		if m, ok := pp.(map[string]any); ok && len(m) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func inspectClashYAML(raw []byte) (parsedClashSummary, error) {
+	clean, err := normalizeClashYAML(raw)
+	if err != nil {
+		return parsedClashSummary{}, err
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(clean, &doc); err != nil {
+		return parsedClashSummary{}, fmt.Errorf("解析 Clash 配置失败：%w", err)
+	}
+	var out parsedClashSummary
+	if list, ok := doc["proxies"].([]any); ok {
+		out.NodeCount = len(list)
+		for _, item := range list {
+			if name := yamlFieldString(item, "name"); name != "" {
+				out.FirstNode = name
+				break
+			}
+		}
+	}
+	if groups, ok := doc["proxy-groups"].([]any); ok {
+		for _, item := range groups {
+			typ := strings.ToLower(yamlFieldString(item, "type"))
+			name := yamlFieldString(item, "name")
+			if typ == "select" && name != "" {
+				out.DefaultGroup = name
+				break
+			}
+		}
+		if out.DefaultGroup == "" {
+			for _, item := range groups {
+				if name := yamlFieldString(item, "name"); name != "" {
+					out.DefaultGroup = name
+					break
+				}
+			}
+		}
+	}
+	if out.DefaultGroup == "" {
+		out.DefaultGroup = "选择节点"
+	}
+	return out, nil
+}
+
+func yamlFieldString(v any, key string) string {
+	switch m := v.(type) {
+	case map[any]any:
+		if val, ok := m[key]; ok {
+			return strings.TrimSpace(fmt.Sprint(val))
+		}
+	case map[string]any:
+		if val, ok := m[key]; ok {
+			return strings.TrimSpace(fmt.Sprint(val))
+		}
+	}
+	return ""
+}
+
+// buildMihomoRuntimeConfig rewrites an untrusted airport Clash YAML into an
+// isolated localhost-only Mihomo runtime configuration:
+//   - No system proxy, no TUN, no LAN exposure, no external GeoIP/GeoSite downloads.
+//   - Global mode so selecting any node routes 100% of TAK traffic through it.
+//   - Optional interface-name binding (Windows IP_UNICAST_IF) + direct physical
+//     DNS so TAK's outbound proxy sockets bypass external FlClash TUN routes.
+func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, error) {
+	clean, err := normalizeClashYAML(raw)
+	if err != nil {
+		return nil, err
+	}
+	if opts.MixedPort <= 0 || opts.ControllerPort <= 0 {
+		return nil, errors.New("代理运行端口配置无效")
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(clean, &doc); err != nil {
+		return nil, fmt.Errorf("解析 Clash 配置失败：%w", err)
+	}
+
+	// Remove host-level or conflicting settings from upstream subscriptions.
+	for _, k := range []string{
+		"port", "socks-port", "redir-port", "tproxy-port",
+		"tun", "ebpf", "external-ui", "external-ui-url", "external-ui-name",
+		"rules", "rule-providers", "sub-rules", "script", "listeners",
+		"routing-mark", "interface-name", "geodata-mode", "geox-url",
+		"geo-auto-update", "geo-update-interval", "profile",
+	} {
+		delete(doc, k)
+	}
+
+	// Ensure at least one selector group exists for the UI when subscriptions
+	// contain only a raw proxies list.
+	if groups, ok := doc["proxy-groups"].([]any); !ok || len(groups) == 0 {
+		var names []string
+		if proxies, ok := doc["proxies"].([]any); ok {
+			for _, item := range proxies {
+				if name := yamlFieldString(item, "name"); name != "" {
+					names = append(names, name)
+				}
+			}
+		}
+		if len(names) > 0 {
+			doc["proxy-groups"] = []any{
+				map[string]any{
+					"name":    "选择节点",
+					"type":    "select",
+					"proxies": names,
+				},
+			}
+		}
+	}
+
+	doc["mixed-port"] = opts.MixedPort
+	doc["bind-address"] = "127.0.0.1"
+	doc["allow-lan"] = false
+	doc["mode"] = "global"
+	doc["log-level"] = "warning"
+	doc["ipv6"] = false
+	doc["external-controller"] = fmt.Sprintf("127.0.0.1:%d", opts.ControllerPort)
+	doc["secret"] = opts.Secret
+	doc["unified-delay"] = true
+	doc["tcp-concurrent"] = true
+	doc["tun"] = map[string]any{
+		"enable": false,
+	}
+
+	dnsCfg := map[string]any{
+		"enable":             true,
+		"ipv6":               false,
+		"enhanced-mode":      "redir-host",
+		"default-nameserver": []string{"223.5.5.5", "119.29.29.29"},
+		"nameserver":         []string{"223.5.5.5", "119.29.29.29"},
+	}
+	if nic := strings.TrimSpace(opts.InterfaceName); nic != "" {
+		doc["interface-name"] = nic
+		dnsCfg["proxy-server-nameserver"] = []string{"223.5.5.5", "119.29.29.29"}
+		dnsCfg["direct-nameserver"] = []string{"223.5.5.5", "119.29.29.29"}
+	}
+	doc["dns"] = dnsCfg
+
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("生成运行态代理配置失败：%w", err)
+	}
+	return out, nil
+}

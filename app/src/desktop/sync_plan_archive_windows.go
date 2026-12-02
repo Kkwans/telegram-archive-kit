@@ -30,7 +30,7 @@ func (b *Bridge) bindSyncPlan(ctx context.Context, inputs []SyncPlanTargetInput)
 	account := b.facade.AccountInfo()
 	profile := b.profile.Cached(account.Namespace)
 	if profile == nil || profile.UserID == 0 {
-		fetched, err := b.profile.Fetch(ctx, account.Namespace, b.facade.GetSettings().Proxy, 6*time.Second)
+		fetched, err := b.profile.Fetch(ctx, account.Namespace, b.facade.EffectiveProxy(), 6*time.Second)
 		if err != nil {
 			return SyncPlanBinding{}, classifySyncPlanArchiveError(err)
 		}
@@ -65,7 +65,7 @@ func (b *Bridge) checkSyncPlan(ctx context.Context, plan SyncPlan) error {
 		return err
 	}
 	account := b.facade.AccountInfo()
-	profile, err := b.profile.Fetch(ctx, account.Namespace, b.facade.GetSettings().Proxy, 12*time.Second)
+	profile, err := b.profile.Fetch(ctx, account.Namespace, b.facade.EffectiveProxy(), 12*time.Second)
 	if err != nil {
 		return classifySyncPlanArchiveError(err)
 	}
@@ -270,7 +270,7 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 		}
 		if cp.Stage != "fetched" {
 			stage("正在获取 Telegram 消息")
-			_, _, _, err = b.online.scanMessages(ctx, plan.Namespace, b.facade.GetSettings().Proxy, chat, 300*time.Second, cp.Cursor, 0, nil, scan)
+			_, _, _, err = b.online.scanMessages(ctx, plan.Namespace, b.facade.EffectiveProxy(), chat, 300*time.Second, cp.Cursor, 0, nil, scan)
 			if err != nil {
 				return input, err
 			}

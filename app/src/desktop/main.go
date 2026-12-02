@@ -53,6 +53,8 @@ func main() {
 	}
 	defer facade.ReleaseLibraryLock()
 	bridge := NewBridge(facade)
+	bridge.proxyService = NewProxyService(facade.ConfigDir(), func() string { return facade.GetSettings().Proxy })
+	facade.SetProxyResolver(bridge.proxyService.ActiveProxyURL)
 	bridge.publication = webpublish.NewController(facade.ConfigDir(), facade.PublicationRoot)
 	defer bridge.publication.Close()
 	bridge.QueueArgs(os.Args[1:])
@@ -179,6 +181,7 @@ func main() {
 	tray.OnClick(func() { bridge.showWindow() })
 	tray.Show()
 	bridge.remoteConnections.start()
+	bridge.proxyService.Start()
 	if bridge.syncPlans != nil {
 		bridge.syncPlans.Start()
 	}

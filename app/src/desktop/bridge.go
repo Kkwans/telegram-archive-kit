@@ -34,6 +34,7 @@ type Bridge struct {
 	syncPlans         *SyncPlanService
 	syncPlansError    error
 	remoteConnections *remoteConnections
+	proxyService      *ProxyService
 	archiveMu         sync.Mutex
 	syncPlanBindMu    sync.Mutex
 
@@ -115,9 +116,10 @@ type PendingInput struct {
 // stateReply flattens DesktopState and adds the pending drop.
 type stateReply struct {
 	takapp.DesktopState
-	Pending *PendingInput `json:"pending,omitempty"`
-	Notice  *Notice       `json:"notice,omitempty"`
-	Dialog  *PickedDialog `json:"dialog,omitempty"`
+	Pending *PendingInput    `json:"pending,omitempty"`
+	Notice  *Notice          `json:"notice,omitempty"`
+	Dialog  *PickedDialog    `json:"dialog,omitempty"`
+	Proxy   *ProxySummaryDTO `json:"proxy,omitempty"`
 }
 
 func NewBridge(f *takapp.Facade) *Bridge {
@@ -153,8 +155,7 @@ func (b *Bridge) sessionCheck(timeout int) SessionCheckReply {
 	if timeout <= 0 || timeout > 20 {
 		timeout = 12
 	}
-	settings := b.facade.GetSettings()
-	profile, err := b.profile.Fetch(context.Background(), info.Namespace, settings.Proxy, time.Duration(timeout)*time.Second)
+	profile, err := b.profile.Fetch(context.Background(), info.Namespace, b.facade.EffectiveProxy(), time.Duration(timeout)*time.Second)
 	if err == nil {
 		return SessionCheckReply{
 			SessionCheckDTO: takapp.SessionCheckDTO{State: "ready", Message: "Telegram 连接正常，账号资料已更新", Code: 0},
@@ -315,6 +316,9 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	if strings.HasPrefix(method, "remoteConnection") && b.remoteConnections != nil {
 		return b.remoteConnections.rpc(ctx, method, raw)
 	}
+	if strings.HasPrefix(method, "proxy") && b.proxyService != nil {
+		return b.proxyService.RPC(ctx, method, raw)
+	}
 	if archiveMutation(method) {
 		if !b.archiveMu.TryLock() {
 			return nil, takapp.ErrOperationRunning
@@ -467,6 +471,12 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return map[string]bool{"started": true}, nil
 	case "pickFolder":
 		b.startPicker("folder", p.Title, p.Purpose, p.Initial)
+		return map[string]bool{"started": true}, nil
+	case "pickYAML":
+		b.startPicker("yaml", "选择 Clash / Mihomo YAML 配置文件", p.Purpose, p.Initial)
+		return map[string]bool{"started": true}, nil
+	case "pickExe":
+		b.startPicker("exe", "选择本地 mihomo.exe 核心文件", p.Purpose, p.Initial)
 		return map[string]bool{"started": true}, nil
 	case "ackDialog":
 		b.ackDialog(p.Seq)
@@ -680,6 +690,10 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 func (b *Bridge) stateReply() stateReply {
 	st := b.facade.State()
 	out := stateReply{DesktopState: st}
+	if b.proxyService != nil {
+		summary := b.proxyService.Summary()
+		out.Proxy = &summary
+	}
 	b.mu.Lock()
 	out.Pending = b.pending
 	out.Notice = b.notice
@@ -737,6 +751,22 @@ func (b *Bridge) startPicker(kind, title, purpose, initial string) {
 				FilterSpec: "*.json",
 				InitialDir: initial,
 				Multiple:   true,
+			})
+		} else if kind == "yaml" {
+			paths, err = showFileDialog(b.owner(), fileDialogOptions{
+				Title:      title,
+				FilterName: "Clash / Mihomo 配置文件",
+				FilterSpec: "*.yaml;*.yml",
+				InitialDir: initial,
+				Multiple:   false,
+			})
+		} else if kind == "exe" {
+			paths, err = showFileDialog(b.owner(), fileDialogOptions{
+				Title:      title,
+				FilterName: "Mihomo 可执行文件",
+				FilterSpec: "*.exe",
+				InitialDir: initial,
+				Multiple:   false,
 			})
 		} else {
 			paths, err = showFileDialog(b.owner(), fileDialogOptions{Title: title, InitialDir: initial, Folder: true})
@@ -903,6 +933,9 @@ func (b *Bridge) shutdownResources() {
 		}
 		if b.remoteConnections != nil {
 			b.remoteConnections.close()
+		}
+		if b.proxyService != nil {
+			b.proxyService.Close()
 		}
 		b.facade.Shutdown()
 		b.stopAllRcloneMounts()

@@ -96,6 +96,29 @@ func (f *Facade) SetTdlProcessStarter(start func(*exec.Cmd) (func(), error)) {
 	f.mu.Unlock()
 }
 
+// SetProxyResolver overrides Settings.Proxy dynamically when the desktop's
+// built-in independent proxy (Mihomo sidecar) is active.
+func (f *Facade) SetProxyResolver(fn func() string) {
+	f.mu.Lock()
+	f.a.proxyResolver = fn
+	f.mu.Unlock()
+	media.SetHTTPProxyResolver(func() string {
+		return f.EffectiveProxy()
+	})
+}
+
+// EffectiveProxy returns the active proxy URL for all TAK traffic: built-in
+// independent proxy first, then manual Settings.Proxy, else empty (direct/TUN).
+func (f *Facade) EffectiveProxy() string {
+	f.mu.Lock()
+	a := f.a
+	f.mu.Unlock()
+	if a == nil {
+		return ""
+	}
+	return a.effectiveProxy()
+}
+
 func (f *Facade) StopTrackedTdl() {
 	killTrackedTdl()
 }

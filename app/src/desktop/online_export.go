@@ -1026,8 +1026,7 @@ func (b *Bridge) OnlineChatForSlug(slug string) (OnlineChat, error) {
 			}
 		}
 	}
-	settings := b.facade.GetSettings()
-	fetched, err := b.online.Fetch(context.Background(), info.Namespace, settings.Proxy, 45*time.Second)
+	fetched, err := b.online.Fetch(context.Background(), info.Namespace, b.facade.EffectiveProxy(), 45*time.Second)
 	if err != nil {
 		return OnlineChat{}, friendlyOnlineError(fmt.Errorf("无法读取在线会话：%w", err))
 	}
@@ -1053,7 +1052,6 @@ func (b *Bridge) resolveOnlineChat(peerKey string, timeout time.Duration) (Onlin
 
 func (b *Bridge) resolveOnlineChatContext(ctx context.Context, peerKey string, timeout time.Duration) (OnlineChat, error) {
 	info := b.facade.AccountInfo()
-	settings := b.facade.GetSettings()
 	chat, ok := b.online.Chat(peerKey)
 	if !ok {
 		if cached, found := b.online.CachedChat(info.Namespace, peerKey); found {
@@ -1067,7 +1065,7 @@ func (b *Bridge) resolveOnlineChatContext(ctx context.Context, peerKey string, t
 	if ok && (!needsAccessHash || chat.AccessHash != 0) {
 		return chat, nil
 	}
-	if _, err := b.online.Fetch(ctx, info.Namespace, settings.Proxy, timeout); err != nil {
+	if _, err := b.online.Fetch(ctx, info.Namespace, b.facade.EffectiveProxy(), timeout); err != nil {
 		if !ok {
 			return OnlineChat{}, friendlyOnlineError(fmt.Errorf("无法读取在线会话：%w", err))
 		}
@@ -1154,7 +1152,6 @@ func onlineStats(messages []map[string]any) (service, images, videos, audio, fil
 // fetched messages so confirmation does not read the same history twice.
 func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetSlug string) (OnlineExportPreview, error) {
 	info := b.facade.AccountInfo()
-	settings := b.facade.GetSettings()
 	exportTimeout := time.Duration(timeout) * time.Second
 	if exportTimeout <= 0 {
 		exportTimeout = 180 * time.Second
@@ -1191,7 +1188,7 @@ func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetS
 		return OnlineExportPreview{}, err
 	}
 	b.setPreviewProgress(generation, OnlineExportProgress{Active: true, Stage: "读取历史消息", Percent: 3})
-	_, messages, media, err := b.online.ExportMessagesProgress(ctx, info.Namespace, settings.Proxy, chat, exportTimeout, minID, limit, func(p ExportProgress) {
+	_, messages, media, err := b.online.ExportMessagesProgress(ctx, info.Namespace, b.facade.EffectiveProxy(), chat, exportTimeout, minID, limit, func(p ExportProgress) {
 		b.setPreviewProgress(generation, OnlineExportProgress{
 			Active: true, Stage: p.Stage, Detail: p.Detail,
 			Percent: p.Percent, Messages: p.Messages, Media: p.Media,
@@ -1316,7 +1313,6 @@ func (b *Bridge) OnlineExportDiscard(token string) {
 // normal media download + page build pipeline.
 func (b *Bridge) OnlineExport(peerKey string, timeout, limit int, token, targetSlug string) (OnlineExportResult, error) {
 	info := b.facade.AccountInfo()
-	settings := b.facade.GetSettings()
 	exportTimeout := time.Duration(timeout) * time.Second
 	if exportTimeout <= 0 {
 		exportTimeout = 180 * time.Second
@@ -1369,7 +1365,7 @@ func (b *Bridge) OnlineExport(peerKey string, timeout, limit int, token, targetS
 		if existed && local.dir != "" {
 			minID = localMaxMessageID(local.dir)
 		}
-		_, messages, media, err = b.online.ExportMessages(context.Background(), info.Namespace, settings.Proxy, chat, exportTimeout, minID, limit)
+		_, messages, media, err = b.online.ExportMessages(context.Background(), info.Namespace, b.facade.EffectiveProxy(), chat, exportTimeout, minID, limit)
 		if err != nil {
 			return OnlineExportResult{}, friendlyOnlineError(err)
 		}

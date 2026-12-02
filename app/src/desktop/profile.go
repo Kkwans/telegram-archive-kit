@@ -207,6 +207,9 @@ func proxyDialer(raw string) dcs.DialFunc {
 	if raw == "" {
 		return fallback
 	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return fallback
@@ -222,6 +225,9 @@ func proxyDialer(raw string) dcs.DialFunc {
 		if err != nil {
 			return fallback
 		}
+		if cd, ok := d.(xproxy.ContextDialer); ok {
+			return cd.DialContext
+		}
 		return func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return d.Dial(network, addr)
 		}
@@ -230,6 +236,11 @@ func proxyDialer(raw string) dcs.DialFunc {
 			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", u.Host)
 			if err != nil {
 				return nil, err
+			}
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = conn.SetDeadline(deadline)
+			} else {
+				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 			}
 			req := &http.Request{
 				Method: http.MethodConnect,
@@ -256,6 +267,7 @@ func proxyDialer(raw string) dcs.DialFunc {
 				conn.Close()
 				return nil, fmt.Errorf("代理 CONNECT 失败：%s", resp.Status)
 			}
+			_ = conn.SetDeadline(time.Time{})
 			return &bufferedConn{Conn: conn, r: br}, nil
 		}
 	default:

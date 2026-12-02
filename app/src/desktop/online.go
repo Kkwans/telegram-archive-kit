@@ -697,7 +697,6 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 	info := b.facade.AccountInfo()
 	ns := info.Namespace
 	accountKey := profileKey(ns)
-	settings := b.facade.GetSettings()
 	if b.facade.Running() {
 		if cached := b.online.Cached(ns); cached != nil {
 			cached.Error = "下载任务正在运行，显示上次在线快照"
@@ -716,7 +715,7 @@ func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
 		}
 		return OnlineChatsDTO{}, errors.New("当前没有 Telegram 会话，请先登录")
 	}
-	dto, err := b.online.Fetch(context.Background(), ns, settings.Proxy, time.Duration(timeout)*time.Second)
+	dto, err := b.online.Fetch(context.Background(), ns, b.facade.EffectiveProxy(), time.Duration(timeout)*time.Second)
 	if err != nil {
 		if cached := b.online.Cached(ns); cached != nil {
 			_, message := classifyProfileError(err)
@@ -762,8 +761,7 @@ func (b *Bridge) OnlineChatsCached() *OnlineChatsDTO {
 
 func (b *Bridge) OnlineAvatars(peers []string, timeout int) (map[string]string, error) {
 	info := b.facade.AccountInfo()
-	settings := b.facade.GetSettings()
-	return b.online.FetchAvatars(context.Background(), info.Namespace, settings.Proxy, peers, time.Duration(timeout)*time.Second)
+	return b.online.FetchAvatars(context.Background(), info.Namespace, b.facade.EffectiveProxy(), peers, time.Duration(timeout)*time.Second)
 }
 
 func (b *Bridge) annotateOnlineLocal(dto *OnlineChatsDTO) {
