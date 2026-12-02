@@ -139,12 +139,8 @@ func (p thumbnailPlan) generate(ctx context.Context, arc *Archive, decoder strin
 		return err
 	}
 
-	// Thumbnail generation is intentionally background-priority. It is enabled by
-	// default in v9.5 because previews matter, but it should not make the desktop
-	// feel frozen while decoding thousands of large photos.
-	restorePriority := platform.Background()
-	defer restorePriority()
-
+	// Thumbnail generation runs at thread-level background priority inside each
+	// worker goroutine so UI, WebView2, RPC, and shutdown I/O are never starved.
 	workers := runtime.NumCPU() / 4
 	if workers < 2 {
 		workers = 2
@@ -159,6 +155,8 @@ func (p thumbnailPlan) generate(ctx context.Context, arc *Archive, decoder strin
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			restorePriority := platform.Background()
+			defer restorePriority()
 			for t := range jobs {
 				var err error
 				if t.video {

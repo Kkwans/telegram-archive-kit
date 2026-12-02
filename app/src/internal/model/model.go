@@ -2,7 +2,7 @@ package model
 
 import "time"
 
-const Version = "4.5.1"
+const Version = "5.0.0"
 const SchemaVersion = 9
 const DefaultNamespace = "telegram-archive-kit"
 
