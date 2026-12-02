@@ -167,7 +167,10 @@ func (a *App) refreshWorkspaceWeb(slug string) error {
 	if err := a.writeSearchIndex(slug, arc); err != nil {
 		return err
 	}
-	return a.writeDateIndex(slug, arc)
+	if err := a.writeDateIndex(slug, arc); err != nil {
+		return err
+	}
+	return a.writeMediaIndex(slug, arc)
 }
 
 func (a *App) firstMessagePage(slug string) string {
@@ -283,4 +286,67 @@ func DateIndexScript(arc *Archive) ([]byte, error) {
 		return nil, err
 	}
 	return append(append([]byte("window.__TAK_DATES__ = "), b...), []byte(";\n")...), nil
+}
+
+func (a *App) writeMediaIndex(slug string, arc *Archive) error {
+	out, err := MediaIndexScript(arc)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(a.dataDir(slug), "media-index.js"), out, 0644)
+}
+
+// MediaIndexScript exports a compact flat media list (with message timestamp,
+// visual page number, size, and duration) for both offline archives and live
+// web publication media gallery modals.
+func MediaIndexScript(arc *Archive) ([]byte, error) {
+	type webMediaRow struct {
+		ID       string `json:"id"`
+		TS       int64  `json:"ts,omitempty"`
+		Page     int    `json:"page"`
+		Kind     string `json:"kind"`
+		Name     string `json:"name"`
+		Path     string `json:"path"`
+		Thumb    string `json:"thumb,omitempty"`
+		Size     int64  `json:"size,omitempty"`
+		Duration int    `json:"dur,omitempty"`
+	}
+	pageOf := render.VisualPageIDs(arc.Messages)
+	rows := make([]webMediaRow, 0, arc.Stats.MediaFiles)
+	for _, m := range arc.Messages {
+		if m.Type == "service" || len(m.Media) == 0 {
+			continue
+		}
+		pg := pageOf[m.ID]
+		if pg < 1 {
+			pg = 1
+		}
+		for _, item := range m.Media {
+			if item.Path == "" {
+				continue
+			}
+			kind := strings.ToLower(item.Kind)
+			switch kind {
+			case "image", "video", "audio", "file":
+			default:
+				kind = "file"
+			}
+			rows = append(rows, webMediaRow{
+				ID:       m.ID,
+				TS:       m.TS,
+				Page:     pg,
+				Kind:     kind,
+				Name:     item.Name,
+				Path:     item.Path,
+				Thumb:    item.Thumb,
+				Size:     item.Size,
+				Duration: item.Duration,
+			})
+		}
+	}
+	b, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]byte("window.__TAK_MEDIA__ = "), b...), []byte(";\n")...), nil
 }

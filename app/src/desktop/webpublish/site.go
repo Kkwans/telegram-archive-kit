@@ -160,6 +160,9 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/favicon.") {
+			w.Header().Set("Cache-Control", "private, max-age=3600")
+		}
 		serveBytes(w, r, asset, data)
 		return
 	}
@@ -180,7 +183,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, media := pagePattern.FindStringSubmatch(route), mediaPattern.FindStringSubmatch(route)
-	if page == nil && media == nil && route != "data/search-index.js" && route != "data/date-index.js" {
+	if page == nil && media == nil && route != "data/search-index.js" && route != "data/date-index.js" && route != "data/media-index.js" {
 		http.NotFound(w, r)
 		return
 	}
@@ -214,8 +217,11 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		serveBytes(w, r, "search-index.js", content.search)
 	case route == "data/date-index.js":
 		serveBytes(w, r, "date-index.js", content.dates)
+	case route == "data/media-index.js":
+		serveBytes(w, r, "media-index.js", content.mediaIndex)
 	case media != nil:
 		if file, ok := content.files[media[1]]; ok {
+			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
 			s.serveFile(w, r, slug, file)
 		} else {
 			http.NotFound(w, r)

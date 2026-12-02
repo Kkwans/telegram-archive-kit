@@ -1012,6 +1012,9 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	if err := a.writeDateIndex(slug, arc); err != nil {
 		return nil, err
 	}
+	if err := a.writeMediaIndex(slug, arc); err != nil {
+		return nil, err
+	}
 	if e := stage(7, "生成聊天 HTML 页面", "使用 telegram-export-beautifier 的消息视图，保留分页与媒体灯箱"); e != nil {
 		return nil, e
 	}

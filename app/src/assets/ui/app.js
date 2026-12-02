@@ -14,6 +14,7 @@ const icons={
   external:'<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M19 13v6H5V5h6"/></svg>',
   info:'<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   calendar:'<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/></svg>',
+  media:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
   menu:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   search:'<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
 };
@@ -50,7 +51,8 @@ function bindHomeSort(){
  // is frequent during filtering; document listeners must not accumulate.
 }
 
-const state={chat:'',q:'',collapsed:true,collapsedGroups:new Set(),homeGroup:'*',focus:false,mobile:false,hintTimer:0,merge:'classic',page:1,pageItems:0,anchor:'',dateTarget:'',dates:[],dateCache:{},dateLoading:false};
+const state={chat:'',q:'',collapsed:true,collapsedGroups:new Set(),homeGroup:'*',focus:false,mobile:false,hintTimer:0,merge:'classic',page:1,pageItems:0,anchor:'',dateTarget:'',dates:[],dateCache:{},dateLoading:false,mediaCache:{},mediaTab:'all',mediaSort:'newest',mediaSize:'md',mediaQuery:'',mediaPage:1,mediaMissing:false};
+try{const ms=localStorage.getItem('tak-web-media-sort');if(['newest','oldest','size-desc','size-asc','duration-desc','duration-asc','name-asc','name-desc'].includes(ms))state.mediaSort=ms;const mz=localStorage.getItem('tak-web-media-size');if(['sm','md','lg'].includes(mz))state.mediaSize=mz}catch{}
 try{state.merge=localStorage.getItem('tak-merge-mode')||(localStorage.getItem('tak-merge-messages')==='0'?'original':'classic')}catch{}
 if(state.merge==='none')state.merge='original';if(!['classic','original','reconstructed','minute','sender','media'].includes(state.merge))state.merge='classic';
 function avatarStyle(seed){let h=0;for(const c of String(seed||''))h=(h*31+c.charCodeAt(0))>>>0;const p=[['#5aaef5','#667eea'],['#667eea','#946ae8'],['#38ad98','#558de7'],['#df8b5b','#d5698e']][h%4];return`--a:${p[0]};--b:${p[1]}`}
@@ -76,7 +78,7 @@ function mobileArchiveStats(c){
 }
 function homeMarkup(){const rows=sortedHomeChats();return`<div class="home"><div class="home-head"><div class="home-head-copy"><div class="home-kicker">Telegram Archive Library</div><div class="home-title">聊天档案</div></div>${homeSortControls()}</div>${rows.length?`<div class="home-grid">${rows.map(c=>`<button class="home-card" data-chat="${esc(c.slug)}"><div class="home-card-top"><span class="avatar" style="${avatarStyle(c.id||c.name)}">${letters(displayName(c))}</span><span><h3>${esc(displayName(c))}</h3><p>${esc(c.type||'Telegram chat')}</p></span></div><div class="home-stats home-stats-desktop"><span><b>${fmt(c.messages)}</b> 消息</span><span><b>${fmt(c.media_files)}</b> 媒体</span><span><b>${c.pages>0?fmt(c.pages):'—'}</b> 页</span>${c.missing?`<span class="chat-warn"><b>${fmt(c.missing)}</b> 缺失</span>`:''}<span><b>${fmt(c.images)}</b> 图片</span><span><b>${fmt(c.videos)}</b> 视频</span>${c.official_exports?`<span><b>${fmt(c.official_exports)}</b> 官方导出</span>`:''}</div><div class="home-stats home-stats-mobile">${mobileArchiveStats(c)}</div><div class="home-card-timeline"><span>创建时间 <b>${fmtDate(c.imported_at)}</b></span><span>更新时间 <b>${fmtDate(c.updated_at)}</b></span><span>最新消息 <b>${fmtTS(c.last_ts)}</b></span></div></button>`).join('')}</div>`:`<div class="empty">${LIB.chats.length?'没有匹配的聊天。':'暂无聊天。请回到 TelegramArchiveKit 导入聊天记录。'}</div>`}</div>`}
 
-function appMarkup(){return`<div class="shell sidebar-collapsed"><aside class="sidebar"><div class="brand"><button class="brand-logo" data-home title="档案库首页" aria-label="档案库首页">${plane()}</button><div class="brand-copy"><div class="brand-title">Prism Archive</div><div class="brand-sub">Telegram 离线档案库</div></div></div><div class="side-search"><div class="searchbox">${icons.search}<input data-chat-search placeholder="搜索聊天…" autocomplete="off"></div></div><div class="side-label">全部聊天 · <span data-chat-count>${fmt(LIB.chats.length)}</span></div><div class="chat-list" data-chat-list></div><div class="side-foot"><button class="collapse-btn" data-side title="收起 / 展开侧边栏">${icons.panelOpen}<span class="collapse-label">展开侧边栏</span></button><span class="library-version">TAK ${esc(generatorLabel())}</span></div></aside><header class="topbar"><button class="iconbtn mobile-menu" data-mobile-menu type="button" title="打开聊天列表" aria-label="打开聊天列表">${icons.panelOpen}</button><div class="current" data-current></div><div class="top-actions" data-chat-actions></div><button class="iconbtn desktop-focus" data-focus title="沉浸阅读（Esc 退出）" aria-label="沉浸阅读">${icons.focus}</button></header><main class="main" data-main></main><div class="focus-hint" data-focus-hint>沉浸阅读 · 按 Esc 退出</div><div class="mobile-overlay" data-overlay></div><div class="modal" data-date-modal><div class="modal-card date-card"><div class="modal-head"><div class="modal-title">全库日期导航</div><button class="modal-close" data-date-close aria-label="关闭">×</button></div><div class="date-list" data-date-list></div></div></div><div class="modal" data-detail-modal><div class="modal-card"><div class="modal-head"><div class="modal-title" data-detail-title>档案信息</div><button class="modal-close" data-detail-close aria-label="关闭">×</button></div><div class="details" data-detail-body></div></div></div></div>`}
+function appMarkup(){return`<div class="shell sidebar-collapsed"><aside class="sidebar"><div class="brand"><button class="brand-logo" data-home title="档案库首页" aria-label="档案库首页">${plane()}</button><div class="brand-copy"><div class="brand-title">Prism Archive</div><div class="brand-sub">Telegram 离线档案库</div></div></div><div class="side-search"><div class="searchbox">${icons.search}<input data-chat-search placeholder="搜索聊天…" autocomplete="off"></div></div><div class="side-label">全部聊天 · <span data-chat-count>${fmt(LIB.chats.length)}</span></div><div class="chat-list" data-chat-list></div><div class="side-foot"><button class="collapse-btn" data-side title="收起 / 展开侧边栏">${icons.panelOpen}<span class="collapse-label">展开侧边栏</span></button><span class="library-version">TAK ${esc(generatorLabel())}</span></div></aside><header class="topbar"><button class="iconbtn mobile-menu" data-mobile-menu type="button" title="打开聊天列表" aria-label="打开聊天列表">${icons.panelOpen}</button><div class="current" data-current></div><div class="top-actions" data-chat-actions></div><button class="iconbtn desktop-focus" data-focus title="沉浸阅读（Esc 退出）" aria-label="沉浸阅读">${icons.focus}</button></header><main class="main" data-main></main><div class="focus-hint" data-focus-hint>沉浸阅读 · 按 Esc 退出</div><div class="mobile-overlay" data-overlay></div><div class="modal" data-date-modal><div class="modal-card date-card"><div class="modal-head"><div class="modal-title">全库日期导航</div><button class="modal-close" data-date-close aria-label="关闭">×</button></div><div class="date-list" data-date-list></div></div></div><div class="modal" data-media-modal><div class="modal-card media-modal-card"><div class="modal-head"><div class="modal-title" data-media-title>媒体库</div><button class="modal-close" data-media-close aria-label="关闭">×</button></div><div class="web-media-bar" data-media-bar></div><div class="web-media-body" data-media-body></div><div class="web-media-pager" data-media-pager></div></div></div><div class="modal" data-detail-modal><div class="modal-card"><div class="modal-head"><div class="modal-title" data-detail-title>档案信息</div><button class="modal-close" data-detail-close aria-label="关闭">×</button></div><div class="details" data-detail-body></div></div></div></div>`}
 function renderChatList(){
  const list=$('[data-chat-list]');if(!list)return;
  const rows=filteredChats(),groups=LIB.groups||[];
@@ -106,6 +108,123 @@ function renderDates(){
  host.innerHTML=rows.length?rows.map((r,i)=>`<button class="date-row" data-date-i="${i}" title="前往 ${esc(r.date)}"><span class="date-preview">${r.preview?`<img class="date-preview" loading="lazy" alt="" src="${esc(previewURL(c,r.preview))}">`:'◷'}</span><span class="date-row-main"><b>${esc(r.date)}</b><small>第 ${fmt(r.page)} 页 · 消息 #${esc(r.id)}</small></span><span class="date-count">${fmt(r.count)} 条</span></button>`).join(''):'<p class="empty">没有可以导航的日期</p>';
  $$('[data-date-i]',host).forEach(b=>b.onclick=()=>{const r=rows[Number(b.dataset.dateI)];if(!r)return;state.page=Number(r.page)||1;state.anchor='';state.dateTarget=r.date;closeDates();renderMain()});
 }
+function closeMedia(){$('[data-media-modal]')?.classList.remove('open')}
+const fmtBytes=n=>{const v=Number(n||0);if(!v)return'—';const u=['B','KB','MB','GB','TB'];let i=0,x=v;while(x>=1024&&i<u.length-1){x/=1024;i++}return`${x>=100||i===0?Math.round(x):x.toFixed(1)} ${u[i]}`};
+const fmtDur=s=>{const v=Math.max(0,Math.round(Number(s||0)));if(!v)return'';const h=Math.floor(v/3600),m=Math.floor((v%3600)/60),r=v%60,p=x=>String(x).padStart(2,'0');return h>0?`${h}:${p(m)}:${p(r)}`:`${p(m)}:${p(r)}`};
+function jumpToMessage(page,msgId){
+ state.page=Number(page)||1;state.dateTarget='';state.anchor=msgId?`message${msgId}`:'';
+ closeMedia();renderMain();
+}
+function sortedWebMedia(items){
+ const list=[...items];
+ const timeKey=x=>Number(x.ts)||Number(x.id)||0;
+ const idKey=x=>Number(x.id)||0;
+ const cmpNewest=(a,b)=>{const dt=timeKey(b)-timeKey(a);if(dt)return dt;const di=idKey(b)-idKey(a);if(di)return di;return String(b.name||'').localeCompare(String(a.name||''))};
+ list.sort((a,b)=>{
+  switch(state.mediaSort){
+   case'oldest':return cmpNewest(b,a);
+   case'size-desc':{const d=(Number(b.size)||0)-(Number(a.size)||0);if(d)return d;break}
+   case'size-asc':{const d=(Number(a.size)||0)-(Number(b.size)||0);if(d)return d;break}
+   case'duration-desc':{
+    const ah=(Number(a.dur)||0)>0,bh=(Number(b.dur)||0)>0;
+    if(ah!==bh)return ah?-1:1;
+    const d=(Number(b.dur)||0)-(Number(a.dur)||0);if(d)return d;break
+   }
+   case'duration-asc':{
+    const ah=(Number(a.dur)||0)>0,bh=(Number(b.dur)||0)>0;
+    if(ah!==bh)return ah?-1:1;
+    const d=(Number(a.dur)||0)-(Number(b.dur)||0);if(d)return d;break
+   }
+   case'name-asc':{const d=String(a.name||'').toLowerCase().localeCompare(String(b.name||'').toLowerCase(),'zh-CN',{numeric:true});if(d)return d;break}
+   case'name-desc':{const d=String(b.name||'').toLowerCase().localeCompare(String(a.name||'').toLowerCase(),'zh-CN',{numeric:true});if(d)return d;break}
+  }
+  return cmpNewest(a,b);
+ });
+ return list;
+}
+function renderMediaModal(){
+ const c=current(),bar=$('[data-media-bar]'),body=$('[data-media-body]'),pager=$('[data-media-pager]'),title=$('[data-media-title]');
+ if(!c||!bar||!body||!pager)return;
+ const raw=state.mediaCache[c.slug];
+ if(title)title.innerHTML=`<span>${esc(displayName(c))} · 媒体库</span><small>${Array.isArray(raw)?`共 ${fmt(raw.length)} 项`:'加载中…'}</small>`;
+ if(!Array.isArray(raw)){
+  bar.innerHTML='';pager.innerHTML='';
+  body.innerHTML=state.mediaMissing?'<div class="empty">当前离线归档尚未生成媒体索引。请回到 TelegramArchiveKit 刷新该聊天网页，或使用网页部署访问。</div>':'<div class="empty">正在加载媒体列表…</div>';
+  return;
+ }
+ const counts={all:raw.length,image:0,video:0,audio:0,file:0};
+ for(const x of raw){if(counts[x.kind]!==undefined)counts[x.kind]++;else counts.file++}
+ const q=state.mediaQuery.trim().toLowerCase();
+ const filtered=sortedWebMedia(raw.filter(x=>{
+  if(state.mediaTab!=='all'&&x.kind!==state.mediaTab)return false;
+  if(q&&!String(x.name||'').toLowerCase().includes(q)&&!String(x.id||'').includes(q))return false;
+  return true;
+ }));
+ const pageSize=60,totalPages=Math.max(1,Math.ceil(filtered.length/pageSize));
+ if(state.mediaPage>totalPages)state.mediaPage=totalPages;
+ if(state.mediaPage<1)state.mediaPage=1;
+ const start=(state.mediaPage-1)*pageSize,pageItems=filtered.slice(start,start+pageSize);
+ const tabs=[['all','全部'],['image','图片'],['video','视频'],['audio','音频'],['file','文件']];
+ const sorts=[
+  ['newest','发送时间 · 最新在前'],['oldest','发送时间 · 最早在前'],
+  ['size-desc','文件大小 · 从大到小'],['size-asc','文件大小 · 从小到大'],
+  ['duration-desc','视频时长 · 从长到短'],['duration-asc','视频时长 · 从短到长'],
+  ['name-asc','文件名 · A → Z'],['name-desc','文件名 · Z → A']
+ ];
+ bar.innerHTML=`<div class="web-media-tabs" role="tablist" aria-label="媒体类型">${tabs.map(([k,l])=>`<button type="button" role="tab" aria-selected="${state.mediaTab===k}" class="${state.mediaTab===k?'active':''}" data-mtab="${k}">${l}<small>${fmt(counts[k]||0)}</small></button>`).join('')}</div><div class="web-media-controls"><div class="web-media-search">${icons.search}<input data-msearch placeholder="搜索文件名或消息ID…" value="${esc(state.mediaQuery)}">${state.mediaQuery?'<button type="button" data-mclear aria-label="清除搜索">×</button>':''}</div><select class="web-media-sort" data-msort aria-label="媒体排序">${sorts.map(([k,l])=>`<option value="${k}" ${state.mediaSort===k?'selected':''}>${l}</option>`).join('')}</select><div class="web-media-size" role="group" aria-label="网格密度">${[['sm','小'],['md','中'],['lg','大']].map(([k,l])=>`<button type="button" class="${state.mediaSize===k?'active':''}" data-msize="${k}">${l}</button>`).join('')}</div></div>`;
+ $$('[data-mtab]',bar).forEach(b=>b.addEventListener('click',()=>{state.mediaTab=b.dataset.mtab;state.mediaPage=1;renderMediaModal()}));
+ $('[data-msort]',bar)?.addEventListener('change',e=>{state.mediaSort=e.target.value;state.mediaPage=1;try{localStorage.setItem('tak-web-media-sort',state.mediaSort)}catch{}renderMediaModal()});
+ $$('[data-msize]',bar).forEach(b=>b.addEventListener('click',()=>{state.mediaSize=b.dataset.msize;try{localStorage.setItem('tak-web-media-size',state.mediaSize)}catch{}renderMediaModal()}));
+ const sinput=$('[data-msearch]',bar);
+ if(sinput){let timer=0;sinput.addEventListener('input',e=>{clearTimeout(timer);const v=e.target.value;timer=setTimeout(()=>{state.mediaQuery=v;state.mediaPage=1;renderMediaModal();const next=$('[data-msearch]',bar);if(next){next.focus();next.setSelectionRange(v.length,v.length)}},180)})}
+ $('[data-mclear]',bar)?.addEventListener('click',()=>{state.mediaQuery='';state.mediaPage=1;renderMediaModal()});
+
+ if(!pageItems.length){
+  body.innerHTML='<div class="empty">当前筛选下没有媒体或文件。</div>';
+  pager.innerHTML='';return;
+ }
+ const visuals=pageItems.filter(x=>x.kind==='image'||x.kind==='video');
+ const others=pageItems.filter(x=>x.kind!=='image'&&x.kind!=='video');
+ const allVisuals=filtered.filter(x=>x.kind==='image'||x.kind==='video');
+ const visualIndexMap=new Map(allVisuals.map((x,i)=>[x,i]));
+ let html='';
+ if(visuals.length){
+  html+=`<div class="web-media-grid size-${state.mediaSize}">${visuals.map(x=>{
+   const src=previewURL(c,x.path),thumb=previewURL(c,x.thumb||(x.kind==='image'?x.path:''));
+   const dur=fmtDur(x.dur),idx=visualIndexMap.get(x)??0;
+   const tip=[x.name,x.id?`消息 #${x.id}`:'',x.ts?fmtTS(x.ts):'',dur?`时长 ${dur}`:'',fmtBytes(x.size)].filter(Boolean).join(' · ');
+   return`<div class="web-media-tile ${x.kind}" title="${esc(tip)}"><button type="button" class="web-media-open" data-vidx="${idx}">${thumb?`<img loading="lazy" decoding="async" src="${esc(thumb)}" alt="${esc(x.name)}">`:`<span class="web-media-placeholder">${x.kind==='video'?'▶':'🖼'}</span>`}${x.kind==='video'?'<span class="web-media-play" aria-hidden="true">▶</span>':''}${dur?`<span class="web-media-dur">${dur}</span>`:''}<span class="web-media-cap"><b>${esc(x.name)}</b><i>${fmtBytes(x.size)}</i></span></button><button type="button" class="web-media-jump" data-jump-page="${x.page||1}" data-jump-id="${esc(x.id||'')}" title="跳转到原消息" aria-label="跳转到原消息">↗</button></div>`;
+  }).join('')}</div>`;
+ }
+ if(others.length){
+  html+=`<div class="web-media-files">${others.map(x=>{
+   const src=previewURL(c,x.path),dur=fmtDur(x.dur);
+   return`<div class="web-media-file-row"><div class="web-media-file-info"><b>${esc(x.name)}</b><span>${[x.kind==='audio'?'音频':'文件',dur?`时长 ${dur}`:'',fmtBytes(x.size),x.ts?fmtTS(x.ts):''].filter(Boolean).join(' · ')}</span>${x.kind==='audio'?`<audio controls preload="none" src="${esc(src)}"></audio>`:''}</div><div class="web-media-file-actions"><button type="button" class="web-media-btn" data-jump-page="${x.page||1}" data-jump-id="${esc(x.id||'')}">定位消息</button><a class="web-media-btn" href="${esc(src)}" target="_blank" rel="noopener">打开 / 下载</a></div></div>`;
+  }).join('')}</div>`;
+ }
+ body.innerHTML=html;body.scrollTop=0;
+ $$('[data-vidx]',body).forEach(b=>b.addEventListener('click',()=>{
+  const i=Number(b.dataset.vidx)||0;
+  const lbItems=allVisuals.map(x=>({type:x.kind==='video'?'video':'image',src:previewURL(c,x.path),thumb:previewURL(c,x.thumb||(x.kind==='image'?x.path:'')),page:x.page||1,msgId:x.id||''}));
+  window.TAKLightbox?.open(lbItems,i,{onJump:m=>jumpToMessage(m.page,m.msgId)});
+ }));
+ $$('[data-jump-id]',body).forEach(b=>b.addEventListener('click',e=>{e.stopPropagation();jumpToMessage(b.dataset.jumpPage,b.dataset.jumpId)}));
+ pager.innerHTML=`<span>第 ${fmt(start+1)}–${fmt(start+pageItems.length)} 项 · 共 ${fmt(filtered.length)} 项</span><div class="web-media-pager-btns"><button type="button" data-mpage="${state.mediaPage-1}" ${state.mediaPage<=1?'disabled':''}>上一页</button><span>${state.mediaPage} / ${totalPages}</span><button type="button" data-mpage="${state.mediaPage+1}" ${state.mediaPage>=totalPages?'disabled':''}>下一页</button></div>`;
+ $$('[data-mpage]',pager).forEach(b=>b.addEventListener('click',()=>{const p=Number(b.dataset.mpage);if(p>=1&&p<=totalPages){state.mediaPage=p;renderMediaModal()}}));
+}
+function openMedia(){
+ const c=current();if(!c)return;
+ state.mediaMissing=false;state.mediaPage=1;
+ $('[data-media-modal]')?.classList.add('open');
+ if(Array.isArray(state.mediaCache[c.slug])){renderMediaModal();return}
+ renderMediaModal();
+ window.__TAK_MEDIA__=undefined;
+ const script=document.createElement('script');
+ script.src=`chats/${encodeURIComponent(c.slug)}/data/media-index.js`;
+ script.onload=()=>{state.mediaCache[c.slug]=Array.isArray(window.__TAK_MEDIA__)?window.__TAK_MEDIA__:[];renderMediaModal()};
+ script.onerror=()=>{state.mediaMissing=true;renderMediaModal()};
+ document.head.appendChild(script);
+}
 function openDates(){const c=current();if(!c)return;$('[data-date-modal]')?.classList.add('open');if(state.dateCache[c.slug]){renderDates();return}
  const old=window.__TAK_DATES__;window.__TAK_DATES__=undefined;
  const script=document.createElement('script');script.src=`chats/${encodeURIComponent(c.slug)}/data/date-index.js`;
@@ -119,7 +238,7 @@ function renderHeader(){const c=current(),cur=$('[data-current]'),actions=$('[da
   if(mergeMenuAbort){mergeMenuAbort.abort();mergeMenuAbort=null}
   document.querySelectorAll('body>.tak-merge-portal').forEach(n=>n.remove());
   const mergeLabels={classic:'智能合并',original:'原版（严格）',reconstructed:'原版（还原）',minute:'同分钟合并',sender:'同发送者合并',media:'媒体批次合并'};
-  actions.innerHTML=c?`<div class="merge-control" data-merge-control data-merge-mode><button class="merge-picker" data-merge-trigger type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="消息呈现方式"><span class="merge-current">${mergeLabels[state.merge]||mergeLabels.classic}</span><svg class="tak-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="merge-options" data-merge-options role="listbox" aria-label="选择消息合并方式" hidden><button role="option" data-merge-choice="classic" title="同发送者、相邻且满足安全条件的消息，900 秒以内合并">智能合并</button><button role="option" data-merge-choice="original" title="只使用 Telegram 的 grouped_id，还原原始消息结构">原版（严格）</button><button role="option" data-merge-choice="reconstructed" title="在真实 grouped_id 基础上谨慎推断连续文件批次">原版（还原）</button><div class="merge-menu-separator" role="separator"></div><button role="option" data-merge-choice="minute" title="按同发送者、同一分钟合并">同分钟合并</button><button role="option" data-merge-choice="sender" title="相同发送者的一小时内连续消息合并">同发送者合并</button><button role="option" data-merge-choice="media" title="相同发送者的安全连续媒体（180 秒内）合并">媒体批次合并</button></div></div><button class="iconbtn" data-date-open title="完整日期导航（跨分页）" aria-label="完整日期导航">${icons.calendar}</button><button class="iconbtn" data-info title="聊天详情" aria-label="聊天详情">${icons.info}</button><button class="iconbtn" data-external title="独立打开当前聊天" aria-label="独立打开当前聊天">${icons.external}</button>`:'';
+  actions.innerHTML=c?`<div class="merge-control" data-merge-control data-merge-mode><button class="merge-picker" data-merge-trigger type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="消息呈现方式"><span class="merge-current">${mergeLabels[state.merge]||mergeLabels.classic}</span><svg class="tak-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="merge-options" data-merge-options role="listbox" aria-label="选择消息合并方式" hidden><button role="option" data-merge-choice="classic" title="同发送者、相邻且满足安全条件的消息，900 秒以内合并">智能合并</button><button role="option" data-merge-choice="original" title="只使用 Telegram 的 grouped_id，还原原始消息结构">原版（严格）</button><button role="option" data-merge-choice="reconstructed" title="在真实 grouped_id 基础上谨慎推断连续文件批次">原版（还原）</button><div class="merge-menu-separator" role="separator"></div><button role="option" data-merge-choice="minute" title="按同发送者、同一分钟合并">同分钟合并</button><button role="option" data-merge-choice="sender" title="相同发送者的一小时内连续消息合并">同发送者合并</button><button role="option" data-merge-choice="media" title="相同发送者的安全连续媒体（180 秒内）合并">媒体批次合并</button></div></div><button class="iconbtn" data-media-open title="媒体库（网格浏览与排序）" aria-label="媒体库">${icons.media}</button><button class="iconbtn" data-date-open title="完整日期导航（跨分页）" aria-label="完整日期导航">${icons.calendar}</button><button class="iconbtn" data-info title="聊天详情" aria-label="聊天详情">${icons.info}</button><button class="iconbtn" data-external title="独立打开当前聊天" aria-label="独立打开当前聊天">${icons.external}</button>`:'';
  const control=$('[data-merge-control]',actions),trigger=$('[data-merge-trigger]',actions),options=$('[data-merge-options]',actions);
  if(control&&trigger&&options){
   const events=new AbortController();mergeMenuAbort=events;
@@ -142,6 +261,7 @@ function renderHeader(){const c=current(),cur=$('[data-current]'),actions=$('[da
   window.addEventListener('scroll',e=>{if(!options.hidden&&!options.contains(e.target))close()},{capture:true,signal:events.signal});
  }
 
+ $('[data-media-open]',actions)?.addEventListener('click',openMedia);
  $('[data-date-open]',actions)?.addEventListener('click',openDates);
  $('[data-info]',actions)?.addEventListener('click',openDetails);
  $('[data-external]',actions)?.addEventListener('click',()=>{const now=current();if(now)(()=>{const url=new URL(iframeSrc(now),location.href);url.searchParams.delete('embed');window.open(url.href,'_blank','noopener')})()})
@@ -153,7 +273,7 @@ function selectChat(slug,{updateHash=true}={}){if(slug&&!LIB.chats.some(c=>c.slu
 function toggleSidebar(){const shell=$('.shell');if(!shell)return;if(innerWidth<=820){state.mobile=!state.mobile;shell.classList.toggle('mobile-open',state.mobile);const btn=$('[data-side]');if(btn){btn.title=state.mobile?'收起侧边栏':'展开侧边栏';btn.setAttribute('aria-label',btn.title);const label=btn.querySelector('.collapse-label');if(label)label.textContent=btn.title}}else{state.collapsed=!state.collapsed;shell.classList.toggle('sidebar-collapsed',state.collapsed);const lab=$('.collapse-label');if(lab)lab.textContent=state.collapsed?'展开侧边栏':'收起侧边栏';const btn=$('[data-side]');if(btn){const svg=btn.querySelector('svg');if(svg)svg.outerHTML=state.collapsed?icons.panelOpen:icons.panelClose;btn.title=state.collapsed?'展开侧边栏':'收起侧边栏';btn.setAttribute('aria-label',btn.title)}}}
 function showFocusHint(){const el=$('[data-focus-hint]');if(!el)return;clearTimeout(state.hintTimer);el.classList.add('show');state.hintTimer=setTimeout(()=>el.classList.remove('show'),1400)}
 function toggleFocus(force){state.focus=typeof force==='boolean'?force:!state.focus;$('.shell')?.classList.toggle('focus',state.focus);const frame=$('#chat-frame');if(frame?.contentWindow)frame.contentWindow.postMessage({type:'tak-focus-state',active:state.focus},(location.protocol==='file:'?'*':location.origin));if(state.focus&&innerWidth>820)showFocusHint()}
-function bindStatic(){document.addEventListener('pointerdown',e=>{const root=$('[data-home-sort-root]');if(root&&!root.contains(e.target)){const m=$('.home-sort-menu',root),picker=$('[data-home-sort-picker]',root);if(m&&!m.hidden){m.hidden=true;picker?.setAttribute('aria-expanded','false')}}},true);document.addEventListener('keydown',e=>{if(e.key==='Escape'){const root=$('[data-home-sort-root]'),m=root&&$('.home-sort-menu',root);if(m&&!m.hidden){e.stopPropagation();m.hidden=true;$('[data-home-sort-picker]',root)?.setAttribute('aria-expanded','false');$('[data-home-sort-picker]',root)?.focus()}}});$('[data-mobile-menu]')?.addEventListener('click',()=>{state.mobile=true;$('.shell')?.classList.add('mobile-open');const btn=$('[data-side]');if(btn){btn.title='收起侧边栏';btn.setAttribute('aria-label',btn.title);const label=btn.querySelector('.collapse-label');if(label)label.textContent=btn.title}});$('[data-side]')?.addEventListener('click',toggleSidebar);$('[data-focus]')?.addEventListener('click',()=>toggleFocus());$$('[data-home]').forEach(b=>b.addEventListener('click',()=>selectChat('')));$('[data-overlay]')?.addEventListener('click',()=>{state.mobile=false;$('.shell')?.classList.remove('mobile-open')});const search=$('[data-chat-search]');search?.addEventListener('input',e=>{state.q=e.target.value;renderChatList();if(!current())renderMain()});$('[data-detail-close]')?.addEventListener('click',closeDetails);$('[data-date-close]')?.addEventListener('click',closeDates);$('[data-date-modal]')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeDates()});$('[data-detail-modal]')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeDetails()})}
+function bindStatic(){document.addEventListener('pointerdown',e=>{const root=$('[data-home-sort-root]');if(root&&!root.contains(e.target)){const m=$('.home-sort-menu',root),picker=$('[data-home-sort-picker]',root);if(m&&!m.hidden){m.hidden=true;picker?.setAttribute('aria-expanded','false')}}},true);document.addEventListener('keydown',e=>{if(e.key==='Escape'){const root=$('[data-home-sort-root]'),m=root&&$('.home-sort-menu',root);if(m&&!m.hidden){e.stopPropagation();m.hidden=true;$('[data-home-sort-picker]',root)?.setAttribute('aria-expanded','false');$('[data-home-sort-picker]',root)?.focus()}}});$('[data-mobile-menu]')?.addEventListener('click',()=>{state.mobile=true;$('.shell')?.classList.add('mobile-open');const btn=$('[data-side]');if(btn){btn.title='收起侧边栏';btn.setAttribute('aria-label',btn.title);const label=btn.querySelector('.collapse-label');if(label)label.textContent=btn.title}});$('[data-side]')?.addEventListener('click',toggleSidebar);$('[data-focus]')?.addEventListener('click',()=>toggleFocus());$$('[data-home]').forEach(b=>b.addEventListener('click',()=>selectChat('')));$('[data-overlay]')?.addEventListener('click',()=>{state.mobile=false;$('.shell')?.classList.remove('mobile-open')});const search=$('[data-chat-search]');search?.addEventListener('input',e=>{state.q=e.target.value;renderChatList();if(!current())renderMain()});$('[data-detail-close]')?.addEventListener('click',closeDetails);$('[data-date-close]')?.addEventListener('click',closeDates);$('[data-media-close]')?.addEventListener('click',closeMedia);$('[data-date-modal]')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeDates()});$('[data-media-modal]')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeMedia()});$('[data-detail-modal]')?.addEventListener('click',e=>{if(e.target===e.currentTarget)closeDetails()})}
 function init(){$('#app').innerHTML=appMarkup();bindStatic();let initial=parseHash();if(initial&&!LIB.chats.some(c=>c.slug===initial))initial='';if(!initial){try{const last=localStorage.getItem('tak-last-chat');if(last&&LIB.chats.some(c=>c.slug===last))initial=last}catch{}}if(!initial&&LIB.chats.length===1)initial=LIB.chats[0].slug;selectChat(initial,{updateHash:false});const lab=$('.collapse-label');if(lab)lab.textContent='展开侧边栏'}
-window.addEventListener('hashchange',()=>{const h=parseHash();if(h!==state.chat)selectChat(h,{updateHash:false})});window.addEventListener('message',e=>{if(e.data?.type==='tak-chat-ready'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow){frame.contentWindow.postMessage({type:'tak-parent-viewer-ready'},(location.protocol==='file:'?'*':location.origin));frame.contentWindow.postMessage({type:'tak-focus-state',active:state.focus},(location.protocol==='file:'?'*':location.origin))}if(Number(e.data.page)>0)state.page=Number(e.data.page);state.pageItems=Number(e.data.count||0);state.anchor='';state.dateTarget='';const c=current();if(c){document.title=`${displayName(c)} · Prism Archive`;renderHeader()}}else if(e.data?.type==='tak-global-lightbox-open'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow)window.TAKLightbox?.open(e.data.items,e.data.index)}else if(e.data?.type==='tak-toggle-focus'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow&&(e.origin===location.origin||(location.protocol==='file:'&&e.origin==='null')))toggleFocus()}else if(e.data?.type==='tak-exit-focus'&&state.focus)toggleFocus(false)});window.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('[data-date-modal]')?.classList.contains('open')){closeDates();return}if($('[data-detail-modal]')?.classList.contains('open')){closeDetails();return}if(state.focus)toggleFocus(false)}});init();
+window.addEventListener('hashchange',()=>{const h=parseHash();if(h!==state.chat)selectChat(h,{updateHash:false})});window.addEventListener('message',e=>{if(e.data?.type==='tak-chat-ready'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow){frame.contentWindow.postMessage({type:'tak-parent-viewer-ready'},(location.protocol==='file:'?'*':location.origin));frame.contentWindow.postMessage({type:'tak-focus-state',active:state.focus},(location.protocol==='file:'?'*':location.origin))}if(Number(e.data.page)>0)state.page=Number(e.data.page);state.pageItems=Number(e.data.count||0);state.anchor='';state.dateTarget='';const c=current();if(c){document.title=`${displayName(c)} · Prism Archive`;renderHeader()}}else if(e.data?.type==='tak-global-lightbox-open'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow)window.TAKLightbox?.open(e.data.items,e.data.index)}else if(e.data?.type==='tak-toggle-focus'){const frame=$('#chat-frame');if(frame&&e.source===frame.contentWindow&&(e.origin===location.origin||(location.protocol==='file:'&&e.origin==='null')))toggleFocus()}else if(e.data?.type==='tak-exit-focus'&&state.focus)toggleFocus(false)});window.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('[data-media-modal]')?.classList.contains('open')){closeMedia();return}if($('[data-date-modal]')?.classList.contains('open')){closeDates();return}if($('[data-detail-modal]')?.classList.contains('open')){closeDetails();return}if(state.focus)toggleFocus(false)}});init();
 })();

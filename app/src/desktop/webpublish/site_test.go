@@ -123,6 +123,17 @@ func TestPublishedPagesAndFilesAreScoped(t *testing.T) {
 	}
 	get(t, site, base+"data/search-index.js", 200, "")
 	get(t, site, base+"data/date-index.js", 200, "")
+	mediaIdx := get(t, site, base+"data/media-index.js", 200, "")
+	if !strings.Contains(mediaIdx.Body.String(), "window.__TAK_MEDIA__") || !strings.Contains(mediaIdx.Body.String(), "视频.mp4") {
+		t.Fatalf("unexpected media-index.js payload: %s", mediaIdx.Body.String())
+	}
+	if cc := video.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable Cache-Control for hashed _media, got %q", cc)
+	}
+	assetRes := get(t, site, "/assets/app.js", 200, "")
+	if cc := assetRes.Header().Get("Cache-Control"); !strings.Contains(cc, "max-age=") {
+		t.Fatalf("expected max-age Cache-Control for /assets/*, got %q", cc)
+	}
 	for _, path := range []string{base + "source/result.json", base + "data/archive-data.js", "/library.json", "/api/rpc", "/chats/hidden/messages.html", "/chats/raw/messages.html", "/assets/"} {
 		get(t, site, path, 404, "")
 	}

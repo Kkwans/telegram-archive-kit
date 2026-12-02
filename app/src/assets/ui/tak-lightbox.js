@@ -1,12 +1,12 @@
 /* TAK v9.9.6 parent-owned media viewer. The chat iframe is never resized or hidden. */
 (()=>{'use strict';
   const $=(s,r=document)=>r.querySelector(s);
-  const state={items:[],index:0,filter:'all',generation:0,timer:0,visible:false,zoom:1,x:0,y:0,drag:null,preloads:new Map(),focus:null,ratio:0,box:null,wasPlaying:null};
+  const state={items:[],index:0,filter:'all',generation:0,timer:0,visible:false,zoom:1,x:0,y:0,drag:null,preloads:new Map(),focus:null,ratio:0,box:null,wasPlaying:null,onJump:null};
   const icon=(path)=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   const el=document.createElement('div');el.className='tak-global-lightbox';el.hidden=true;el.tabIndex=-1;el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');el.setAttribute('aria-label','媒体查看器');
-  el.innerHTML=`<div class="tak-lb-shade" data-close></div><div class="tak-lb-filters" role="group" aria-label="媒体筛选"><button data-filter="all">全部</button><button data-filter="image">图片</button><button data-filter="video">视频</button></div><a class="tak-lb-tool tak-lb-download" data-download target="_blank" rel="noopener" title="下载 / 打开原文件" aria-label="下载原文件">${icon('M12 3v12m0 0 4-4m-4 4-4-4M4 21h16')}</a><button class="tak-lb-close" data-close aria-label="关闭灯箱" title="关闭 (Esc)">${icon('M18 6 6 18M6 6l12 12')}</button><button class="tak-lb-arrow tak-lb-prev" data-prev aria-label="上一项" title="上一项 (←)">${icon('m15 18-6-6 6-6')}</button><div class="tak-lb-stage" data-stage><div class="tak-lb-content" data-content></div><div class="tak-lb-wait" data-wait aria-hidden="true"><span class="tak-lb-spinner"></span></div><div class="tak-lb-error" data-error hidden>媒体加载失败。可以尝试打开原文件。</div></div><button class="tak-lb-arrow tak-lb-next" data-next aria-label="下一项" title="下一项 (→)">${icon('m9 18 6-6-6-6')}</button><div class="tak-lb-counter"><span data-counter></span><a data-source target="_blank" rel="noopener" title="在新标签页打开原文件">打开原文件 ↗</a></div>`;
+  el.innerHTML=`<div class="tak-lb-shade" data-close></div><div class="tak-lb-filters" role="group" aria-label="媒体筛选"><button data-filter="all">全部</button><button data-filter="image">图片</button><button data-filter="video">视频</button></div><a class="tak-lb-tool tak-lb-download" data-download target="_blank" rel="noopener" title="下载 / 打开原文件" aria-label="下载原文件">${icon('M12 3v12m0 0 4-4m-4 4-4-4M4 21h16')}</a><button class="tak-lb-close" data-close aria-label="关闭灯箱" title="关闭 (Esc)">${icon('M18 6 6 18M6 6l12 12')}</button><button class="tak-lb-arrow tak-lb-prev" data-prev aria-label="上一项" title="上一项 (←)">${icon('m15 18-6-6 6-6')}</button><div class="tak-lb-stage" data-stage><div class="tak-lb-content" data-content></div><div class="tak-lb-wait" data-wait aria-hidden="true"><span class="tak-lb-spinner"></span></div><div class="tak-lb-error" data-error hidden>媒体加载失败。可以尝试打开原文件。</div></div><button class="tak-lb-arrow tak-lb-next" data-next aria-label="下一项" title="下一项 (→)">${icon('m9 18 6-6-6-6')}</button><div class="tak-lb-counter"><span data-counter></span><button type="button" class="tak-lb-jump" data-jump hidden title="跳转到聊天中的原消息">定位消息 ↗</button><a data-source target="_blank" rel="noopener" title="在新标签页打开原文件">打开原文件 ↗</a></div>`;
   document.body.appendChild(el);
-  const content=$('[data-content]',el),wait=$('[data-wait]',el),error=$('[data-error]',el),stage=$('[data-stage]',el),source=$('[data-source]',el);
+  const content=$('[data-content]',el),wait=$('[data-wait]',el),error=$('[data-error]',el),stage=$('[data-stage]',el),source=$('[data-source]',el),jumpBtn=$('[data-jump]',el);
   const download=$('[data-download]',el);
   // Both the still image and the video surface are zoomable; only the gestures
   // differ because a video owns its own click/controls behaviour.
@@ -14,8 +14,8 @@
   const fileNameOf=url=>{try{return decodeURIComponent(String(url).split('/').pop().split('?')[0].split('#')[0])}catch{return'媒体文件'}};
   function syncTools(m){
     const href=m?.src||'';
-    if(!download)return;
-    download.href=href;download.download=fileNameOf(href);download.style.display=href?'':'none';
+    if(download){download.href=href;download.download=fileNameOf(href);download.style.display=href?'':'none';}
+    if(jumpBtn){jumpBtn.hidden=!(state.onJump&&m?.msgId);}
   }
   const filtered=()=>state.filter==='all'?state.items:state.items.filter(m=>m.type===state.filter);
   const current=()=>filtered()[state.index];
@@ -105,11 +105,12 @@
       video.src=m.src;video.load();
     }
   }
-  function open(items,index){const safe=(Array.isArray(items)?items:[]).slice(0,10000).map(m=>({type:m.type==='video'?'video':'image',src:validURL(m.src),thumb:validURL(m.thumb)})).filter(m=>m.src);
-    if(!safe.length)return;state.items=safe;state.filter='all';state.index=Math.min(Math.max(Number(index)||0,0),safe.length-1);state.focus=document.activeElement;state.visible=true;el.hidden=false;document.body.classList.add('tak-viewing-media');show();el.focus({preventScroll:true})}
-  function close(){if(!state.visible)return;state.generation++;state.visible=false;clearTimer();const v=$('video',content);if(v){v.pause();v.removeAttribute('src');v.load()}content.replaceChildren();state.box=null;state.ratio=0;el.hidden=true;document.body.classList.remove('tak-viewing-media');resetZoom();try{state.focus?.focus?.({preventScroll:true})}catch{}}
+  function open(items,index,options){const safe=(Array.isArray(items)?items:[]).slice(0,10000).map(m=>({type:m.type==='video'?'video':'image',src:validURL(m.src),thumb:validURL(m.thumb),page:Number(m.page)||0,msgId:m.msgId?String(m.msgId):''})).filter(m=>m.src);
+    if(!safe.length)return;state.items=safe;state.filter='all';state.onJump=typeof options?.onJump==='function'?options.onJump:null;state.index=Math.min(Math.max(Number(index)||0,0),safe.length-1);state.focus=document.activeElement;state.visible=true;el.hidden=false;document.body.classList.add('tak-viewing-media');show();el.focus({preventScroll:true})}
+  function close(){if(!state.visible)return;state.generation++;state.visible=false;state.onJump=null;clearTimer();const v=$('video',content);if(v){v.pause();v.removeAttribute('src');v.load()}content.replaceChildren();state.box=null;state.ratio=0;el.hidden=true;document.body.classList.remove('tak-viewing-media');resetZoom();try{state.focus?.focus?.({preventScroll:true})}catch{}}
   function step(d){const n=filtered().length;if(!n)return;state.index=(state.index+d+n)%n;show()}
   function changeFilter(mode){const was=current();state.filter=mode;const next=filtered();if(!next.length){state.filter='all';return}state.index=Math.max(0,next.findIndex(m=>m.src===was?.src));show()}
+  jumpBtn?.addEventListener('click',()=>{const m=current(),fn=state.onJump;if(!m||!fn)return;close();fn(m)});
   el.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',close));
   // The backdrop visible inside the stage must behave exactly like the shade.
   // In 9.9.6 it was occupied by a full-screen content element instead.

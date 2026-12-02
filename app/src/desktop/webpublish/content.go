@@ -192,13 +192,14 @@ type fileRef struct {
 }
 
 type chatContent struct {
-	chat   model.Chat
-	pages  [][]model.Message
-	strict [][]model.Message
-	search []byte
-	dates  []byte
-	files  map[string]fileRef
-	cost   int
+	chat       model.Chat
+	pages      [][]model.Message
+	strict     [][]model.Message
+	search     []byte
+	dates      []byte
+	mediaIndex []byte
+	files      map[string]fileRef
+	cost       int
 }
 
 func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
@@ -264,7 +265,10 @@ func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
 	if out.dates, err = app.DateIndexScript(arc); err != nil {
 		return nil, err
 	}
-	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.files)*192
+	if out.mediaIndex, err = app.MediaIndexScript(arc); err != nil {
+		return nil, err
+	}
+	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.mediaIndex) + len(out.files)*192
 	return out, nil
 }
 
