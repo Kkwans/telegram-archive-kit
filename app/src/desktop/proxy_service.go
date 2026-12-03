@@ -21,16 +21,20 @@ import (
 )
 
 type ProxyProfile struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	URL           string                 `json:"url,omitempty"`
-	Source        string                 `json:"source"` // subscription | file
-	UpdatedAt     int64                  `json:"updatedAt"`
-	Usage         ProxySubscriptionUsage `json:"usage"`
-	NodeCount     int                    `json:"nodeCount"`
-	SelectedGroup string                 `json:"selectedGroup,omitempty"`
-	SelectedNode  string                 `json:"selectedNode,omitempty"`
-	LastError     string                 `json:"lastError,omitempty"`
+	ID               string                 `json:"id"`
+	Name             string                 `json:"name"`
+	URL              string                 `json:"url,omitempty"`
+	Source           string                 `json:"source"` // subscription | file
+	UpdatedAt        int64                  `json:"updatedAt"`
+	Usage            ProxySubscriptionUsage `json:"usage"`
+	NodeCount        int                    `json:"nodeCount"`
+	SelectedGroup    string                 `json:"selectedGroup,omitempty"`
+	SelectedNode     string                 `json:"selectedNode,omitempty"`
+	StrategyMode     string                 `json:"strategyMode,omitempty"` // select | fallback | url-test | load-balance
+	FailoverInterval int                    `json:"failoverInterval,omitempty"`
+	CustomGroups     []ProxyCustomGroup     `json:"customGroups,omitempty"`
+	GroupOrder       []string               `json:"groupOrder,omitempty"`
+	LastError        string                 `json:"lastError,omitempty"`
 }
 
 type proxyDiskState struct {
@@ -50,10 +54,13 @@ type ProxyNodeDTO struct {
 }
 
 type ProxyGroupDTO struct {
-	Name  string         `json:"name"`
-	Type  string         `json:"type"`
-	Now   string         `json:"now"`
-	Nodes []ProxyNodeDTO `json:"nodes"`
+	ID       string         `json:"id,omitempty"`
+	Name     string         `json:"name"`
+	Type     string         `json:"type"`
+	Now      string         `json:"now"`
+	Custom   bool           `json:"custom,omitempty"`
+	Interval int            `json:"interval,omitempty"`
+	Nodes    []ProxyNodeDTO `json:"nodes"`
 }
 
 type ProxySummaryDTO struct {
@@ -61,6 +68,8 @@ type ProxySummaryDTO struct {
 	Running       bool   `json:"running"`
 	ProfileName   string `json:"profileName,omitempty"`
 	NodeName      string `json:"nodeName,omitempty"`
+	EffectiveNode string `json:"effectiveNode,omitempty"`
+	StrategyMode  string `json:"strategyMode,omitempty"`
 	Delay         int    `json:"delay,omitempty"`
 	InterfaceName string `json:"interfaceName,omitempty"`
 	MixedPort     int    `json:"mixedPort,omitempty"`
@@ -82,7 +91,13 @@ type ProxyStatusDTO struct {
 	ActiveProfileID      string              `json:"activeProfileId,omitempty"`
 	ActiveProfileName    string              `json:"activeProfileName,omitempty"`
 	ActiveNode           string              `json:"activeNode,omitempty"`
+	EffectiveNode        string              `json:"effectiveNode,omitempty"`
 	ActiveGroup          string              `json:"activeGroup,omitempty"`
+	StrategyMode         string              `json:"strategyMode"`
+	FailoverInterval     int                 `json:"failoverInterval"`
+	CustomGroups         []ProxyCustomGroup  `json:"customGroups"`
+	GroupOrder           []string            `json:"groupOrder"`
+	AllNodes             []ProxyNodeDTO      `json:"allNodes"`
 	Profiles             []ProxyProfile      `json:"profiles"`
 	Groups               []ProxyGroupDTO     `json:"groups"`
 	LastError            string              `json:"lastError,omitempty"`
@@ -109,12 +124,13 @@ type ProxyService struct {
 	workDir     string
 	fallbackURL func() string
 
-	mu          sync.Mutex
-	state       proxyDiskState
-	runner      *mihomoRunner
-	delays      map[string]int
-	lastError   string
-	resolvedNIC string
+	mu            sync.Mutex
+	state         proxyDiskState
+	runner        *mihomoRunner
+	delays        map[string]int
+	lastError     string
+	resolvedNIC   string
+	effectiveNode string
 }
 
 func NewProxyService(configDir string, fallbackProxy func() string) *ProxyService {
@@ -215,7 +231,15 @@ func (s *ProxyService) Summary() ProxySummaryDTO {
 	if p := s.activeProfileLocked(); p != nil {
 		out.ProfileName = p.Name
 		out.NodeName = p.SelectedNode
-		if d, ok := s.delays[p.SelectedNode]; ok && d > 0 {
+		out.StrategyMode = normalizeProxyStrategy(p.StrategyMode)
+		eff := s.effectiveNode
+		if eff == "" {
+			eff = p.SelectedNode
+		}
+		out.EffectiveNode = eff
+		if d, ok := s.delays[eff]; ok && d > 0 {
+			out.Delay = d
+		} else if d, ok := s.delays[p.SelectedNode]; ok && d > 0 {
 			out.Delay = d
 		}
 	}
@@ -262,6 +286,9 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	profileID := profile.ID
 	selectedGroup := profile.SelectedGroup
 	selectedNode := profile.SelectedNode
+	strategyMode := normalizeProxyStrategy(profile.StrategyMode)
+	failoverInterval := normalizeFailoverInterval(profile.FailoverInterval, strategyMode)
+	customGroups := slices.Clone(profile.CustomGroups)
 	_, nic := s.resolveInterfaceLocked()
 	s.mu.Unlock()
 
@@ -269,7 +296,15 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("无法读取配置文件：%w", err)
 	}
-	if _, err := s.runner.Start(ctx, corePath, s.workDir, rawYAML, nic); err != nil {
+	opts := mihomoRuntimeOptions{
+		InterfaceName:    nic,
+		CustomGroups:     customGroups,
+		StrategyMode:     strategyMode,
+		StrategyGroup:    selectedGroup,
+		PreferredNode:    selectedNode,
+		FailoverInterval: failoverInterval,
+	}
+	if _, err := s.runner.Start(ctx, corePath, s.workDir, rawYAML, opts); err != nil {
 		s.mu.Lock()
 		s.lastError = err.Error()
 		s.mu.Unlock()
@@ -278,12 +313,24 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 
 	s.mu.Lock()
 	s.lastError = ""
-	s.delays = make(map[string]int)
+	s.effectiveNode = ""
 	s.mu.Unlock()
 
-	// Restore remembered node or auto-select the first valid node in GLOBAL.
-	groups, err := s.fetchGroups(ctx)
+	// Restore remembered node or route GLOBAL through __TAK_STRATEGY__ for auto modes.
+	groups, _, eff, err := s.fetchGroups(ctx)
 	if err == nil && len(groups) > 0 {
+		if strategyMode != "select" {
+			payload, _ := json.Marshal(map[string]string{"name": takStrategyGroupName})
+			if _, putErr := s.runner.apiRequest(ctx, http.MethodPut, "/proxies/GLOBAL", payload); putErr == nil {
+				_, _, eff, _ = s.fetchGroups(ctx)
+				if eff != "" {
+					s.mu.Lock()
+					s.effectiveNode = eff
+					s.mu.Unlock()
+				}
+				return nil
+			}
+		}
 		targetGroup := selectedGroup
 		targetNode := selectedNode
 		if !s.nodeExistsInGroups(groups, targetNode) {
@@ -353,6 +400,7 @@ func (s *ProxyService) applySelection(ctx context.Context, groupName, nodeName s
 		p.SelectedNode = nodeName
 		_ = s.saveLocked()
 	}
+	s.effectiveNode = nodeName
 	s.mu.Unlock()
 	return nil
 }
@@ -369,17 +417,31 @@ type mihomoProxiesResp struct {
 	} `json:"proxies"`
 }
 
-func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, error) {
+func resolveLeafNow(parsed *mihomoProxiesResp, start string) string {
+	cur := strings.TrimSpace(start)
+	visited := map[string]bool{}
+	for cur != "" && !visited[cur] {
+		visited[cur] = true
+		p, ok := parsed.Proxies[cur]
+		if !ok || len(p.All) == 0 || strings.TrimSpace(p.Now) == "" {
+			return cur
+		}
+		cur = strings.TrimSpace(p.Now)
+	}
+	return cur
+}
+
+func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, []ProxyNodeDTO, string, error) {
 	if running, _ := s.runner.Running(); !running {
-		return []ProxyGroupDTO{}, nil
+		return []ProxyGroupDTO{}, []ProxyNodeDTO{}, "", nil
 	}
 	data, err := s.runner.apiRequest(ctx, http.MethodGet, "/proxies", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	var parsed mihomoProxiesResp
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
 	s.mu.Lock()
 	delayMap := make(map[string]int, len(s.delays))
@@ -387,34 +449,90 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, error)
 		delayMap[k] = v
 	}
 	activeNode := ""
+	var customGroups []ProxyCustomGroup
+	var savedOrder []string
 	if p := s.activeProfileLocked(); p != nil {
 		activeNode = p.SelectedNode
+		customGroups = slices.Clone(p.CustomGroups)
+		savedOrder = slices.Clone(p.GroupOrder)
 	}
 	s.mu.Unlock()
 
-	if g, ok := parsed.Proxies["GLOBAL"]; ok && g.Now != "" {
-		activeNode = g.Now
+	customByName := make(map[string]ProxyCustomGroup, len(customGroups))
+	for _, cg := range customGroups {
+		customByName[strings.TrimSpace(cg.Name)] = cg
 	}
 
-	// Preserve subscription group order by checking GLOBAL.All first.
-	var groupOrder []string
-	seen := map[string]bool{}
-	if global, ok := parsed.Proxies["GLOBAL"]; ok {
-		for _, name := range global.All {
-			if p, exists := parsed.Proxies[name]; exists && len(p.All) > 0 {
-				if !seen[name] {
-					seen[name] = true
-					groupOrder = append(groupOrder, name)
-				}
-			}
+	effectiveNode := ""
+	if g, ok := parsed.Proxies["GLOBAL"]; ok && g.Now != "" {
+		effectiveNode = resolveLeafNow(&parsed, g.Now)
+		if effectiveNode != "" && !isBuiltInPseudoNode(effectiveNode) {
+			activeNode = effectiveNode
 		}
 	}
-	for name, p := range parsed.Proxies {
-		if name == "GLOBAL" || len(p.All) == 0 || seen[name] {
-			continue
+	if effectiveNode != "" {
+		s.mu.Lock()
+		s.effectiveNode = effectiveNode
+		s.mu.Unlock()
+	}
+
+	// Collect all leaf proxy nodes (excluding groups and built-in pseudo-nodes)
+	// in subscription order via GLOBAL.All.
+	var allNodes []ProxyNodeDTO
+	seenLeaf := map[string]bool{}
+	addLeaf := func(nodeName string) {
+		if seenLeaf[nodeName] || isBuiltInPseudoNode(nodeName) || nodeName == "GLOBAL" || nodeName == takStrategyGroupName {
+			return
 		}
-		seen[name] = true
-		groupOrder = append(groupOrder, name)
+		np, ok := parsed.Proxies[nodeName]
+		if !ok || len(np.All) > 0 {
+			return
+		}
+		seenLeaf[nodeName] = true
+		d := delayMap[nodeName]
+		if d == 0 && len(np.History) > 0 {
+			d = np.History[len(np.History)-1].Delay
+		}
+		allNodes = append(allNodes, ProxyNodeDTO{
+			Name:  nodeName,
+			Type:  np.Type,
+			Delay: d,
+		})
+	}
+	if global, ok := parsed.Proxies["GLOBAL"]; ok {
+		for _, name := range global.All {
+			addLeaf(name)
+		}
+	}
+	for name := range parsed.Proxies {
+		addLeaf(name)
+	}
+
+	// Preserve group order: savedOrder first, then custom groups, then GLOBAL.All order.
+	var groupOrder []string
+	seen := map[string]bool{}
+	addGroup := func(name string) {
+		if name == "" || name == "GLOBAL" || name == takStrategyGroupName || seen[name] {
+			return
+		}
+		if p, exists := parsed.Proxies[name]; exists && len(p.All) > 0 {
+			seen[name] = true
+			groupOrder = append(groupOrder, name)
+		}
+	}
+	for _, name := range savedOrder {
+		addGroup(name)
+	}
+	for _, cg := range customGroups {
+		addGroup(strings.TrimSpace(cg.Name))
+	}
+	if global, ok := parsed.Proxies["GLOBAL"]; ok {
+		for _, name := range global.All {
+			addGroup(name)
+		}
+	}
+	for name := range parsed.Proxies {
+		addGroup(name)
 	}
 
 	out := make([]ProxyGroupDTO, 0, len(groupOrder))
@@ -422,13 +540,11 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, error)
 		gp := parsed.Proxies[gName]
 		nodes := make([]ProxyNodeDTO, 0, len(gp.All))
 		for _, nodeName := range gp.All {
-			np, ok := parsed.Proxies[nodeName]
-			if !ok {
+			if nodeName == takStrategyGroupName || isBuiltInPseudoNode(nodeName) {
 				continue
 			}
-			// Hide built-in pseudo-nodes that would bypass proxy.
-			upper := strings.ToUpper(strings.TrimSpace(nodeName))
-			if upper == "DIRECT" || upper == "REJECT" || upper == "REJECT-DROP" || upper == "PASS" {
+			np, ok := parsed.Proxies[nodeName]
+			if !ok {
 				continue
 			}
 			d := delayMap[nodeName]
@@ -445,60 +561,62 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, error)
 			continue
 		}
 		nowVal := gp.Now
-		if activeNode != "" && slices.ContainsFunc(nodes, func(n ProxyNodeDTO) bool { return n.Name == activeNode }) {
+		if effectiveNode != "" && slices.ContainsFunc(nodes, func(n ProxyNodeDTO) bool { return n.Name == effectiveNode }) {
+			nowVal = effectiveNode
+		} else if activeNode != "" && slices.ContainsFunc(nodes, func(n ProxyNodeDTO) bool { return n.Name == activeNode }) {
 			nowVal = activeNode
 		}
-		out = append(out, ProxyGroupDTO{
+		dto := ProxyGroupDTO{
 			Name:  gName,
 			Type:  gp.Type,
 			Now:   nowVal,
 			Nodes: nodes,
-		})
+		}
+		if cg, isCustom := customByName[gName]; isCustom {
+			dto.Custom = true
+			dto.ID = cg.ID
+			dto.Interval = normalizeFailoverInterval(cg.Interval, normalizeProxyStrategy(cg.Type))
+		}
+		out = append(out, dto)
 	}
 
-	// Fallback: if subscription had only raw nodes and no groups, expose GLOBAL.
-	if len(out) == 0 {
-		if global, ok := parsed.Proxies["GLOBAL"]; ok {
-			nodes := make([]ProxyNodeDTO, 0, len(global.All))
-			for _, nodeName := range global.All {
-				upper := strings.ToUpper(strings.TrimSpace(nodeName))
-				if upper == "DIRECT" || upper == "REJECT" || upper == "PASS" {
-					continue
-				}
-				np := parsed.Proxies[nodeName]
-				nodes = append(nodes, ProxyNodeDTO{
-					Name:  nodeName,
-					Type:  np.Type,
-					Delay: delayMap[nodeName],
-				})
-			}
-			if len(nodes) > 0 {
-				out = append(out, ProxyGroupDTO{
-					Name:  "全部节点",
-					Type:  "Selector",
-					Now:   global.Now,
-					Nodes: nodes,
-				})
-			}
-		}
+	// Fallback: if subscription had only raw nodes and no groups, expose allNodes.
+	if len(out) == 0 && len(allNodes) > 0 {
+		out = append(out, ProxyGroupDTO{
+			Name:  "全部节点",
+			Type:  "Selector",
+			Now:   effectiveNode,
+			Nodes: allNodes,
+		})
 	}
-	return out, nil
+	return out, allNodes, effectiveNode, nil
 }
 
 func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 	corePath, coreVer := findMihomoCore()
 	running, port := s.runner.Running()
-	groups, _ := s.fetchGroups(ctx)
+	groups, allNodes, effectiveNode, _ := s.fetchGroups(ctx)
 
 	s.mu.Lock()
 	ifaces, resolvedNIC := s.resolveInterfaceLocked()
 	profiles := slices.Clone(s.state.Profiles)
 	activeID := s.state.ActiveProfileID
 	activeName, activeNode, activeGroup := "", "", ""
+	strategyMode := "select"
+	failoverInterval := 60
+	var customGroups []ProxyCustomGroup
+	var groupOrder []string
 	if p := s.activeProfileLocked(); p != nil {
 		activeName = p.Name
 		activeNode = p.SelectedNode
 		activeGroup = p.SelectedGroup
+		strategyMode = normalizeProxyStrategy(p.StrategyMode)
+		failoverInterval = normalizeFailoverInterval(p.FailoverInterval, strategyMode)
+		customGroups = slices.Clone(p.CustomGroups)
+		groupOrder = slices.Clone(p.GroupOrder)
+	}
+	if effectiveNode == "" {
+		effectiveNode = activeNode
 	}
 	out := ProxyStatusDTO{
 		CoreInstalled:        corePath != "",
@@ -515,7 +633,13 @@ func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 		ActiveProfileID:      activeID,
 		ActiveProfileName:    activeName,
 		ActiveNode:           activeNode,
+		EffectiveNode:        effectiveNode,
 		ActiveGroup:          activeGroup,
+		StrategyMode:         strategyMode,
+		FailoverInterval:     failoverInterval,
+		CustomGroups:         customGroups,
+		GroupOrder:           groupOrder,
+		AllNodes:             allNodes,
 		Profiles:             profiles,
 		Groups:               groups,
 		LastError:            s.lastError,
@@ -526,6 +650,15 @@ func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 	}
 	if out.Groups == nil {
 		out.Groups = []ProxyGroupDTO{}
+	}
+	if out.CustomGroups == nil {
+		out.CustomGroups = []ProxyCustomGroup{}
+	}
+	if out.GroupOrder == nil {
+		out.GroupOrder = []string{}
+	}
+	if out.AllNodes == nil {
+		out.AllNodes = []ProxyNodeDTO{}
 	}
 	return out
 }
@@ -699,17 +832,23 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 
 func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	var p struct {
-		ID                   string `json:"id"`
-		Name                 string `json:"name"`
-		URL                  string `json:"url"`
-		Path                 string `json:"path"`
-		Enabled              *bool  `json:"enabled"`
-		InterfaceMode        string `json:"interfaceMode"`
-		InterfaceName        string `json:"interfaceName"`
-		SubscriptionUseProxy *bool  `json:"subscriptionUseProxy"`
-		UseProxy             *bool  `json:"useProxy"`
-		Group                string `json:"group"`
-		Node                 string `json:"node"`
+		ID                   string   `json:"id"`
+		Name                 string   `json:"name"`
+		URL                  string   `json:"url"`
+		Path                 string   `json:"path"`
+		Enabled              *bool    `json:"enabled"`
+		InterfaceMode        string   `json:"interfaceMode"`
+		InterfaceName        string   `json:"interfaceName"`
+		SubscriptionUseProxy *bool    `json:"subscriptionUseProxy"`
+		UseProxy             *bool    `json:"useProxy"`
+		Group                string   `json:"group"`
+		Node                 string   `json:"node"`
+		StrategyMode         string   `json:"strategyMode"`
+		FailoverInterval     int      `json:"failoverInterval"`
+		Type                 string   `json:"type"`
+		Interval             int      `json:"interval"`
+		Nodes                []string `json:"nodes"`
+		Order                []string `json:"order"`
 	}
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &p)
@@ -1039,13 +1178,214 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		return s.Status(ctx), nil
 
 	case "proxySelectNode":
-		if strings.TrimSpace(p.Node) == "" {
+		nodeName := strings.TrimSpace(p.Node)
+		groupName := strings.TrimSpace(p.Group)
+		if nodeName == "" {
 			return nil, errors.New("请选择有效的节点")
 		}
 		if running, _ := s.runner.Running(); !running {
 			return nil, errors.New("内置代理未运行，请先开启代理开关")
 		}
-		if err := s.applySelection(ctx, strings.TrimSpace(p.Group), strings.TrimSpace(p.Node)); err != nil {
+		s.mu.Lock()
+		curStrategy := "select"
+		if prof := s.activeProfileLocked(); prof != nil {
+			curStrategy = normalizeProxyStrategy(prof.StrategyMode)
+			if curStrategy == "fallback" {
+				if groupName != "" {
+					prof.SelectedGroup = groupName
+				}
+				prof.SelectedNode = nodeName
+				_ = s.saveLocked()
+			} else if curStrategy != "select" {
+				prof.StrategyMode = "select"
+				_ = s.saveLocked()
+			}
+		}
+		s.mu.Unlock()
+		if curStrategy == "fallback" {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+			return s.Status(ctx), nil
+		}
+		if err := s.applySelection(ctx, groupName, nodeName); err != nil {
+			return nil, err
+		}
+		return s.Status(ctx), nil
+
+	case "proxySetStrategy":
+		mode := normalizeProxyStrategy(p.StrategyMode)
+		groupName := strings.TrimSpace(p.Group)
+		nodeName := strings.TrimSpace(p.Node)
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("请先导入并选择一个代理配置")
+		}
+		prof.StrategyMode = mode
+		if p.FailoverInterval > 0 {
+			prof.FailoverInterval = normalizeFailoverInterval(p.FailoverInterval, mode)
+		} else if prof.FailoverInterval <= 0 {
+			prof.FailoverInterval = normalizeFailoverInterval(0, mode)
+		}
+		if groupName != "" {
+			prof.SelectedGroup = groupName
+		}
+		if nodeName != "" {
+			prof.SelectedNode = nodeName
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxySaveCustomGroup":
+		gName := strings.TrimSpace(p.Name)
+		if gName == "" {
+			return nil, errors.New("分组名称不能为空")
+		}
+		if gName == takStrategyGroupName || strings.EqualFold(gName, "GLOBAL") {
+			return nil, errors.New("该分组名称为系统保留名称，请换一个")
+		}
+		cleanNodes := filterValidProxyNodes(p.Nodes, nil)
+		if len(cleanNodes) == 0 {
+			return nil, errors.New("请至少选择一个节点加入分组")
+		}
+		gType := normalizeProxyStrategy(p.Type)
+		gInterval := normalizeFailoverInterval(p.Interval, gType)
+
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("请先导入并选择一个代理配置")
+		}
+		// Reject duplicate custom group name for another ID.
+		for _, cg := range prof.CustomGroups {
+			if cg.ID != p.ID && strings.EqualFold(strings.TrimSpace(cg.Name), gName) {
+				s.mu.Unlock()
+				return nil, fmt.Errorf("已存在同名自建分组「%s」", gName)
+			}
+		}
+		oldName := ""
+		if p.ID != "" {
+			updated := false
+			for i := range prof.CustomGroups {
+				if prof.CustomGroups[i].ID == p.ID {
+					oldName = prof.CustomGroups[i].Name
+					prof.CustomGroups[i].Name = gName
+					prof.CustomGroups[i].Type = gType
+					prof.CustomGroups[i].Interval = gInterval
+					prof.CustomGroups[i].Nodes = cleanNodes
+					updated = true
+					break
+				}
+			}
+			if !updated {
+				s.mu.Unlock()
+				return nil, errors.New("要编辑的自建分组不存在")
+			}
+			if oldName != "" && oldName != gName {
+				for i, n := range prof.GroupOrder {
+					if n == oldName {
+						prof.GroupOrder[i] = gName
+					}
+				}
+				if prof.SelectedGroup == oldName {
+					prof.SelectedGroup = gName
+				}
+			}
+		} else {
+			newGroup := ProxyCustomGroup{
+				ID:       "cg-" + randomHexToken(5),
+				Name:     gName,
+				Type:     gType,
+				Interval: gInterval,
+				Nodes:    cleanNodes,
+			}
+			prof.CustomGroups = append(prof.CustomGroups, newGroup)
+			if !slices.Contains(prof.GroupOrder, gName) {
+				prof.GroupOrder = append([]string{gName}, prof.GroupOrder...)
+			}
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxyDeleteCustomGroup":
+		id := strings.TrimSpace(p.ID)
+		if id == "" {
+			return nil, errors.New("缺少分组 ID")
+		}
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("配置不存在")
+		}
+		idx := slices.IndexFunc(prof.CustomGroups, func(cg ProxyCustomGroup) bool { return cg.ID == id })
+		if idx < 0 {
+			s.mu.Unlock()
+			return nil, errors.New("自建分组不存在")
+		}
+		removedName := prof.CustomGroups[idx].Name
+		prof.CustomGroups = slices.Delete(prof.CustomGroups, idx, idx+1)
+		prof.GroupOrder = slices.DeleteFunc(prof.GroupOrder, func(n string) bool { return n == removedName })
+		if prof.SelectedGroup == removedName {
+			prof.SelectedGroup = ""
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxyReorderGroups":
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("配置不存在")
+		}
+		seen := map[string]bool{}
+		clean := make([]string, 0, len(p.Order))
+		for _, rawName := range p.Order {
+			name := strings.TrimSpace(rawName)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			clean = append(clean, name)
+		}
+		prof.GroupOrder = clean
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
 			return nil, err
 		}
 		return s.Status(ctx), nil
@@ -1061,7 +1401,7 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		if running, _ := s.runner.Running(); !running {
 			return nil, errors.New("内置代理未运行")
 		}
-		groups, err := s.fetchGroups(ctx)
+		groups, _, _, err := s.fetchGroups(ctx)
 		if err != nil {
 			return nil, err
 		}

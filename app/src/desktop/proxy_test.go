@@ -115,3 +115,87 @@ func TestNormalizeClashYAMLDecodesBase64AndSynthesizesGroup(t *testing.T) {
 		t.Fatalf("expected synthesized default group when proxy-groups omitted")
 	}
 }
+
+func TestBuildMihomoRuntimeConfigInjectsCustomGroupsAndFallbackStrategy(t *testing.T) {
+	raw := []byte(`
+proxies:
+  - name: "JP-01"
+    type: vless
+    server: jp1.example.com
+    port: 443
+  - name: "JP-02"
+    type: vless
+    server: jp2.example.com
+    port: 443
+  - name: "SG-01"
+    type: ss
+    server: sg1.example.com
+    port: 443
+proxy-groups:
+  - name: "选择节点"
+    type: select
+    proxies:
+      - "JP-01"
+      - "JP-02"
+      - "SG-01"
+`)
+	out, err := buildMihomoRuntimeConfig(raw, mihomoRuntimeOptions{
+		MixedPort:      23456,
+		ControllerPort: 23457,
+		Secret:         "secret",
+		CustomGroups: []ProxyCustomGroup{
+			{
+				ID:       "cg-1",
+				Name:     "日本主力组",
+				Type:     "fallback",
+				Interval: 60,
+				Nodes:    []string{"JP-01", "JP-02", "NON-EXISTENT"},
+			},
+		},
+		StrategyMode:     "fallback",
+		StrategyGroup:    "日本主力组",
+		PreferredNode:    "JP-02",
+		FailoverInterval: 60,
+	})
+	if err != nil {
+		t.Fatalf("buildMihomoRuntimeConfig failed: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("invalid yaml: %v", err)
+	}
+	groups, ok := doc["proxy-groups"].([]any)
+	if !ok || len(groups) < 3 {
+		t.Fatalf("expected custom + upstream + strategy groups, got %#v", doc["proxy-groups"])
+	}
+	var foundCustom, foundStrategy map[any]any
+	for _, g := range groups {
+		m, _ := g.(map[any]any)
+		switch yamlFieldString(m, "name") {
+		case "日本主力组":
+			foundCustom = m
+		case takStrategyGroupName:
+			foundStrategy = m
+		}
+	}
+	if foundCustom == nil {
+		t.Fatalf("custom group 日本主力组 not injected")
+	}
+	customNodes := yamlStringSlice(foundCustom, "proxies")
+	if len(customNodes) != 2 || customNodes[0] != "JP-01" || customNodes[1] != "JP-02" {
+		t.Fatalf("unexpected custom group nodes: %#v", customNodes)
+	}
+	if foundStrategy == nil {
+		t.Fatalf("strategy group %s not injected", takStrategyGroupName)
+	}
+	if yamlFieldString(foundStrategy, "type") != "fallback" {
+		t.Fatalf("expected fallback strategy type, got %v", foundStrategy["type"])
+	}
+	if foundStrategy["interval"] != 60 {
+		t.Fatalf("expected interval 60, got %v", foundStrategy["interval"])
+	}
+	stratNodes := yamlStringSlice(foundStrategy, "proxies")
+	if len(stratNodes) != 2 || stratNodes[0] != "JP-02" || stratNodes[1] != "JP-01" {
+		t.Fatalf("expected preferred node JP-02 first for fallback, got %#v", stratNodes)
+	}
+}

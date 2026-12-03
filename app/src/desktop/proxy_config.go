@@ -43,11 +43,54 @@ func parseSubscriptionUserInfo(header string) ProxySubscriptionUsage {
 	return usage
 }
 
+const (
+	takStrategyGroupName  = "__TAK_STRATEGY__"
+	defaultProxyHealthURL = "https://www.gstatic.com/generate_204"
+)
+
+type ProxyCustomGroup struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Type     string   `json:"type"` // select | fallback | url-test | load-balance
+	Interval int      `json:"interval,omitempty"`
+	Nodes    []string `json:"nodes"`
+}
+
+func normalizeProxyStrategy(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "fallback", "url-test", "load-balance", "select":
+		return strings.ToLower(strings.TrimSpace(mode))
+	default:
+		return "select"
+	}
+}
+
+func normalizeFailoverInterval(sec int, mode string) int {
+	if sec <= 0 {
+		if mode == "fallback" {
+			return 60
+		}
+		return 120
+	}
+	if sec < 15 {
+		return 15
+	}
+	if sec > 600 {
+		return 600
+	}
+	return sec
+}
+
 type mihomoRuntimeOptions struct {
-	MixedPort      int
-	ControllerPort int
-	Secret         string
-	InterfaceName  string
+	MixedPort        int
+	ControllerPort   int
+	Secret           string
+	InterfaceName    string
+	CustomGroups     []ProxyCustomGroup
+	StrategyMode     string
+	StrategyGroup    string
+	PreferredNode    string
+	FailoverInterval int
 }
 
 type parsedClashSummary struct {
@@ -191,26 +234,94 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		delete(doc, k)
 	}
 
+	// Collect all valid leaf proxy names in subscription order.
+	var allLeafNodes []string
+	validLeafSet := map[string]bool{}
+	if proxies, ok := doc["proxies"].([]any); ok {
+		for _, item := range proxies {
+			if name := yamlFieldString(item, "name"); name != "" && !validLeafSet[name] {
+				validLeafSet[name] = true
+				allLeafNodes = append(allLeafNodes, name)
+			}
+		}
+	}
+
 	// Ensure at least one selector group exists for the UI when subscriptions
 	// contain only a raw proxies list.
-	if groups, ok := doc["proxy-groups"].([]any); !ok || len(groups) == 0 {
-		var names []string
-		if proxies, ok := doc["proxies"].([]any); ok {
-			for _, item := range proxies {
-				if name := yamlFieldString(item, "name"); name != "" {
-					names = append(names, name)
+	var existingGroups []any
+	if groups, ok := doc["proxy-groups"].([]any); ok && len(groups) > 0 {
+		existingGroups = groups
+	} else if len(allLeafNodes) > 0 {
+		existingGroups = []any{
+			map[string]any{
+				"name":    "选择节点",
+				"type":    "select",
+				"proxies": allLeafNodes,
+			},
+		}
+	}
+
+	// Inject user-defined custom groups into proxy-groups (replacing any upstream
+	// group with the exact same name).
+	customNames := map[string]bool{}
+	var injectedGroups []any
+	for _, cg := range opts.CustomGroups {
+		gName := strings.TrimSpace(cg.Name)
+		if gName == "" || gName == takStrategyGroupName || strings.EqualFold(gName, "GLOBAL") {
+			continue
+		}
+		nodes := filterValidProxyNodes(cg.Nodes, validLeafSet)
+		if len(nodes) == 0 {
+			continue
+		}
+		gType := normalizeProxyStrategy(cg.Type)
+		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval)
+		injectedGroups = append(injectedGroups, gm)
+		customNames[gName] = true
+	}
+
+	mergedGroups := make([]any, 0, len(injectedGroups)+len(existingGroups)+1)
+	mergedGroups = append(mergedGroups, injectedGroups...)
+	for _, g := range existingGroups {
+		gName := yamlFieldString(g, "name")
+		if gName == "" || gName == takStrategyGroupName || customNames[gName] {
+			continue
+		}
+		mergedGroups = append(mergedGroups, g)
+	}
+
+	// If an automatic strategy mode (fallback / url-test / load-balance) is active,
+	// synthesize the hidden __TAK_STRATEGY__ group so GLOBAL routes through it.
+	strategyMode := normalizeProxyStrategy(opts.StrategyMode)
+	if strategyMode != "select" {
+		candidates := resolveStrategyCandidates(mergedGroups, opts.StrategyGroup, allLeafNodes, validLeafSet)
+		if len(candidates) > 0 {
+			if strategyMode == "fallback" && strings.TrimSpace(opts.PreferredNode) != "" {
+				pref := strings.TrimSpace(opts.PreferredNode)
+				for i, n := range candidates {
+					if n == pref {
+						if i > 0 {
+							reordered := make([]string, 0, len(candidates))
+							reordered = append(reordered, pref)
+							reordered = append(reordered, candidates[:i]...)
+							reordered = append(reordered, candidates[i+1:]...)
+							candidates = reordered
+						}
+						break
+					}
 				}
 			}
+			mergedGroups = append(mergedGroups, buildMihomoGroupMap(
+				takStrategyGroupName,
+				strategyMode,
+				candidates,
+				opts.FailoverInterval,
+			))
 		}
-		if len(names) > 0 {
-			doc["proxy-groups"] = []any{
-				map[string]any{
-					"name":    "选择节点",
-					"type":    "select",
-					"proxies": names,
-				},
-			}
-		}
+	}
+
+	if len(mergedGroups) > 0 {
+		doc["proxy-groups"] = mergedGroups
 	}
 
 	doc["mixed-port"] = opts.MixedPort
@@ -246,4 +357,112 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		return nil, fmt.Errorf("生成运行态代理配置失败：%w", err)
 	}
 	return out, nil
+}
+
+func isBuiltInPseudoNode(name string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	return upper == "DIRECT" || upper == "REJECT" || upper == "REJECT-DROP" || upper == "PASS" || upper == "COMPATIBLE"
+}
+
+func filterValidProxyNodes(nodes []string, validLeafSet map[string]bool) []string {
+	seen := make(map[string]bool, len(nodes))
+	out := make([]string, 0, len(nodes))
+	for _, raw := range nodes {
+		name := strings.TrimSpace(raw)
+		if name == "" || seen[name] || isBuiltInPseudoNode(name) {
+			continue
+		}
+		if len(validLeafSet) > 0 && !validLeafSet[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func buildMihomoGroupMap(name, gType string, nodes []string, interval int) map[string]any {
+	gm := map[string]any{
+		"name":    name,
+		"type":    gType,
+		"proxies": nodes,
+	}
+	if gType != "select" {
+		gm["url"] = defaultProxyHealthURL
+		gm["interval"] = normalizeFailoverInterval(interval, gType)
+		gm["timeout"] = 5000
+		gm["lazy"] = false
+	}
+	if gType == "url-test" {
+		gm["tolerance"] = 50
+	}
+	if gType == "load-balance" {
+		gm["strategy"] = "consistent-hashing"
+	}
+	return gm
+}
+
+func yamlStringSlice(v any, key string) []string {
+	var raw any
+	switch m := v.(type) {
+	case map[any]any:
+		raw = m[key]
+	case map[string]any:
+		raw = m[key]
+	}
+	switch s := raw.(type) {
+	case []string:
+		return s
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if str := strings.TrimSpace(fmt.Sprint(item)); str != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func resolveStrategyCandidates(groups []any, targetGroup string, allLeafNodes []string, validLeafSet map[string]bool) []string {
+	groupMap := map[string][]string{}
+	for _, g := range groups {
+		name := yamlFieldString(g, "name")
+		if name != "" {
+			groupMap[name] = yamlStringSlice(g, "proxies")
+		}
+	}
+	var collect func(name string, visited map[string]bool, out *[]string, seen map[string]bool)
+	collect = func(name string, visited map[string]bool, out *[]string, seen map[string]bool) {
+		if visited[name] {
+			return
+		}
+		visited[name] = true
+		for _, item := range groupMap[name] {
+			if isBuiltInPseudoNode(item) {
+				continue
+			}
+			if validLeafSet[item] {
+				if !seen[item] {
+					seen[item] = true
+					*out = append(*out, item)
+				}
+			} else if _, isSubGroup := groupMap[item]; isSubGroup {
+				collect(item, visited, out, seen)
+			}
+		}
+	}
+
+	var out []string
+	seen := map[string]bool{}
+	if targetGroup != "" {
+		if _, ok := groupMap[targetGroup]; ok {
+			collect(targetGroup, map[string]bool{}, &out, seen)
+		}
+	}
+	if len(out) == 0 && len(allLeafNodes) > 0 {
+		out = append(out, allLeafNodes...)
+	}
+	return out
 }

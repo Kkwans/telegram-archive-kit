@@ -398,6 +398,16 @@ export interface ProxySubscriptionUsage {
   expire: number;
 }
 
+export type ProxyStrategyMode = "select" | "fallback" | "url-test" | "load-balance";
+
+export interface ProxyCustomGroup {
+  id: string;
+  name: string;
+  type: ProxyStrategyMode;
+  interval?: number;
+  nodes: string[];
+}
+
 export interface ProxyProfile {
   id: string;
   name: string;
@@ -408,6 +418,10 @@ export interface ProxyProfile {
   nodeCount: number;
   selectedGroup?: string;
   selectedNode?: string;
+  strategyMode?: ProxyStrategyMode;
+  failoverInterval?: number;
+  customGroups?: ProxyCustomGroup[];
+  groupOrder?: string[];
   lastError?: string;
 }
 
@@ -428,9 +442,12 @@ export interface ProxyNode {
 }
 
 export interface ProxyGroup {
+  id?: string;
   name: string;
   type: string;
   now: string;
+  custom?: boolean;
+  interval?: number;
   nodes: ProxyNode[];
 }
 
@@ -439,6 +456,8 @@ export interface ProxySummary {
   running: boolean;
   profileName?: string;
   nodeName?: string;
+  effectiveNode?: string;
+  strategyMode?: ProxyStrategyMode;
   delay?: number;
   interfaceName?: string;
   mixedPort?: number;
@@ -460,7 +479,13 @@ export interface ProxyStatus {
   activeProfileId?: string;
   activeProfileName?: string;
   activeNode?: string;
+  effectiveNode?: string;
   activeGroup?: string;
+  strategyMode: ProxyStrategyMode;
+  failoverInterval: number;
+  customGroups: ProxyCustomGroup[];
+  groupOrder: string[];
+  allNodes: ProxyNode[];
   profiles: ProxyProfile[];
   groups: ProxyGroup[];
   lastError?: string;

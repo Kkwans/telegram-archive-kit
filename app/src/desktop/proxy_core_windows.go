@@ -320,7 +320,7 @@ func randomHexToken(bytesLen int) string {
 	return hex.EncodeToString(buf)
 }
 
-func (r *mihomoRunner) Start(ctx context.Context, exePath, workDir string, rawYAML []byte, interfaceName string) (int, error) {
+func (r *mihomoRunner) Start(ctx context.Context, exePath, workDir string, rawYAML []byte, opts mihomoRuntimeOptions) (int, error) {
 	r.Stop()
 
 	mixedPort, err := allocateLoopbackPort()
@@ -332,12 +332,10 @@ func (r *mihomoRunner) Start(ctx context.Context, exePath, workDir string, rawYA
 		return 0, fmt.Errorf("分配代理控制端口失败：%w", err)
 	}
 	secret := randomHexToken(16)
-	runtimeBytes, err := buildMihomoRuntimeConfig(rawYAML, mihomoRuntimeOptions{
-		MixedPort:      mixedPort,
-		ControllerPort: ctrlPort,
-		Secret:         secret,
-		InterfaceName:  interfaceName,
-	})
+	opts.MixedPort = mixedPort
+	opts.ControllerPort = ctrlPort
+	opts.Secret = secret
+	runtimeBytes, err := buildMihomoRuntimeConfig(rawYAML, opts)
 	if err != nil {
 		return 0, err
 	}

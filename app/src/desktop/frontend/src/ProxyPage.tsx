@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ArrowUpToLine,
   Check,
   Download,
   Edit3,
   FileUp,
   FolderOpen,
+  FolderPlus,
+  Gauge,
   Globe,
+  HelpCircle,
   Layers,
   Loader2,
   MoreVertical,
@@ -15,6 +22,9 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Shuffle,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Wifi,
   X,
@@ -23,7 +33,64 @@ import {
 import { call } from "./rpc";
 import { bytes } from "./format";
 import { Select } from "./Select";
-import type { ProxyEgress, ProxyProfile, ProxyStatus, ToastKind } from "./types";
+import {
+  CountryFlag,
+  extractCountryCode,
+  extractMultiplier,
+  regionDisplayName,
+  shortenCoreVersion,
+  stripFlagEmoji,
+} from "./proxyMeta";
+import type {
+  ProxyCustomGroup,
+  ProxyEgress,
+  ProxyGroup,
+  ProxyNode,
+  ProxyProfile,
+  ProxyStatus,
+  ProxyStrategyMode,
+  ToastKind,
+} from "./types";
+
+type NodeSortMode = "default" | "delay-asc" | "delay-desc" | "name-asc" | "name-desc";
+
+const NODE_SORT_OPTIONS: Array<{ value: NodeSortMode; label: string }> = [
+  { value: "default", label: "订阅原序" },
+  { value: "delay-asc", label: "延迟从低到高" },
+  { value: "delay-desc", label: "延迟从高到低" },
+  { value: "name-asc", label: "名称 A → Z" },
+  { value: "name-desc", label: "名称 Z → A" },
+];
+
+const STRATEGY_OPTIONS: Array<{
+  value: ProxyStrategyMode;
+  label: string;
+  desc: string;
+}> = [
+  { value: "select", label: "指定节点", desc: "固定使用你手动点击选中的节点" },
+  { value: "fallback", label: "故障转移", desc: "按分组顺序优先使用主节点，节点超时或无响应自动切换至下一个可用节点" },
+  { value: "url-test", label: "自动最优", desc: "自动探测并切换到当前分组延迟最低的可用节点" },
+  { value: "load-balance", label: "负载均衡", desc: "按目标主机一致性哈希将连接分散到分组内的可用节点" },
+];
+
+const FAILOVER_INTERVAL_OPTIONS = [
+  { value: "30", label: "30 秒检测" },
+  { value: "60", label: "60 秒检测（推荐）" },
+  { value: "120", label: "120 秒检测" },
+];
+
+function strategyLabel(mode?: string): string {
+  switch (mode) {
+    case "fallback":
+      return "故障转移";
+    case "url-test":
+      return "自动最优";
+    case "load-balance":
+      return "负载均衡";
+    default:
+      return "指定节点";
+  }
+}
 
 function formatRelativeTime(ms: number): string {
   if (!ms) return "从未更新";
@@ -58,6 +125,17 @@ function delayTone(ms: number): "ok" | "warn" | "bad" | "idle" {
   return "bad";
 }
 
+function NodeLabel({ name, flagSize = "sm" }: { name: string; flagSize?: "xs" | "sm" | "md" }) {
+  const code = extractCountryCode(name);
+  const clean = stripFlagEmoji(name) || name;
+  return (
+    <span className="proxy-name-inline">
+      {code && <CountryFlag code={code} size={flagSize} />}
+      <span className="proxy-name-text">{clean}</span>
+    </span>
+  );
+}
+
 export function ProxyPage({
   toast,
   pickYAML,
@@ -72,10 +150,18 @@ export function ProxyPage({
   const [busy, setBusy] = useState("");
   const [tab, setTab] = useState<"nodes" | "profiles">("profiles");
   const [activeGroup, setActiveGroup] = useState("");
+
+  // Node filtering & sorting
   const [nodeQuery, setNodeQuery] = useState("");
+  const [nodeSort, setNodeSort] = useState<NodeSortMode>("default");
   const [onlyAvailable, setOnlyAvailable] = useState(false);
+  const [regionFilter, setRegionFilter] = useState<string>("all");
+  const [multiplierFilter, setMultiplierFilter] = useState<string>("all");
+
+  // Live streaming latency testing
   const [testingNodes, setTestingNodes] = useState<Set<string>>(new Set());
-  const [testingGroup, setTestingGroup] = useState(false);
+  const [groupTestProgress, setGroupTestProgress] = useState<{ done: number; total: number } | null>(null);
+  const groupTestAbort = useRef<AbortController | null>(null);
   const [delays, setDelays] = useState<Record<string, number>>({});
   const [egress, setEgress] = useState<ProxyEgress | null>(null);
   const [checkingEgress, setCheckingEgress] = useState(false);
@@ -89,13 +175,30 @@ export function ProxyPage({
   const [menuProfileId, setMenuProfileId] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  // Custom Group Dual-Pane Builder Modal
+  const [cgModalOpen, setCgModalOpen] = useState(false);
+  const [cgEditId, setCgEditId] = useState("");
+  const [cgName, setCgName] = useState("");
+  const [cgType, setCgType] = useState<ProxyStrategyMode>("fallback");
+  const [cgInterval, setCgInterval] = useState(60);
+  const [cgSelectedNodes, setCgSelectedNodes] = useState<string[]>([]);
+  const [cgSearch, setCgSearch] = useState("");
+  const [cgRegion, setCgRegion] = useState("all");
+  const [cgMult, setCgMult] = useState("all");
+
+  // Group Reorder Modal
+  const [reorderOpen, setReorderOpen] = useState(false);
+  const [reorderDraft, setReorderDraft] = useState<string[]>([]);
+
   const applyStatus = useCallback((next: ProxyStatus) => {
     setStatus(next);
     setDelays((prev) => {
       const merged = { ...prev };
       for (const g of next.groups || []) {
         for (const n of g.nodes || []) {
-          if (n.delay !== 0) merged[n.name] = n.delay;
+          if (n.delay !== 0 && merged[n.name] === undefined) {
+            merged[n.name] = n.delay;
+          }
         }
       }
       return merged;
@@ -105,9 +208,6 @@ export function ProxyPage({
       if (next.activeGroup && next.groups?.some((g) => g.name === next.activeGroup)) return next.activeGroup;
       return next.groups?.[0]?.name || "";
     });
-    if (next.running && (next.groups?.length || 0) > 0) {
-      setTab((prev) => (prev === "profiles" && next.profiles.length > 0 ? prev : prev));
-    }
   }, []);
 
   const refresh = useCallback(async (initial = false) => {
@@ -126,6 +226,9 @@ export function ProxyPage({
 
   useEffect(() => {
     void refresh(true);
+    return () => {
+      groupTestAbort.current?.abort();
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -139,7 +242,23 @@ export function ProxyPage({
     return () => document.removeEventListener("mousedown", onDown);
   }, [menuProfileId]);
 
+  // Reset region & multiplier filters when switching group if they no longer apply.
+  useEffect(() => {
+    setRegionFilter("all");
+    setMultiplierFilter("all");
+  }, [activeGroup, status?.activeProfileId]);
+
+  const stopGroupLatencyTest = useCallback(() => {
+    if (groupTestAbort.current) {
+      groupTestAbort.current.abort();
+      groupTestAbort.current = null;
+    }
+    setGroupTestProgress(null);
+    setTestingNodes(new Set());
+  }, []);
+
   const toggleEnabled = async (nextEnabled: boolean) => {
+    stopGroupLatencyTest();
     setBusy(nextEnabled ? "正在启动独立代理核心…" : "正在停止独立代理…");
     try {
       const res = await call<ProxyStatus>("proxySetEnabled", { enabled: nextEnabled });
@@ -265,9 +384,11 @@ export function ProxyPage({
 
   const selectProfile = async (id: string) => {
     if (status?.activeProfileId === id) return;
+    stopGroupLatencyTest();
     setBusy("正在切换代理配置…");
     try {
       const res = await call<ProxyStatus>("proxySelectProfile", { id });
+      setDelays({});
       applyStatus(res);
       setEgress(null);
       toast(`已切换到配置「${res.activeProfileName}」`, "success");
@@ -278,7 +399,8 @@ export function ProxyPage({
     }
   };
 
-  const updateProfile = async (p: ProxyProfile) => {
+  const updateProfile = async (p: ProxyProfile, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setMenuProfileId("");
     setBusy(`正在更新订阅「${p.name}」…`);
     try {
@@ -288,8 +410,8 @@ export function ProxyPage({
       });
       applyStatus(res);
       toast(`订阅「${p.name}」已更新（${res.profiles.find((x) => x.id === p.id)?.nodeCount ?? 0} 个节点）`, "success");
-    } catch (e) {
-      toast((e as Error).message, "error");
+    } catch (err) {
+      toast((err as Error).message, "error");
     } finally {
       setBusy("");
     }
@@ -333,16 +455,35 @@ export function ProxyPage({
     }
   };
 
-  const toggleSubUseProxy = async (checked: boolean) => {
+  const toggleSubUseProxy = async () => {
+    const next = !status?.subscriptionUseProxy;
     try {
       const res = await call<ProxyStatus>("proxySetInterface", {
         interfaceMode: status?.interfaceMode || "auto",
         interfaceName: status?.interfaceName || "",
-        subscriptionUseProxy: checked,
+        subscriptionUseProxy: next,
       });
       applyStatus(res);
     } catch (e) {
       toast((e as Error).message, "error");
+    }
+  };
+
+  const changeStrategy = async (mode: ProxyStrategyMode, group?: string, interval?: number) => {
+    setBusy(`正在切换出站策略为「${strategyLabel(mode)}」…`);
+    try {
+      const res = await call<ProxyStatus>("proxySetStrategy", {
+        strategyMode: mode,
+        group: group ?? currentGroupObj?.name ?? status?.activeGroup ?? "",
+        failoverInterval: interval ?? status?.failoverInterval ?? 60,
+      });
+      applyStatus(res);
+      setEgress(null);
+      toast(`出站策略已切换为「${strategyLabel(mode)}」`, "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy("");
     }
   };
 
@@ -351,7 +492,12 @@ export function ProxyPage({
       const res = await call<ProxyStatus>("proxySelectNode", { group, node });
       applyStatus(res);
       setEgress(null);
-      toast(`已切换节点：${node}`, "success");
+      const clean = stripFlagEmoji(node) || node;
+      if (status?.strategyMode === "fallback") {
+        toast(`已将「${clean}」设为故障转移首选节点`, "success");
+      } else {
+        toast(`已切换节点：${clean}`, "success");
+      }
     } catch (e) {
       toast((e as Error).message, "error");
     }
@@ -359,11 +505,17 @@ export function ProxyPage({
 
   const testNode = async (node: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    setDelays((prev) => {
+      const next = { ...prev };
+      delete next[node];
+      return next;
+    });
     setTestingNodes((prev) => new Set(prev).add(node));
     try {
       const res = await call<{ node: string; delay: number }>("proxyTestDelay", { node });
       setDelays((prev) => ({ ...prev, [res.node]: res.delay }));
     } catch (err) {
+      setDelays((prev) => ({ ...prev, [node]: -1 }));
       toast((err as Error).message, "error");
     } finally {
       setTestingNodes((prev) => {
@@ -374,17 +526,67 @@ export function ProxyPage({
     }
   };
 
-  const testCurrentGroup = async () => {
-    if (!activeGroup) return;
-    setTestingGroup(true);
-    try {
-      const res = await call<{ delays: Record<string, number> }>("proxyTestGroup", { group: activeGroup });
-      setDelays((prev) => ({ ...prev, ...(res.delays || {}) }));
-      toast(`已完成「${activeGroup}」全组测速`, "success");
-    } catch (e) {
-      toast((e as Error).message, "error");
-    } finally {
-      setTestingGroup(false);
+  // FlClash-style live streaming latency test:
+  // 1) Immediately clears old delays for every node in the active group
+  // 2) Shows a spinner on every node card immediately
+  // 3) Runs bounded concurrent workers (6 at a time) and updates each card live as soon as it responds
+  const testCurrentGroupLatency = async () => {
+    if (groupTestProgress) {
+      stopGroupLatencyTest();
+      return;
+    }
+    const targets = (currentGroupObj?.nodes || []).map((n) => n.name);
+    if (!targets.length) return;
+
+    const controller = new AbortController();
+    groupTestAbort.current = controller;
+
+    // Clear previous delays for this group and spin every card right away.
+    setDelays((prev) => {
+      const next = { ...prev };
+      for (const name of targets) delete next[name];
+      return next;
+    });
+    setTestingNodes(new Set(targets));
+    setGroupTestProgress({ done: 0, total: targets.length });
+
+    let cursor = 0;
+    let finished = 0;
+    const concurrency = Math.min(6, targets.length);
+
+    const worker = async () => {
+      while (!controller.signal.aborted) {
+        const idx = cursor++;
+        if (idx >= targets.length) break;
+        const name = targets[idx];
+        let delayVal = -1;
+        try {
+          const res = await call<{ node: string; delay: number }>(
+            "proxyTestDelay",
+            { node: name },
+            controller.signal
+          );
+          delayVal = res.delay;
+        } catch {
+          if (controller.signal.aborted) return;
+          delayVal = -1;
+        }
+        if (controller.signal.aborted) return;
+        finished++;
+        setDelays((prev) => ({ ...prev, [name]: delayVal }));
+        setTestingNodes((prev) => {
+          const next = new Set(prev);
+          next.delete(name);
+          return next;
+        });
+        setGroupTestProgress({ done: finished, total: targets.length });
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (groupTestAbort.current === controller) {
+      groupTestAbort.current = null;
+      setGroupTestProgress(null);
     }
   };
 
@@ -405,6 +607,119 @@ export function ProxyPage({
     }
   };
 
+  // Custom group modal helpers
+  const openCreateCustomGroup = () => {
+    setCgEditId("");
+    setCgName("");
+    setCgType("fallback");
+    setCgInterval(60);
+    setCgSelectedNodes([]);
+    setCgSearch("");
+    setCgRegion("all");
+    setCgMult("all");
+    setCgModalOpen(true);
+  };
+
+  const openEditCustomGroup = (g: ProxyGroup, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const raw = status?.customGroups?.find((x) => x.id === g.id || x.name === g.name);
+    setCgEditId(raw?.id || g.id || "");
+    setCgName(raw?.name || g.name);
+    setCgType(raw?.type || "fallback");
+    setCgInterval(raw?.interval || 60);
+    setCgSelectedNodes(raw?.nodes ? [...raw.nodes] : g.nodes.map((n) => n.name));
+    setCgSearch("");
+    setCgRegion("all");
+    setCgMult("all");
+    setCgModalOpen(true);
+  };
+
+  const saveCustomGroup = async () => {
+    if (!cgName.trim()) {
+      toast("请输入自建分组名称", "warning");
+      return;
+    }
+    if (cgSelectedNodes.length === 0) {
+      toast("请至少选择一个节点添加到分组", "warning");
+      return;
+    }
+    setBusy("正在保存自建分组并重载代理…");
+    try {
+      const res = await call<ProxyStatus>("proxySaveCustomGroup", {
+        id: cgEditId,
+        name: cgName.trim(),
+        type: cgType,
+        interval: cgInterval,
+        nodes: cgSelectedNodes,
+      });
+      applyStatus(res);
+      setActiveGroup(cgName.trim());
+      setCgModalOpen(false);
+      toast(`自建分组「${cgName.trim()}」已保存`, "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const deleteCustomGroup = async (g: ProxyGroup, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const id = g.id || status?.customGroups?.find((x) => x.name === g.name)?.id;
+    if (!id) return;
+    setBusy(`正在删除自建分组「${g.name}」…`);
+    try {
+      const res = await call<ProxyStatus>("proxyDeleteCustomGroup", { id });
+      applyStatus(res);
+      toast(`已删除自建分组「${g.name}」`, "info");
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  // Group reorder modal helpers
+  const openReorderModal = () => {
+    setReorderDraft((status?.groups || []).map((g) => g.name));
+    setReorderOpen(true);
+  };
+
+  const moveReorderItem = (idx: number, delta: number) => {
+    setReorderDraft((prev) => {
+      const target = idx + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+  };
+
+  const pinReorderItem = (idx: number) => {
+    setReorderDraft((prev) => {
+      if (idx <= 0 || idx >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.unshift(item);
+      return next;
+    });
+  };
+
+  const saveGroupOrder = async (order: string[]) => {
+    setBusy("正在保存分组排序…");
+    try {
+      const res = await call<ProxyStatus>("proxyReorderGroups", { order });
+      applyStatus(res);
+      setReorderOpen(false);
+      toast(order.length ? "分组排序已更新" : "已恢复默认分组顺序", "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const interfaceValue =
     status?.interfaceMode === "system"
       ? "__system__"
@@ -413,18 +728,19 @@ export function ProxyPage({
       : "__auto__";
 
   const interfaceOptions = useMemo(() => {
-    const autoLabel = status?.resolvedInterface && status.interfaceMode === "auto"
-      ? `自动探测物理网卡（${status.resolvedInterface} · 绕过外部 TUN）`
-      : "自动探测物理网卡（绕过外部 TUN）";
+    const autoLabel =
+      status?.resolvedInterface && status.interfaceMode === "auto"
+        ? `自动探测物理网卡（推荐 · 当前：${status.resolvedInterface}）`
+        : "自动探测物理网卡（推荐 · 绕过外部 TUN）";
     const opts = [{ value: "__auto__", label: autoLabel }];
     for (const nic of status?.interfaces || []) {
       if (!nic.physical) continue;
       opts.push({
         value: nic.name,
-        label: `${nic.name}${nic.ipv4 ? ` (${nic.ipv4})` : ""}${nic.preferred ? " · 推荐" : ""}`,
+        label: `固定绑定 ${nic.name}${nic.ipv4 ? ` (${nic.ipv4})` : ""}${nic.preferred ? " · 默认物理口" : ""}`,
       });
     }
-    opts.push({ value: "__system__", label: "不绑定网卡（跟随 Windows 系统路由）" });
+    opts.push({ value: "__system__", label: "跟随 Windows 系统路由（不绕过外部 TUN）" });
     return opts;
   }, [status]);
 
@@ -433,18 +749,160 @@ export function ProxyPage({
     [status?.groups, activeGroup]
   );
 
+  // Compute dynamic regions & multipliers for the active group
+  const groupFacets = useMemo(() => {
+    const list = currentGroupObj?.nodes || [];
+    const regionMap = new Map<string, number>();
+    const multMap = new Map<string, { value: number; label: string; count: number }>();
+
+    for (const n of list) {
+      const code = extractCountryCode(n.name) || "OTHER";
+      regionMap.set(code, (regionMap.get(code) || 0) + 1);
+      const mult = extractMultiplier(n.name);
+      const existing = multMap.get(mult.label);
+      if (existing) existing.count++;
+      else multMap.set(mult.label, { value: mult.value, label: mult.label, count: 1 });
+    }
+
+    const regions = [...regionMap.entries()]
+      .map(([code, count]) => ({ code, label: code === "OTHER" ? "其他" : regionDisplayName(code), count }))
+      .sort((a, b) => {
+        if (a.code === "OTHER") return 1;
+        if (b.code === "OTHER") return -1;
+        return b.count - a.count;
+      });
+
+    const multipliers = [...multMap.values()].sort((a, b) => a.value - b.value);
+    return { regions, multipliers };
+  }, [currentGroupObj]);
+
   const visibleNodes = useMemo(() => {
     const list = currentGroupObj?.nodes || [];
     const q = nodeQuery.trim().toLowerCase();
-    return list.filter((n) => {
+    const filtered = list.filter((n) => {
       if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
       if (onlyAvailable) {
         const d = delays[n.name] ?? n.delay;
         if (d <= 0) return false;
       }
+      if (regionFilter !== "all") {
+        const code = extractCountryCode(n.name) || "OTHER";
+        if (code !== regionFilter) return false;
+      }
+      if (multiplierFilter !== "all") {
+        const mult = extractMultiplier(n.name);
+        if (mult.label !== multiplierFilter) return false;
+      }
       return true;
     });
-  }, [currentGroupObj, nodeQuery, onlyAvailable, delays]);
+
+    if (nodeSort === "default") return filtered;
+    const sorted = [...filtered];
+    const getDelay = (n: ProxyNode) => delays[n.name] ?? n.delay ?? 0;
+    sorted.sort((a, b) => {
+      if (nodeSort === "delay-asc" || nodeSort === "delay-desc") {
+        const da = getDelay(a);
+        const db = getDelay(b);
+        const aOk = da > 0;
+        const bOk = db > 0;
+        if (aOk !== bOk) return aOk ? -1 : 1;
+        if (!aOk && !bOk) {
+          // Untested (0) before timeout (-1)
+          if (da !== db) return db - da;
+          return a.name.localeCompare(b.name, "zh-CN", { numeric: true });
+        }
+        return nodeSort === "delay-asc" ? da - db : db - da;
+      }
+      const na = stripFlagEmoji(a.name).toLowerCase();
+      const nb = stripFlagEmoji(b.name).toLowerCase();
+      return nodeSort === "name-asc"
+        ? na.localeCompare(nb, "zh-CN", { numeric: true })
+        : nb.localeCompare(na, "zh-CN", { numeric: true });
+    });
+    return sorted;
+  }, [currentGroupObj, nodeQuery, onlyAvailable, regionFilter, multiplierFilter, nodeSort, delays]);
+
+  // Dual-pane custom group builder facets & filtered source nodes
+  const allCatalogNodes = useMemo(() => status?.allNodes || [], [status?.allNodes]);
+  const cgFacets = useMemo(() => {
+    const rMap = new Map<string, number>();
+    const mMap = new Map<string, { value: number; label: string; count: number }>();
+    for (const n of allCatalogNodes) {
+      const code = extractCountryCode(n.name) || "OTHER";
+      rMap.set(code, (rMap.get(code) || 0) + 1);
+      const mult = extractMultiplier(n.name);
+      const cur = mMap.get(mult.label);
+      if (cur) cur.count++;
+      else mMap.set(mult.label, { value: mult.value, label: mult.label, count: 1 });
+    }
+    return {
+      regions: [...rMap.entries()]
+        .map(([code, count]) => ({ code, label: code === "OTHER" ? "其他" : regionDisplayName(code), count }))
+        .sort((a, b) => (a.code === "OTHER" ? 1 : b.code === "OTHER" ? -1 : b.count - a.count)),
+      multipliers: [...mMap.values()].sort((a, b) => a.value - b.value),
+    };
+  }, [allCatalogNodes]);
+
+  const cgFilteredNodes = useMemo(() => {
+    const q = cgSearch.trim().toLowerCase();
+    return allCatalogNodes.filter((n) => {
+      if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
+      if (cgRegion !== "all") {
+        const code = extractCountryCode(n.name) || "OTHER";
+        if (code !== cgRegion) return false;
+      }
+      if (cgMult !== "all") {
+        if (extractMultiplier(n.name).label !== cgMult) return false;
+      }
+      return true;
+    });
+  }, [allCatalogNodes, cgSearch, cgRegion, cgMult]);
+
+  const cgSelectedSet = useMemo(() => new Set(cgSelectedNodes), [cgSelectedNodes]);
+
+  const toggleCgNode = (name: string) => {
+    setCgSelectedNodes((prev) =>
+      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
+    );
+  };
+
+  const addFilteredToCg = () => {
+    setCgSelectedNodes((prev) => {
+      const set = new Set(prev);
+      const next = [...prev];
+      for (const n of cgFilteredNodes) {
+        if (!set.has(n.name)) {
+          set.add(n.name);
+          next.push(n.name);
+        }
+      }
+      return next;
+    });
+  };
+
+  const moveCgSelected = (idx: number, delta: number) => {
+    setCgSelectedNodes((prev) => {
+      const target = idx + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.splice(target, 0, item);
+      return next;
+    });
+  };
+
+  const pinCgSelected = (idx: number) => {
+    setCgSelectedNodes((prev) => {
+      if (idx <= 0 || idx >= prev.length) return prev;
+      const next = [...prev];
+      const [item] = next.splice(idx, 1);
+      next.unshift(item);
+      return next;
+    });
+  };
+
+  const displayEffectiveNode = status?.effectiveNode || status?.activeNode || "";
+  const effectiveDelay = displayEffectiveNode ? delays[displayEffectiveNode] : 0;
 
   if (loading && !status) {
     return (
@@ -460,13 +918,13 @@ export function ProxyPage({
   return (
     <div className="page proxy-page">
       <div className="page-head">
-        <div>
+        <div className="page-head-copy">
           <h1>网络代理</h1>
           <p className="sub">
             TAK 独立内置 Mihomo 代理，绑定物理网卡直出，与外部 FlClash / 系统代理 / TUN 完全隔离，仅接管 TAK 下载与在线请求。
           </p>
         </div>
-        <div className="page-actions">
+        <div className="actions">
           <button className="btn ghost" onClick={() => void refresh(false)} disabled={Boolean(busy)}>
             <RefreshCw size={14} /> 刷新
           </button>
@@ -483,22 +941,43 @@ export function ProxyPage({
             <div className={`proxy-status-orb ${status?.running ? "on" : "off"}`}>
               <ShieldCheck size={20} />
             </div>
-            <div>
+            <div className="proxy-hero-copy">
               <div className="proxy-hero-title">
                 <h2>{status?.running ? "独立代理运行中" : "独立代理未开启"}</h2>
                 {status?.running && status.mixedPort ? (
-                  <span className="pill ok">SOCKS5 127.0.0.1:{status.mixedPort}</span>
+                  <>
+                    <span className="pill ok">SOCKS5 127.0.0.1:{status.mixedPort}</span>
+                    <span className="pill proxy-strategy-pill">{strategyLabel(status.strategyMode)}</span>
+                  </>
                 ) : (
                   <span className="pill">当前走常规网络 / 手动代理</span>
                 )}
               </div>
-              <p className="proxy-hero-sub">
-                {status?.running
-                  ? `当前配置：${status.activeProfileName || "—"} · 出口节点：${status.activeNode || "默认"} · 出口网卡：${status.resolvedInterface || "跟随系统"}`
-                  : status?.coreInstalled
-                  ? `已就绪核心：${status.coreVersion || "Mihomo"}（开启后仅影响 TAK，不改 Windows 系统代理）`
-                  : "尚未安装 Mihomo 核心，请一键下载官方核心或导入本地 mihomo.exe"}
-              </p>
+              <div className="proxy-hero-sub">
+                {status?.running ? (
+                  <span className="proxy-hero-meta-line">
+                    <span>配置：{status.activeProfileName || "—"}</span>
+                    <span className="proxy-sep">·</span>
+                    <span className="proxy-hero-node-chip">
+                      出口：
+                      {displayEffectiveNode ? (
+                        <NodeLabel name={displayEffectiveNode} flagSize="xs" />
+                      ) : (
+                        "默认"
+                      )}
+                      {effectiveDelay > 0 && <em className={`tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>}
+                    </span>
+                    <span className="proxy-sep">·</span>
+                    <span>网卡：{status.resolvedInterface || "跟随系统"}</span>
+                  </span>
+                ) : status?.coreInstalled ? (
+                  <span>
+                    已就绪核心：{shortenCoreVersion(status.coreVersion)}（开启后仅接管 TAK，不影响 Windows 系统代理）
+                  </span>
+                ) : (
+                  <span>尚未安装 Mihomo 核心，请一键下载官方核心或导入本地 mihomo.exe</span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -543,27 +1022,40 @@ export function ProxyPage({
           <div className="proxy-nic-picker">
             <span className="proxy-control-label">
               <Wifi size={13} /> 独立出站网卡
+              <span
+                className="proxy-help-icon"
+                data-tip="推荐使用「自动探测」：自动识别当前上网的物理网卡（如 WLAN / 以太网）并绕过外部 FlClash TUN，切换网络后无需重设；「固定绑定」仅在多网卡需锁死某一物理口时使用。"
+              >
+                <HelpCircle size={12} />
+              </span>
             </span>
-            <Select
-              ariaLabel="选择物理出口网卡"
-              value={interfaceValue}
-              onChange={(v) => void changeInterface(v)}
-              options={interfaceOptions}
-            />
+            <div className="proxy-nic-select-wrap">
+              <Select
+                ariaLabel="选择物理出口网卡"
+                value={interfaceValue}
+                onChange={(v) => void changeInterface(v)}
+                options={interfaceOptions}
+              />
+            </div>
           </div>
-          <label className="proxy-check">
-            <input
-              type="checkbox"
-              checked={Boolean(status?.subscriptionUseProxy)}
-              onChange={(e) => void toggleSubUseProxy(e.target.checked)}
-            />
-            <span>通过代理拉取/更新订阅</span>
-          </label>
-          {status?.coreInstalled && (
-            <button className="btn sm ghost" onClick={() => void importLocalCore()} disabled={Boolean(busy)}>
-              <FileUp size={12} /> 替换核心
+
+          <div className="proxy-hero-controls-right">
+            <button
+              type="button"
+              className={`proxy-toggle-chip ${status?.subscriptionUseProxy ? "active" : ""}`}
+              aria-pressed={Boolean(status?.subscriptionUseProxy)}
+              onClick={() => void toggleSubUseProxy()}
+              data-tip="机场订阅域名直连无法访问时开启"
+            >
+              <span className="proxy-chip-dot" />
+              通过代理更新订阅
             </button>
-          )}
+            {status?.coreInstalled && (
+              <button className="btn sm ghost" onClick={() => void importLocalCore()} disabled={Boolean(busy)}>
+                <FileUp size={12} /> 替换核心
+              </button>
+            )}
+          </div>
         </div>
 
         {busy && (
@@ -624,37 +1116,28 @@ export function ProxyPage({
         </div>
 
         {tab === "nodes" && status?.running && (
-          <div className="proxy-node-toolbar">
-            <div className="media-search">
-              <Search size={13} />
-              <input
-                value={nodeQuery}
-                onChange={(e) => setNodeQuery(e.target.value)}
-                placeholder="筛选节点名或协议…"
-              />
-              {nodeQuery && (
-                <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <label className="proxy-check compact">
-              <input type="checkbox" checked={onlyAvailable} onChange={(e) => setOnlyAvailable(e.target.checked)} />
-              <span>仅看可用</span>
-            </label>
+          <div className="proxy-group-manage-actions">
             <button
-              className="btn sm primary"
-              onClick={() => void testCurrentGroup()}
-              disabled={testingGroup || !currentGroupObj}
+              className="btn sm ghost"
+              onClick={openCreateCustomGroup}
+              disabled={Boolean(busy) || allCatalogNodes.length === 0}
+              data-tip="自由勾选节点创建自定义分组，支持故障转移与排序"
             >
-              {testingGroup ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
-              全组测速
+              <FolderPlus size={13} /> 自建分组
+            </button>
+            <button
+              className="btn sm ghost"
+              onClick={openReorderModal}
+              disabled={Boolean(busy) || (status.groups?.length || 0) < 2}
+              data-tip="调整代理分组的显示先后顺序"
+            >
+              <ArrowUpDown size={13} /> 分组排序
             </button>
           </div>
         )}
       </div>
 
-      {/* Profiles Grid (FlClash Fig 1 style) */}
+      {/* Profiles Grid (FlClash inspired) */}
       {tab === "profiles" && (
         <section className="proxy-profiles-section">
           {!status?.profiles?.length ? (
@@ -678,6 +1161,7 @@ export function ProxyPage({
                 const used = (p.usage?.upload || 0) + (p.usage?.download || 0);
                 const total = p.usage?.total || 0;
                 const pct = total > 0 ? Math.min(100, Math.round((used * 100) / total)) : 0;
+                const displayNode = isActive ? (displayEffectiveNode || p.selectedNode) : p.selectedNode;
                 return (
                   <div
                     key={p.id}
@@ -699,7 +1183,7 @@ export function ProxyPage({
                         </strong>
                         {isActive && (
                           <span className="proxy-active-tag">
-                            <Check size={11} /> 当前
+                            <Check size={11} /> 当前使用
                           </span>
                         )}
                       </div>
@@ -708,6 +1192,17 @@ export function ProxyPage({
                         ref={menuProfileId === p.id ? menuRef : undefined}
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {p.url && (
+                          <button
+                            className="icon-btn proxy-card-quick-btn"
+                            aria-label="更新订阅"
+                            data-tip="更新订阅"
+                            disabled={Boolean(busy)}
+                            onClick={(e) => void updateProfile(p, e)}
+                          >
+                            <RefreshCw size={13} />
+                          </button>
+                        )}
                         <button
                           className="icon-btn"
                           aria-label="配置操作"
@@ -735,13 +1230,16 @@ export function ProxyPage({
 
                     {total > 0 ? (
                       <div className="proxy-usage">
+                        <div className="proxy-usage-top">
+                          <span>
+                            {bytes(used)} / {bytes(total)}
+                          </span>
+                          <span className="proxy-usage-expire">
+                            {pct}% · {formatExpire(p.usage.expire)}
+                          </span>
+                        </div>
                         <div className="proxy-usage-bar">
                           <span style={{ width: `${pct}%` }} />
-                        </div>
-                        <div className="proxy-usage-meta">
-                          <span>
-                            {bytes(used)} / {bytes(total)} · {formatExpire(p.usage.expire)}
-                          </span>
                         </div>
                       </div>
                     ) : (
@@ -751,19 +1249,30 @@ export function ProxyPage({
                     )}
 
                     <div className="proxy-profile-foot">
-                      <span>{formatRelativeTime(p.updatedAt)}</span>
-                      {p.selectedNode && <span className="proxy-profile-node" title={p.selectedNode}>{p.selectedNode}</span>}
+                      <span className="proxy-profile-time">
+                        {formatRelativeTime(p.updatedAt)} · {p.nodeCount} 节点
+                      </span>
+                      {displayNode && (
+                        <span className="proxy-profile-node" title={displayNode}>
+                          <NodeLabel name={displayNode} flagSize="xs" />
+                        </span>
+                      )}
                     </div>
                     {p.lastError && <div className="proxy-card-err">{p.lastError}</div>}
                   </div>
                 );
               })}
+
+              <button type="button" className="proxy-profile-add-card" onClick={openAddModal} disabled={Boolean(busy)}>
+                <Plus size={18} />
+                <span>添加订阅配置</span>
+              </button>
             </div>
           )}
         </section>
       )}
 
-      {/* Nodes Grid (FlClash Fig 2 style) */}
+      {/* Nodes Grid */}
       {tab === "nodes" && (
         <section className="proxy-nodes-section">
           {!status?.running ? (
@@ -772,12 +1281,16 @@ export function ProxyPage({
               <h3>独立代理尚未启动</h3>
               <p>
                 {status?.profiles?.length
-                  ? "点击上方开关启用独立代理后，即可在此按代理组测速并一键切换节点。"
+                  ? "点击上方开关启用独立代理后，即可在此按代理组测延迟、切换节点或配置故障转移。"
                   : "请先在「订阅配置」页导入至少一个 Clash 订阅配置，然后开启独立代理。"}
               </p>
               <div className="row-actions">
                 {status?.profiles?.length ? (
-                  <button className="btn primary" onClick={() => void toggleEnabled(true)} disabled={!status.coreInstalled || Boolean(busy)}>
+                  <button
+                    className="btn primary"
+                    onClick={() => void toggleEnabled(true)}
+                    disabled={!status.coreInstalled || Boolean(busy)}
+                  >
                     <ShieldCheck size={14} /> 立即启用独立代理
                   </button>
                 ) : (
@@ -789,34 +1302,255 @@ export function ProxyPage({
             </div>
           ) : (
             <>
+              {/* Strategy Mode Bar */}
+              <div className="panel proxy-strategy-bar">
+                <div className="proxy-strategy-left">
+                  <span className="proxy-control-label">
+                    <SlidersHorizontal size={13} /> 出站策略
+                  </span>
+                  <div className="proxy-seg" role="radiogroup" aria-label="出站代理策略">
+                    {STRATEGY_OPTIONS.map((opt) => {
+                      const on = (status.strategyMode || "select") === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          className={on ? "on" : ""}
+                          data-tip={opt.desc}
+                          disabled={Boolean(busy)}
+                          onClick={() => void changeStrategy(opt.value)}
+                        >
+                          {opt.value === "fallback" && <RefreshCw size={12} />}
+                          {opt.value === "url-test" && <Sparkles size={12} />}
+                          {opt.value === "load-balance" && <Shuffle size={12} />}
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {status.strategyMode === "fallback" && (
+                    <div className="proxy-interval-wrap">
+                      <Select
+                        ariaLabel="故障转移健康检查间隔"
+                        value={String(status.failoverInterval || 60)}
+                        onChange={(v) => void changeStrategy("fallback", undefined, Number(v) || 60)}
+                        options={FAILOVER_INTERVAL_OPTIONS}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {status.strategyMode !== "select" && currentGroupObj && (
+                  <div className="proxy-strategy-right">
+                    {status.activeGroup && status.activeGroup !== currentGroupObj.name ? (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        disabled={Boolean(busy)}
+                        onClick={() => void changeStrategy(status.strategyMode, currentGroupObj.name)}
+                      >
+                        将「{stripFlagEmoji(currentGroupObj.name)}」设为策略组
+                      </button>
+                    ) : (
+                      <span className="proxy-strategy-hint">
+                        当前由「{stripFlagEmoji(status.activeGroup || currentGroupObj.name)}」自动调度
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Group Tabs */}
               {status.groups && status.groups.length > 0 && (
                 <div className="proxy-group-tabs" role="tablist" aria-label="代理组">
-                  {status.groups.map((g) => (
-                    <button
-                      key={g.name}
-                      role="tab"
-                      aria-selected={currentGroupObj?.name === g.name}
-                      className={`proxy-group-tab ${currentGroupObj?.name === g.name ? "active" : ""}`}
-                      onClick={() => setActiveGroup(g.name)}
-                    >
-                      <span>{g.name}</span>
-                      <small>{g.nodes.length}</small>
-                    </button>
-                  ))}
+                  {status.groups.map((g) => {
+                    const isCur = currentGroupObj?.name === g.name;
+                    return (
+                      <div key={g.name} className={`proxy-group-tab-wrap ${isCur ? "active" : ""}`}>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={isCur}
+                          className={`proxy-group-tab ${isCur ? "active" : ""}`}
+                          onClick={() => {
+                            stopGroupLatencyTest();
+                            setActiveGroup(g.name);
+                          }}
+                        >
+                          <NodeLabel name={g.name} flagSize="xs" />
+                          {g.custom && <span className="proxy-custom-badge">自建</span>}
+                          <small>{g.nodes.length}</small>
+                        </button>
+                        {g.custom && (
+                          <span className="proxy-group-tab-actions">
+                            <button
+                              type="button"
+                              aria-label={`编辑分组 ${g.name}`}
+                              data-tip="编辑自建分组"
+                              onClick={(e) => openEditCustomGroup(g, e)}
+                            >
+                              <Edit3 size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`删除分组 ${g.name}`}
+                              data-tip="删除自建分组"
+                              onClick={(e) => void deleteCustomGroup(g, e)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
+              {/* Filter & Latency Action Toolbar */}
+              <div className="proxy-toolbar-panel">
+                <div className="proxy-toolbar-row">
+                  <div className="media-search proxy-search-input">
+                    <Search size={13} />
+                    <input
+                      value={nodeQuery}
+                      onChange={(e) => setNodeQuery(e.target.value)}
+                      placeholder="搜索节点名、地区或协议…"
+                    />
+                    {nodeQuery && (
+                      <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="proxy-sort-select">
+                    <Select
+                      ariaLabel="节点排序方式"
+                      value={nodeSort}
+                      onChange={(v) => setNodeSort(v as NodeSortMode)}
+                      options={NODE_SORT_OPTIONS}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`proxy-toggle-chip ${onlyAvailable ? "active" : ""}`}
+                    aria-pressed={onlyAvailable}
+                    onClick={() => setOnlyAvailable((v) => !v)}
+                  >
+                    <span className="proxy-chip-dot" />
+                    仅看可用
+                  </button>
+
+                  <span className="spacer" />
+
+                  <button
+                    type="button"
+                    className={`btn sm ${groupTestProgress ? "ghost" : "primary"}`}
+                    onClick={() => void testCurrentGroupLatency()}
+                    disabled={!currentGroupObj}
+                  >
+                    {groupTestProgress ? (
+                      <>
+                        <Loader2 size={13} className="spin" />
+                        测延迟 {groupTestProgress.done}/{groupTestProgress.total} · 停止
+                      </>
+                    ) : (
+                      <>
+                        <Gauge size={13} /> 测试延迟
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Dynamic Region & Multiplier Filter Chips */}
+                {(groupFacets.regions.length > 1 || groupFacets.multipliers.length > 1) && (
+                  <div className="proxy-facets-row">
+                    {groupFacets.regions.length > 1 && (
+                      <div className="proxy-chip-group" role="group" aria-label="按地区筛选">
+                        <span className="proxy-chip-label">地区</span>
+                        <button
+                          type="button"
+                          className={`proxy-filter-chip ${regionFilter === "all" ? "active" : ""}`}
+                          onClick={() => setRegionFilter("all")}
+                        >
+                          全部
+                        </button>
+                        {groupFacets.regions.map((r) => (
+                          <button
+                            key={r.code}
+                            type="button"
+                            className={`proxy-filter-chip ${regionFilter === r.code ? "active" : ""}`}
+                            onClick={() => setRegionFilter((cur) => (cur === r.code ? "all" : r.code))}
+                          >
+                            {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
+                            <span>{r.label}</span>
+                            <small>{r.count}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {groupFacets.multipliers.length > 1 && (
+                      <div className="proxy-chip-group" role="group" aria-label="按倍率筛选">
+                        <span className="proxy-chip-label">倍率</span>
+                        <button
+                          type="button"
+                          className={`proxy-filter-chip ${multiplierFilter === "all" ? "active" : ""}`}
+                          onClick={() => setMultiplierFilter("all")}
+                        >
+                          全部
+                        </button>
+                        {groupFacets.multipliers.map((m) => (
+                          <button
+                            key={m.label}
+                            type="button"
+                            className={`proxy-filter-chip ${multiplierFilter === m.label ? "active" : ""}`}
+                            onClick={() => setMultiplierFilter((cur) => (cur === m.label ? "all" : m.label))}
+                          >
+                            <span>{m.label}</span>
+                            <small>{m.count}</small>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Nodes Grid */}
               {visibleNodes.length === 0 ? (
                 <div className="panel state-box">
                   <p>当前筛选下没有匹配的节点。</p>
+                  {(nodeQuery || onlyAvailable || regionFilter !== "all" || multiplierFilter !== "all") && (
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => {
+                        setNodeQuery("");
+                        setOnlyAvailable(false);
+                        setRegionFilter("all");
+                        setMultiplierFilter("all");
+                      }}
+                    >
+                      重置筛选
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="proxy-node-grid">
                   {visibleNodes.map((n) => {
-                    const isSelected = status.activeNode === n.name || currentGroupObj?.now === n.name;
-                    const delay = delays[n.name] ?? n.delay ?? 0;
+                    const isEffective = displayEffectiveNode === n.name;
+                    const isPreferred = status.activeNode === n.name;
+                    const isSelected = isEffective || (status.strategyMode === "select" && currentGroupObj?.now === n.name);
                     const testing = testingNodes.has(n.name);
+                    const delay = testing ? 0 : (delays[n.name] ?? n.delay ?? 0);
                     const tone = delayTone(delay);
+                    const mult = extractMultiplier(n.name);
                     return (
                       <div
                         key={n.name}
@@ -832,25 +1566,38 @@ export function ProxyPage({
                         }}
                       >
                         <div className="proxy-node-title" title={n.name}>
-                          <span>{n.name}</span>
-                          {isSelected && <Check size={13} className="proxy-node-check" />}
+                          <NodeLabel name={n.name} flagSize="sm" />
+                          {isSelected ? (
+                            <Check size={14} className="proxy-node-check" />
+                          ) : isPreferred && status.strategyMode === "fallback" ? (
+                            <span className="proxy-primary-tag" title="故障转移首选主节点">主</span>
+                          ) : null}
                         </div>
                         <div className="proxy-node-foot">
-                          <span className="proxy-node-type">{n.type || "Proxy"}</span>
+                          <div className="proxy-node-tags">
+                            <span className="proxy-node-type">{n.type || "Proxy"}</span>
+                            {mult.value !== 1 && (
+                              <span className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>
+                                {mult.label}
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            className={`proxy-delay tone-${tone}`}
-                            title="点击单独测速"
+                            className={`proxy-delay tone-${testing ? "idle" : tone}`}
+                            title="点击测试该节点延迟"
                             onClick={(e) => void testNode(n.name, e)}
                           >
                             {testing ? (
-                              <Loader2 size={11} className="spin" />
+                              <Loader2 size={12} className="spin" />
                             ) : delay > 0 ? (
                               `${delay} ms`
                             ) : delay < 0 ? (
                               "超时"
                             ) : (
-                              "测速"
+                              <span className="proxy-delay-idle">
+                                <Zap size={10} /> 测延迟
+                              </span>
                             )}
                           </button>
                         </div>
@@ -899,14 +1646,15 @@ export function ProxyPage({
                 />
               </label>
               {modalMode === "add" && (
-                <label className="proxy-check">
-                  <input
-                    type="checkbox"
-                    checked={formUseProxy}
-                    onChange={(e) => setFormUseProxy(e.target.checked)}
-                  />
-                  <span>通过代理拉取此订阅（机场域名直连不通时勾选）</span>
-                </label>
+                <button
+                  type="button"
+                  className={`proxy-toggle-chip ${formUseProxy ? "active" : ""}`}
+                  aria-pressed={formUseProxy}
+                  onClick={() => setFormUseProxy((v) => !v)}
+                >
+                  <span className="proxy-chip-dot" />
+                  通过代理拉取此订阅（机场域名直连不通时开启）
+                </button>
               )}
             </div>
             <div className="modal-actions">
@@ -922,6 +1670,291 @@ export function ProxyPage({
               <button className="btn primary" onClick={() => void submitProfileModal()} disabled={Boolean(busy)}>
                 {busy ? <Loader2 size={14} className="spin" /> : null}
                 {modalMode === "add" ? "一键导入" : "保存"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dual-Pane Custom Group Builder Modal */}
+      {cgModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busy) setCgModalOpen(false);
+          }}
+        >
+          <div className="modal proxy-cg-modal" role="dialog" aria-modal="true" aria-labelledby="proxy-cg-title">
+            <div className="modal-head">
+              <div>
+                <h2 id="proxy-cg-title">{cgEditId ? "编辑自建分组" : "新建自建分组"}</h2>
+                <p className="proxy-modal-sub">左侧勾选节点加入分组，右侧可调整故障转移先后优先级。</p>
+              </div>
+              <button className="icon-btn" aria-label="关闭" onClick={() => setCgModalOpen(false)} disabled={Boolean(busy)}>
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="proxy-cg-meta">
+              <label className="field proxy-cg-name-field">
+                <span>分组名称</span>
+                <input
+                  autoFocus
+                  value={cgName}
+                  onChange={(e) => setCgName(e.target.value)}
+                  placeholder="例如：日本低倍率故障转移组"
+                />
+              </label>
+              <div className="field">
+                <span>分组默认策略</span>
+                <div className="proxy-seg">
+                  {STRATEGY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={cgType === opt.value ? "on" : ""}
+                      onClick={() => setCgType(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {cgType === "fallback" && (
+                <div className="field proxy-cg-interval-field">
+                  <span>检测间隔</span>
+                  <Select
+                    ariaLabel="自建分组故障转移间隔"
+                    value={String(cgInterval)}
+                    onChange={(v) => setCgInterval(Number(v) || 60)}
+                    options={FAILOVER_INTERVAL_OPTIONS}
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="proxy-cg-panes">
+              {/* Left Pane: All Available Nodes */}
+              <div className="proxy-cg-pane">
+                <div className="proxy-cg-pane-head">
+                  <strong>全部节点（{cgFilteredNodes.length}/{allCatalogNodes.length}）</strong>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={addFilteredToCg}
+                    disabled={cgFilteredNodes.length === 0}
+                  >
+                    全选当前筛选
+                  </button>
+                </div>
+                <div className="proxy-cg-filters">
+                  <div className="media-search">
+                    <Search size={13} />
+                    <input
+                      value={cgSearch}
+                      onChange={(e) => setCgSearch(e.target.value)}
+                      placeholder="搜索节点…"
+                    />
+                    {cgSearch && (
+                      <button className="media-search-clear" onClick={() => setCgSearch("")}>
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="proxy-cg-chip-bar">
+                    <button
+                      type="button"
+                      className={`proxy-filter-chip ${cgRegion === "all" ? "active" : ""}`}
+                      onClick={() => setCgRegion("all")}
+                    >
+                      全部地区
+                    </button>
+                    {cgFacets.regions.slice(0, 8).map((r) => (
+                      <button
+                        key={r.code}
+                        type="button"
+                        className={`proxy-filter-chip ${cgRegion === r.code ? "active" : ""}`}
+                        onClick={() => setCgRegion((cur) => (cur === r.code ? "all" : r.code))}
+                      >
+                        {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
+                        <span>{r.label}</span>
+                      </button>
+                    ))}
+                    {cgFacets.multipliers.length > 1 &&
+                      cgFacets.multipliers.map((m) => (
+                        <button
+                          key={m.label}
+                          type="button"
+                          className={`proxy-filter-chip ${cgMult === m.label ? "active" : ""}`}
+                          onClick={() => setCgMult((cur) => (cur === m.label ? "all" : m.label))}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+                <div className="proxy-cg-list">
+                  {cgFilteredNodes.map((n) => {
+                    const checked = cgSelectedSet.has(n.name);
+                    const mult = extractMultiplier(n.name);
+                    const d = delays[n.name] ?? n.delay ?? 0;
+                    return (
+                      <button
+                        key={n.name}
+                        type="button"
+                        className={`proxy-cg-row ${checked ? "selected" : ""}`}
+                        onClick={() => toggleCgNode(n.name)}
+                      >
+                        <span className={`proxy-cg-check ${checked ? "on" : ""}`}>
+                          {checked && <Check size={11} />}
+                        </span>
+                        <span className="proxy-cg-row-main">
+                          <NodeLabel name={n.name} flagSize="xs" />
+                        </span>
+                        <span className="proxy-cg-row-meta">
+                          {mult.value !== 1 && <em className="proxy-mult-badge low">{mult.label}</em>}
+                          {d > 0 && <b className={`tone-${delayTone(d)}`}>{d}ms</b>}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Right Pane: Selected Nodes in Priority Order */}
+              <div className="proxy-cg-pane">
+                <div className="proxy-cg-pane-head">
+                  <strong>分组节点（{cgSelectedNodes.length}）</strong>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => setCgSelectedNodes([])}
+                    disabled={cgSelectedNodes.length === 0}
+                  >
+                    清空
+                  </button>
+                </div>
+                <div className="proxy-cg-list">
+                  {cgSelectedNodes.length === 0 ? (
+                    <div className="proxy-cg-empty">从左侧点击节点加入分组</div>
+                  ) : (
+                    cgSelectedNodes.map((name, idx) => (
+                      <div key={name} className="proxy-cg-selected-row">
+                        <span className="proxy-cg-rank">#{idx + 1}</span>
+                        <span className="proxy-cg-row-main" title={name}>
+                          <NodeLabel name={name} flagSize="xs" />
+                        </span>
+                        <div className="proxy-cg-row-ops">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="置顶"
+                            disabled={idx === 0}
+                            onClick={() => pinCgSelected(idx)}
+                          >
+                            <ArrowUpToLine size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="上移"
+                            disabled={idx === 0}
+                            onClick={() => moveCgSelected(idx, -1)}
+                          >
+                            <ArrowUp size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="下移"
+                            disabled={idx === cgSelectedNodes.length - 1}
+                            onClick={() => moveCgSelected(idx, 1)}
+                          >
+                            <ArrowDown size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="移除"
+                            onClick={() => toggleCgNode(name)}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-actions">
+              <span className="proxy-modal-hint">已选 {cgSelectedNodes.length} 个节点（保存后自动注入 Mihomo 运行态）</span>
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setCgModalOpen(false)} disabled={Boolean(busy)}>
+                取消
+              </button>
+              <button className="btn primary" onClick={() => void saveCustomGroup()} disabled={Boolean(busy)}>
+                {busy ? <Loader2 size={14} className="spin" /> : null}
+                保存分组
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Group Reorder Modal */}
+      {reorderOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busy) setReorderOpen(false);
+          }}
+        >
+          <div className="modal proxy-modal" role="dialog" aria-modal="true" aria-labelledby="proxy-reorder-title">
+            <div className="modal-head">
+              <h2 id="proxy-reorder-title">调整代理分组排序</h2>
+              <button className="icon-btn" aria-label="关闭" onClick={() => setReorderOpen(false)} disabled={Boolean(busy)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="proxy-reorder-list">
+              {reorderDraft.map((name, idx) => {
+                const g = status?.groups?.find((x) => x.name === name);
+                return (
+                  <div key={name} className="proxy-cg-selected-row">
+                    <span className="proxy-cg-rank">#{idx + 1}</span>
+                    <span className="proxy-cg-row-main">
+                      <NodeLabel name={name} flagSize="xs" />
+                      {g?.custom && <span className="proxy-custom-badge">自建</span>}
+                    </span>
+                    <div className="proxy-cg-row-ops">
+                      <button type="button" className="icon-btn" title="置顶" disabled={idx === 0} onClick={() => pinReorderItem(idx)}>
+                        <ArrowUpToLine size={12} />
+                      </button>
+                      <button type="button" className="icon-btn" title="上移" disabled={idx === 0} onClick={() => moveReorderItem(idx, -1)}>
+                        <ArrowUp size={12} />
+                      </button>
+                      <button type="button" className="icon-btn" title="下移" disabled={idx === reorderDraft.length - 1} onClick={() => moveReorderItem(idx, 1)}>
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="modal-actions">
+              <button className="btn ghost" onClick={() => void saveGroupOrder([])} disabled={Boolean(busy)}>
+                恢复默认顺序
+              </button>
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setReorderOpen(false)} disabled={Boolean(busy)}>
+                取消
+              </button>
+              <button className="btn primary" onClick={() => void saveGroupOrder(reorderDraft)} disabled={Boolean(busy)}>
+                保存排序
               </button>
             </div>
           </div>
