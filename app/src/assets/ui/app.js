@@ -20,6 +20,7 @@ const icons={
 };
 const plane=()=>'<img class="brand-app-icon" src="favicon.ico" width="38" height="38" alt="" aria-hidden="true">';
 let mergeMenuAbort=null;
+let mediaSortMenuAbort=null;
 const homeSortFields=[['updated_at','更新时间'],['imported_at','创建时间'],['last_ts','最新消息'],['messages','消息数量'],['media_files','媒体数量']];
 const homeSortDefaults={field:'updated_at',direction:'desc'};
 const homeSort={...homeSortDefaults};
@@ -108,7 +109,12 @@ function renderDates(){
  host.innerHTML=rows.length?rows.map((r,i)=>`<button class="date-row" data-date-i="${i}" title="前往 ${esc(r.date)}"><span class="date-preview">${r.preview?`<img class="date-preview" loading="lazy" alt="" src="${esc(previewURL(c,r.preview))}">`:'◷'}</span><span class="date-row-main"><b>${esc(r.date)}</b><small>第 ${fmt(r.page)} 页 · 消息 #${esc(r.id)}</small></span><span class="date-count">${fmt(r.count)} 条</span></button>`).join(''):'<p class="empty">没有可以导航的日期</p>';
  $$('[data-date-i]',host).forEach(b=>b.onclick=()=>{const r=rows[Number(b.dataset.dateI)];if(!r)return;state.page=Number(r.page)||1;state.anchor='';state.dateTarget=r.date;closeDates();renderMain()});
 }
-function closeMedia(){$('[data-media-modal]')?.classList.remove('open')}
+function closeMediaSortMenu(){
+ if(mediaSortMenuAbort){mediaSortMenuAbort.abort();mediaSortMenuAbort=null}
+ document.querySelectorAll('body>.web-media-sort-portal').forEach(n=>n.remove());
+ $('[data-msort-trigger]')?.setAttribute('aria-expanded','false');
+}
+function closeMedia(){closeMediaSortMenu();$('[data-media-modal]')?.classList.remove('open')}
 const fmtBytes=n=>{const v=Number(n||0);if(!v)return'—';const u=['B','KB','MB','GB','TB'];let i=0,x=v;while(x>=1024&&i<u.length-1){x/=1024;i++}return`${x>=100||i===0?Math.round(x):x.toFixed(1)} ${u[i]}`};
 const fmtDur=s=>{const v=Math.max(0,Math.round(Number(s||0)));if(!v)return'';const h=Math.floor(v/3600),m=Math.floor((v%3600)/60),r=v%60,p=x=>String(x).padStart(2,'0');return h>0?`${h}:${p(m)}:${p(r)}`:`${p(m)}:${p(r)}`};
 function jumpToMessage(page,msgId){
@@ -145,15 +151,21 @@ function sortedWebMedia(items){
 function renderMediaModal(){
  const c=current(),bar=$('[data-media-bar]'),body=$('[data-media-body]'),pager=$('[data-media-pager]'),title=$('[data-media-title]');
  if(!c||!bar||!body||!pager)return;
+ closeMediaSortMenu();
  const raw=state.mediaCache[c.slug];
- if(title)title.innerHTML=`<span>${esc(displayName(c))} · 媒体库</span><small>${Array.isArray(raw)?`共 ${fmt(raw.length)} 项`:'加载中…'}</small>`;
+ const counts={all:Array.isArray(raw)?raw.length:0,image:0,video:0,audio:0,file:0};
+ if(Array.isArray(raw)){for(const x of raw){if(counts[x.kind]!==undefined)counts[x.kind]++;else counts.file++}}
+ if(title){
+  const sub=Array.isArray(raw)
+   ?`媒体库 · 共 ${fmt(counts.all)} 项${counts.image||counts.video?`（${fmt(counts.image)} 图 · ${fmt(counts.video)} 视频）`:''}`
+   :'媒体库 · 加载中…';
+  title.innerHTML=`<span class="avatar detail-head-avatar" style="${avatarStyle(c.id||c.name)}">${letters(displayName(c))}</span><span class="detail-head-name">${esc(displayName(c))}<small>${esc(sub)}</small></span>`;
+ }
  if(!Array.isArray(raw)){
   bar.innerHTML='';pager.innerHTML='';
   body.innerHTML=state.mediaMissing?'<div class="empty">当前离线归档尚未生成媒体索引。请回到 TelegramArchiveKit 刷新该聊天网页，或使用网页部署访问。</div>':'<div class="empty">正在加载媒体列表…</div>';
   return;
  }
- const counts={all:raw.length,image:0,video:0,audio:0,file:0};
- for(const x of raw){if(counts[x.kind]!==undefined)counts[x.kind]++;else counts.file++}
  const q=state.mediaQuery.trim().toLowerCase();
  const filtered=sortedWebMedia(raw.filter(x=>{
   if(state.mediaTab!=='all'&&x.kind!==state.mediaTab)return false;
@@ -166,15 +178,58 @@ function renderMediaModal(){
  const start=(state.mediaPage-1)*pageSize,pageItems=filtered.slice(start,start+pageSize);
  const tabs=[['all','全部'],['image','图片'],['video','视频'],['audio','音频'],['file','文件']];
  const sorts=[
-  ['newest','发送时间 · 最新在前'],['oldest','发送时间 · 最早在前'],
-  ['size-desc','文件大小 · 从大到小'],['size-asc','文件大小 · 从小到大'],
-  ['duration-desc','视频时长 · 从长到短'],['duration-asc','视频时长 · 从短到长'],
-  ['name-asc','文件名 · A → Z'],['name-desc','文件名 · Z → A']
+  ['newest','最新发送'],
+  ['oldest','最早发送'],
+  ['size-desc','体积从大到小'],
+  ['size-asc','体积从小到大'],
+  ['duration-desc','时长从长到短'],
+  ['duration-asc','时长从短到长'],
+  ['name-asc','文件名 A → Z'],
+  ['name-desc','文件名 Z → A']
  ];
- bar.innerHTML=`<div class="web-media-tabs" role="tablist" aria-label="媒体类型">${tabs.map(([k,l])=>`<button type="button" role="tab" aria-selected="${state.mediaTab===k}" class="${state.mediaTab===k?'active':''}" data-mtab="${k}">${l}<small>${fmt(counts[k]||0)}</small></button>`).join('')}</div><div class="web-media-controls"><div class="web-media-search">${icons.search}<input data-msearch placeholder="搜索文件名或消息ID…" value="${esc(state.mediaQuery)}">${state.mediaQuery?'<button type="button" data-mclear aria-label="清除搜索">×</button>':''}</div><select class="web-media-sort" data-msort aria-label="媒体排序">${sorts.map(([k,l])=>`<option value="${k}" ${state.mediaSort===k?'selected':''}>${l}</option>`).join('')}</select><div class="web-media-size" role="group" aria-label="网格密度">${[['sm','小'],['md','中'],['lg','大']].map(([k,l])=>`<button type="button" class="${state.mediaSize===k?'active':''}" data-msize="${k}">${l}</button>`).join('')}</div></div>`;
+ const curSortLabel=sorts.find(([k])=>k===state.mediaSort)?.[1]||'最新发送';
+ bar.innerHTML=`<div class="web-media-tabs" role="tablist" aria-label="媒体类型">${tabs.map(([k,l])=>`<button type="button" role="tab" aria-selected="${state.mediaTab===k}" class="${state.mediaTab===k?'active':''}" data-mtab="${k}">${l}<small>${fmt(counts[k]||0)}</small></button>`).join('')}</div><div class="web-media-controls"><div class="searchbox web-media-search">${icons.search}<input data-msearch placeholder="搜索文件名或消息ID…" value="${esc(state.mediaQuery)}">${state.mediaQuery?'<button type="button" class="web-media-search-clear" data-mclear aria-label="清除搜索">×</button>':''}</div><div class="web-media-sort-wrap"><button type="button" class="home-sort-picker web-media-sort-btn" data-msort-trigger aria-haspopup="listbox" aria-expanded="false" aria-label="媒体排序"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M4 12h8M4 17h6"/></svg><span>${esc(curSortLabel)}</span><svg class="tak-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div><div class="web-media-size" role="group" aria-label="网格密度">${[['sm','小'],['md','中'],['lg','大']].map(([k,l])=>`<button type="button" class="${state.mediaSize===k?'active':''}" data-msize="${k}">${l}</button>`).join('')}</div></div>`;
  $$('[data-mtab]',bar).forEach(b=>b.addEventListener('click',()=>{state.mediaTab=b.dataset.mtab;state.mediaPage=1;renderMediaModal()}));
- $('[data-msort]',bar)?.addEventListener('change',e=>{state.mediaSort=e.target.value;state.mediaPage=1;try{localStorage.setItem('tak-web-media-sort',state.mediaSort)}catch{}renderMediaModal()});
  $$('[data-msize]',bar).forEach(b=>b.addEventListener('click',()=>{state.mediaSize=b.dataset.msize;try{localStorage.setItem('tak-web-media-size',state.mediaSize)}catch{}renderMediaModal()}));
+ const sortTrigger=$('[data-msort-trigger]',bar);
+ if(sortTrigger){
+  sortTrigger.addEventListener('click',()=>{
+   const existing=$('body>.web-media-sort-portal');
+   if(existing){closeMediaSortMenu();return}
+   const menu=document.createElement('div');
+   menu.className='merge-options tak-merge-portal web-media-sort-portal';
+   menu.setAttribute('role','listbox');
+   menu.setAttribute('aria-label','选择媒体排序方式');
+   menu.innerHTML=sorts.map(([k,l])=>`<button type="button" role="option" data-msort-choice="${k}" aria-selected="${state.mediaSort===k}"><span>${esc(l)}</span>${state.mediaSort===k?'<span class="web-media-check" aria-hidden="true">✓</span>':''}</button>`).join('');
+   document.body.appendChild(menu);
+   const position=()=>{
+    const rect=sortTrigger.getBoundingClientRect(),w=Math.max(Math.ceil(rect.width),168);
+    menu.style.width=w+'px';
+    menu.style.left=Math.max(8,Math.min(innerWidth-w-8,rect.right-w))+'px';
+    const h=Math.min(menu.scrollHeight||320,innerHeight*.62);
+    menu.style.top=(innerHeight-rect.bottom>=h+10?rect.bottom+7:Math.max(8,rect.top-h-7))+'px';
+   };
+   position();
+   sortTrigger.setAttribute('aria-expanded','true');
+   const events=new AbortController();mediaSortMenuAbort=events;
+   $$('[data-msort-choice]',menu).forEach(btn=>btn.addEventListener('click',()=>{
+    state.mediaSort=btn.dataset.msortChoice;state.mediaPage=1;
+    try{localStorage.setItem('tak-web-media-sort',state.mediaSort)}catch{}
+    closeMediaSortMenu();renderMediaModal();
+   },{signal:events.signal}));
+   menu.addEventListener('keydown',e=>{
+    const items=$$('[data-msort-choice]',menu),i=items.indexOf(document.activeElement);
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeMediaSortMenu();sortTrigger.focus()}
+    else if(['ArrowUp','ArrowDown','Home','End'].includes(e.key)){e.preventDefault();const j=e.key==='Home'?0:e.key==='End'?items.length-1:e.key==='ArrowDown'?(i+1)%items.length:(i-1+items.length)%items.length;items[j]?.focus({preventScroll:true})}
+    else if(e.key==='Enter'||e.key===' '){e.preventDefault();document.activeElement?.click()}
+   },{signal:events.signal});
+   const outside=e=>{if(!sortTrigger.contains(e.target)&&!menu.contains(e.target))closeMediaSortMenu()};
+   document.addEventListener('pointerdown',outside,{capture:true,signal:events.signal});
+   window.addEventListener('resize',position,{signal:events.signal});
+   window.addEventListener('blur',closeMediaSortMenu,{signal:events.signal});
+   menu.querySelector(`[data-msort-choice="${state.mediaSort}"]`)?.focus({preventScroll:true});
+  });
+ }
  const sinput=$('[data-msearch]',bar);
  if(sinput){let timer=0;sinput.addEventListener('input',e=>{clearTimeout(timer);const v=e.target.value;timer=setTimeout(()=>{state.mediaQuery=v;state.mediaPage=1;renderMediaModal();const next=$('[data-msearch]',bar);if(next){next.focus();next.setSelectionRange(v.length,v.length)}},180)})}
  $('[data-mclear]',bar)?.addEventListener('click',()=>{state.mediaQuery='';state.mediaPage=1;renderMediaModal()});
@@ -199,7 +254,7 @@ function renderMediaModal(){
  if(others.length){
   html+=`<div class="web-media-files">${others.map(x=>{
    const src=previewURL(c,x.path),dur=fmtDur(x.dur);
-   return`<div class="web-media-file-row"><div class="web-media-file-info"><b>${esc(x.name)}</b><span>${[x.kind==='audio'?'音频':'文件',dur?`时长 ${dur}`:'',fmtBytes(x.size),x.ts?fmtTS(x.ts):''].filter(Boolean).join(' · ')}</span>${x.kind==='audio'?`<audio controls preload="none" src="${esc(src)}"></audio>`:''}</div><div class="web-media-file-actions"><button type="button" class="web-media-btn" data-jump-page="${x.page||1}" data-jump-id="${esc(x.id||'')}">定位消息</button><a class="web-media-btn" href="${esc(src)}" target="_blank" rel="noopener">打开 / 下载</a></div></div>`;
+   return`<div class="web-media-file-row"><div class="web-media-file-info"><b>${esc(x.name)}</b><span>${[x.kind==='audio'?'音频':'文件',dur?`时长 ${dur}`:'',fmtBytes(x.size),x.ts?fmtTS(x.ts):''].filter(Boolean).join(' · ')}</span>${x.kind==='audio'?`<audio controls preload="none" src="${esc(src)}"></audio>`:''}</div><div class="web-media-file-actions"><button type="button" class="web-media-btn" data-jump-page="${x.page||1}" data-jump-id="${esc(x.id||'')}">定位消息</button><a class="web-media-btn primary" href="${esc(src)}" target="_blank" rel="noopener">打开 / 下载</a></div></div>`;
   }).join('')}</div>`;
  }
  body.innerHTML=html;body.scrollTop=0;
