@@ -42,6 +42,7 @@ import { Select } from "./Select";
 import { OnlineUpdateDialog, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
 import { WebPublication } from "./WebPublication";
 import { ProxyPage } from "./ProxyPage";
+import { CountryFlag, extractCountryCode, stripFlagEmoji } from "./proxyMeta";
 
 type Theme = "light" | "dark";
 const initialTheme = (): Theme => (localStorage.getItem("tak-theme") === "dark" ? "dark" : "light");
@@ -396,45 +397,6 @@ export default function App() {
       else if (readyMedia.current.delete(id)) warmMedia.current.delete(id);
     }
   }, [boot?.libraryKey, chats]);
-
-  useEffect(() => {
-    const key = boot?.libraryKey;
-    if (!key || chatsStatus !== "ready") return;
-    const controller = new AbortController();
-    let cancelled = false;
-    const delay = (ms: number) => new Promise<void>((resolve) => {
-      const timer = window.setTimeout(resolve, ms);
-      controller.signal.addEventListener("abort", () => { window.clearTimeout(timer); resolve(); }, { once: true });
-    });
-    const run = async () => {
-      await delay(700);
-      for (;;) {
-        if (cancelled || controller.signal.aborted || key !== activeLibraryKey.current) return;
-        const chat = chatsRef.current.find((row) => !row.mediaReady && !warmMedia.current.has(`${key}:${row.slug}`));
-        if (!chat) {
-          await delay(1500);
-          continue;
-        }
-        const id = `${key}:${chat.slug}`;
-        warmMedia.current.add(id);
-        try {
-          const page = await call<MediaPage>("chatMedia", {
-            slug: chat.slug, kind: "all", sort: "newest", query: "", page: 1, pageSize: 1, version: "", refresh: false, libraryKey: key,
-          }, controller.signal);
-          if (cancelled || key !== activeLibraryKey.current) return;
-          applyMediaSummary(key, chat.slug, page.summary);
-        } catch {
-          if (cancelled || controller.signal.aborted) return;
-          warmMedia.current.delete(id);
-          await delay(20_000);
-          continue;
-        }
-        await delay(180);
-      }
-    };
-    void run();
-    return () => { cancelled = true; controller.abort(); };
-  }, [boot?.libraryKey, chatsStatus, applyMediaSummary]);
 
   useEffect(() => {
     refresh();
@@ -1034,13 +996,24 @@ export default function App() {
           <button
             className={`side-proxy-pill ${proxySummary?.running ? "on" : ""}`}
             onClick={() => go("proxy")}
-            data-tip={proxySummary?.running ? `独立代理运行中 · ${proxySummary.profileName || ""} · ${proxySummary.nodeName || ""}${proxySummary.interfaceName ? ` · 经 ${proxySummary.interfaceName} 绕过外部 TUN` : ""}` : "配置 TAK 独立内置代理"}
+            data-tip={proxySummary?.running ? `独立代理运行中 · ${proxySummary.profileName || ""} · ${stripFlagEmoji(proxySummary.effectiveNode || proxySummary.nodeName || "")}${proxySummary.interfaceName ? ` · 经 ${proxySummary.interfaceName} 绕过外部 TUN` : ""}` : "配置 TAK 独立内置代理"}
             aria-label="网络代理状态"
           >
             <span className={`side-proxy-dot ${proxySummary?.running ? "on" : ""}`} />
             {!sideCollapsed && (
               <span className="side-proxy-copy">
-                <strong>{proxySummary?.running ? (proxySummary.nodeName || "独立代理已启用") : "独立代理未开启"}</strong>
+                <strong className="side-proxy-node">
+                  {proxySummary?.running ? (
+                    <>
+                      {extractCountryCode(proxySummary.effectiveNode || proxySummary.nodeName || "") && (
+                        <CountryFlag code={extractCountryCode(proxySummary.effectiveNode || proxySummary.nodeName || "")} size="xs" />
+                      )}
+                      <span>{stripFlagEmoji(proxySummary.effectiveNode || proxySummary.nodeName || "") || "独立代理已启用"}</span>
+                    </>
+                  ) : (
+                    "独立代理未开启"
+                  )}
+                </strong>
                 <small>{proxySummary?.running ? `${proxySummary.profileName || "Mihomo"}${proxySummary.delay ? ` · ${proxySummary.delay}ms` : ""}` : "点击配置订阅与节点"}</small>
               </span>
             )}

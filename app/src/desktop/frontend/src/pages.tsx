@@ -161,7 +161,7 @@ const MEDIA_KINDS = [
 ] as const;
 
 export function Home({ ctx }: { ctx: PageCtx }) {
-  const { boot, chats, chatsStatus, selected, setSelected, toast, go, tasks, openTasks, openTask, pickFiles } = ctx;
+  const { boot, chats, chatsStatus, selected, setSelected, refresh, toast, go, tasks, openTasks, openTask, pickFiles } = ctx;
   const [storage, setStorage] = useState<{ key: string; status: "loading" | "ready" | "error"; diskFree: number; diskTotal: number } | null>(null);
   const [storageRefresh, setStorageRefresh] = useState(0);
   const storageRefreshRequested = useRef(false);
@@ -179,13 +179,19 @@ export function Home({ ctx }: { ctx: PageCtx }) {
     storageRefreshRequested.current = false;
     const controller = new AbortController();
     setStorage({ key, status: "loading", diskFree: 0, diskTotal: 0 });
-    const request = call<{ diskFree: number; diskTotal: number }>(refreshing ? "refreshHomeStorage" : "homeStorage", undefined, controller.signal);
+    const storageReq = call<{ diskFree: number; diskTotal: number }>(refreshing ? "refreshHomeStorage" : "homeStorage", undefined, controller.signal);
+    const mediaReq = refreshing
+      ? call("refreshLibraryMediaSummaries", undefined, controller.signal).catch(() => null)
+      : Promise.resolve(null);
     const minimum = refreshing ? new Promise<void>((resolve) => window.setTimeout(resolve, 450)) : Promise.resolve();
-    Promise.all([request, minimum])
+    Promise.all([storageReq, mediaReq, minimum])
       .then(([next]) => {
         if (controller.signal.aborted) return;
         setStorage({ key, status: "ready", ...next });
-        if (refreshing) toast("存储容量已刷新", "success");
+        if (refreshing) {
+          refresh();
+          toast("存储容量与媒体体积已刷新", "success");
+        }
       })
       .catch((error: Error) => {
         if (controller.signal.aborted) return;
@@ -193,18 +199,18 @@ export function Home({ ctx }: { ctx: PageCtx }) {
         if (refreshing) toast(`刷新存储容量失败：${error.message}`, true);
       });
     return () => controller.abort();
-  }, [boot?.libraryKey, storageRefresh, toast]);
+  }, [boot?.libraryKey, storageRefresh, refresh, toast]);
 
   const totals = useMemo(() => chats.reduce((out, chat) => {
     out.messages += chat.messages;
     out.missing += chat.missing;
     out.pages += chat.pages;
     out.official += chat.official;
+    out.media += chat.media;
     if (!chat.mediaReady) {
       out.pendingMedia++;
       return out;
     }
-    out.media += chat.media;
     out.images += chat.images ?? 0;
     out.videos += chat.videos ?? 0;
     out.audio += chat.audio ?? 0;
@@ -317,8 +323,8 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           <div>{stats ? <><b>{stats.messages.toLocaleString()}</b><em>条</em></> : chatsStatus === "error" ? <b>不可用</b> : <span className="skeleton-line w-80" />}</div>
         </div>
         <div className="stat">
-          <span>{stats?.pendingMedia ? "已核对媒体" : "本地媒体"}</span>
-          <div>{stats ? <><b>{stats.media.toLocaleString()}</b><em>个{stats.pendingMedia ? ` · ${stats.pendingMedia} 个聊天待自动核对` : ""}</em></> : chatsStatus === "error" ? <b>不可用</b> : <span className="skeleton-line w-80" />}</div>
+          <span>本地媒体</span>
+          <div>{stats ? <><b>{stats.media.toLocaleString()}</b><em>个</em></> : chatsStatus === "error" ? <b>不可用</b> : <span className="skeleton-line w-80" />}</div>
         </div>
         <div className="stat">
           <span>缺失媒体</span>
@@ -330,7 +336,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
         <section className="panel">
           <div className="panel-head">
             <h3><ChartPie size={14} /> 媒体构成</h3>
-            <span className="meta">{!stats ? chatsStatus === "error" ? "统计暂不可用" : "正在读取…" : stats.pendingMedia ? `已核对 ${totalMedia.toLocaleString()} 个 · ${stats.pendingMedia} 个聊天待自动核对` : `共 ${totalMedia.toLocaleString()} 个`}</span>
+            <span className="meta">{!stats ? chatsStatus === "error" ? "统计暂不可用" : "正在读取…" : `共 ${totalMedia.toLocaleString()} 个${stats.pendingMedia ? ` · ${stats.pendingMedia} 个聊天未统计` : ""}`}</span>
           </div>
           <div className="media-composition">
             <div className="kind-list">
@@ -349,8 +355,8 @@ export function Home({ ctx }: { ctx: PageCtx }) {
               })}
             </div>
             <div className="media-facts">
-              <span><b>{stats ? stats.chatsWithMedia : "—"}</b> 个已核对聊天有媒体</span>
-              <span>已核对聊天平均 <b>{stats && chats.length > (stats.pendingMedia ?? 0) ? Math.round(stats.media / (chats.length - (stats.pendingMedia ?? 0))).toLocaleString() : "—"}</b> 个</span>
+              <span><b>{stats ? stats.chatsWithMedia : "—"}</b> 个聊天有媒体</span>
+              <span>平均 <b>{stats && chats.length > (stats.pendingMedia ?? 0) ? Math.round(totalMedia / (chats.length - (stats.pendingMedia ?? 0))).toLocaleString() : "—"}</b> 个 / 聊天</span>
               <span>最大类型 <b>{stats && totalMedia ? MEDIA_KINDS.reduce((best, k) => (stats[k.key] > stats[best.key] ? k : best), MEDIA_KINDS[0]).label : "—"}</b></span>
             </div>
           </div>
@@ -360,7 +366,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           <div className="panel-head">
             <h3><HardDrive size={14} /> 档案库存储</h3>
             <span className="meta" data-tip={boot?.libraryRoot || "未配置"}>{boot?.libraryRoot || "未配置"}</span>
-            <button type="button" className="icon-btn" aria-label="刷新存储容量" data-tip="刷新存储容量"
+            <button type="button" className="icon-btn" aria-label="刷新存储容量与媒体体积" data-tip="刷新存储容量与媒体体积"
               disabled={!boot?.libraryKey || currentStorage?.status === "loading"}
               onClick={() => { storageRefreshRequested.current = true; setStorageRefresh((value) => value + 1); }}>
               <RefreshCw size={13} className={currentStorage?.status === "loading" ? "spin" : ""} />
@@ -375,7 +381,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
               </div>
             </div>
             <div className="storage-facts">
-              <div><span>{stats?.pendingMedia ? "已核对媒体体积" : "媒体体积"}</span><b>{stats ? bytes(stats.mediaBytes) : "—"}</b>{Boolean(stats?.pendingMedia) && <small>{stats?.pendingMedia} 个聊天待自动核对</small>}</div>
+              <div><span>媒体体积</span><b>{stats ? bytes(stats.mediaBytes) : "—"}</b>{Boolean(stats?.pendingMedia) && <small>{stats?.pendingMedia} 个未统计，点右上角刷新</small>}</div>
               <div><span>网页</span><b>{stats ? `${stats.pages} 页` : "—"}</b></div>
               <div><span>官方导入</span><b>{stats ? `${stats.official} 个` : "—"}</b></div>
             </div>

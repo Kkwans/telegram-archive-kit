@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"telegramarchivekit/internal/platform"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 	mediaCatalogRetryDelay = 30 * time.Second
 	mediaCatalogMaxJobs    = 8
 	mediaCatalogParallel   = 2
-	mediaCatalogMaxEntries = 16
+	mediaCatalogMaxEntries = 128
 	mediaCatalogMaxLoaded  = 3
 )
 
@@ -54,6 +56,7 @@ type mediaCatalogSnapshot struct {
 type mediaCatalogEntry struct {
 	loaded      bool
 	header      *mediaCatalogHeader
+	summary     *MediaSummary
 	snapshot    *mediaCatalogSnapshot
 	generation  uint64
 	invalid     bool
@@ -128,6 +131,31 @@ func readCatalogHeader(path, key string) (*mediaCatalogHeader, error) {
 	return &h, nil
 }
 
+// readCatalogSummaryHeader reads only the cached summary counts/bytes and
+// intentionally accepts both legacy schema v1 and current v2 caches so
+// upgrading TAK never discards already-computed media volumes.
+func readCatalogSummaryHeader(path, key string) (*MediaSummary, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	reader := bufio.NewReader(io.LimitReader(file, 16<<20))
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var h mediaCatalogHeader
+	if err := json.Unmarshal(line, &h); err != nil {
+		return nil, err
+	}
+	if (h.Schema != 1 && h.Schema != mediaCatalogSchema) || h.Key != key || h.BuiltAt <= 0 {
+		return nil, errors.New("无效的媒体统计缓存")
+	}
+	s := h.Summary
+	return &s, nil
+}
+
 // mediaEntryLocked reads only the local, small cache header. Caller holds mediaMu.
 func (f *Facade) mediaEntryLocked(key string) *mediaCatalogEntry {
 	if f.mediaCache == nil {
@@ -157,6 +185,10 @@ func (f *Facade) mediaEntryLocked(key string) *mediaCatalogEntry {
 		if path := f.mediaCatalogPath(key); path != "" {
 			if header, err := readCatalogHeader(path, key); err == nil {
 				e.header = header
+				s := header.Summary
+				e.summary = &s
+			} else if summary, err := readCatalogSummaryHeader(path, key); err == nil {
+				e.summary = summary
 			}
 		}
 	}
@@ -389,10 +421,16 @@ func (f *Facade) cachedWorkspaceMediaSummary(libraryRoot, slug string) (MediaSum
 	f.mediaMu.Lock()
 	defer f.mediaMu.Unlock()
 	e := f.mediaEntryLocked(key)
-	if e.header == nil || e.invalid {
+	if e.invalid {
 		return MediaSummary{}, false
 	}
-	return e.header.Summary, true
+	if e.header != nil {
+		return e.header.Summary, true
+	}
+	if e.summary != nil {
+		return *e.summary, true
+	}
+	return MediaSummary{}, false
 }
 
 func (f *Facade) invalidateWorkspaceMedia(libraryRoot, slug string) {
@@ -404,7 +442,7 @@ func (f *Facade) invalidateWorkspaceMedia(libraryRoot, slug string) {
 	e := f.mediaEntryLocked(key)
 	e.generation++
 	e.invalid = true
-	e.header, e.snapshot = nil, nil
+	e.header, e.summary, e.snapshot = nil, nil, nil
 	e.lastAttempt = time.Time{}
 	if e.job != nil {
 		e.job.cancel()
@@ -414,6 +452,89 @@ func (f *Facade) invalidateWorkspaceMedia(libraryRoot, slug string) {
 		_ = os.Remove(path)
 	}
 	f.mediaMu.Unlock()
+}
+
+func (f *Facade) isRemoteLibraryRoot(root string) bool {
+	if root == "" {
+		return false
+	}
+	if remote, _ := platform.NetworkPathKind(root); remote {
+		return true
+	}
+	f.mu.Lock()
+	lastRemote := ""
+	if f.a != nil {
+		lastRemote = f.a.Settings.LastRemoteRoot
+	}
+	f.mu.Unlock()
+	return lastRemote != "" && strings.EqualFold(filepath.Clean(lastRemote), filepath.Clean(root))
+}
+
+// RefreshLibraryMediaSummaries scans all chats in the active library using fast
+// directory metadata (skipping slow binary MP4 header probes) and updates the
+// local media catalog cache so dashboard storage & media volumes update together.
+func (f *Facade) RefreshLibraryMediaSummaries(ctx context.Context) (LibraryChatsDTO, error) {
+	root := f.libraryRoot()
+	if root == "" {
+		return f.LibraryChats()
+	}
+	a := &App{Settings: Settings{LibraryRoot: root}}
+	list, err := a.readWorkspaces()
+	if err != nil {
+		return LibraryChatsDTO{}, errors.New("档案库暂时不可访问，请重试")
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, m := range list {
+		if ctx.Err() != nil {
+			break
+		}
+		if !validWorkspaceSlug(m.Slug) {
+			continue
+		}
+		wg.Add(1)
+		go func(slug string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			items, summary, scanErr := scanWorkspaceCatalogOpts(ctx, root, slug, false)
+			if scanErr != nil || ctx.Err() != nil {
+				return
+			}
+			key := f.mediaCatalogKeyFor(root, slug)
+			header, snapshot := makeCatalogSnapshot(key, items, summary)
+			temp, writeErr := f.writeCatalogTemp(key, header, snapshot)
+			if writeErr != nil {
+				return
+			}
+			path := f.mediaCatalogPath(key)
+			if path != "" {
+				if err := os.Rename(temp, path); err != nil {
+					_ = os.Remove(temp)
+					return
+				}
+			} else {
+				_ = os.Remove(temp)
+			}
+			f.mediaMu.Lock()
+			e := f.mediaEntryLocked(key)
+			e.header = header
+			s := summary
+			e.summary = &s
+			e.invalid = false
+			e.lastUsed = time.Now()
+			f.mediaMu.Unlock()
+		}(m.Slug)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return LibraryChatsDTO{}, ctx.Err()
+	}
+	return f.LibraryChats()
 }
 
 func (f *Facade) startMediaCatalogJobLocked(key, root, slug string, e *mediaCatalogEntry, background bool) (*mediaCatalogJob, error) {
@@ -447,7 +568,7 @@ func (f *Facade) runMediaCatalogJob(ctx context.Context, key, root, slug string,
 	var err error
 	select {
 	case f.mediaSlots <- struct{}{}:
-		items, summary, scanErr := scanWorkspaceCatalog(ctx, root, slug)
+		items, summary, scanErr := scanWorkspaceCatalogOpts(ctx, root, slug, !f.isRemoteLibraryRoot(root))
 		if scanErr == nil {
 			scanErr = ctx.Err()
 		}
@@ -474,7 +595,8 @@ func (f *Facade) runMediaCatalogJob(ctx context.Context, key, root, slug string,
 		}
 	}
 	if err == nil {
-		e.header, e.snapshot, e.invalid = header, snapshot, false
+		s := header.Summary
+		e.header, e.summary, e.snapshot, e.invalid = header, &s, snapshot, false
 		f.trimMediaSnapshotsLocked(e)
 	}
 	if e.job == job {

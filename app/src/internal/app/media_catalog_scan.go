@@ -37,6 +37,10 @@ func catalogRelKey(rel string) string {
 }
 
 func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]MediaItemDTO, MediaSummary, error) {
+	return scanWorkspaceCatalogOpts(ctx, libraryRoot, slug, true)
+}
+
+func scanWorkspaceCatalogOpts(ctx context.Context, libraryRoot, slug string, probeVideoBinary bool) ([]MediaItemDTO, MediaSummary, error) {
 	var empty MediaSummary
 	root, err := checkedWorkspaceDir(libraryRoot, slug)
 	if err != nil {
@@ -293,7 +297,7 @@ func scanWorkspaceCatalog(ctx context.Context, libraryRoot, slug string) ([]Medi
 		if dim, ok := dimensions[id]; ok {
 			item.Width, item.Height = dim[0], dim[1]
 		}
-		if item.Kind == "video" && item.Duration == 0 && ctx.Err() == nil {
+		if probeVideoBinary && item.Kind == "video" && item.Duration == 0 && ctx.Err() == nil {
 			if abs, _, err := checkedWorkspaceFile(root, file.rel, checked); err == nil {
 				w, h, dur := media.VideoMetadata(abs)
 				if dur > 0 {

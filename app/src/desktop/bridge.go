@@ -417,6 +417,8 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return b.facade.HomeStorage(), nil
 	case "refreshHomeStorage":
 		return b.RefreshHomeStorage(ctx)
+	case "refreshLibraryMediaSummaries":
+		return b.facade.RefreshLibraryMediaSummaries(ctx)
 	case "clearTasks":
 		b.facade.ClearFinishedTasks()
 		return nil, nil
@@ -992,7 +994,7 @@ func needsOpenLibrary(method string) bool {
 	case "startImportJSON", "startImportOfficial", "startImportOfficialBatch", "startExportChat", "startRefreshWeb", "startRefreshAllWeb",
 		"startSyncAllMissing", "startMergeLibrary", "startOneClick", "importJSON", "importOfficial", "deleteChat",
 		"refreshWeb", "refreshAllWeb", "exportChat", "mergeLibrary", "onlineExport", "onlineExportPreview",
-		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "chatMedia", "homeStorage", "refreshHomeStorage", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
+		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "chatMedia", "homeStorage", "refreshHomeStorage", "refreshLibraryMediaSummaries", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
 		return true
 	}
 	return false
