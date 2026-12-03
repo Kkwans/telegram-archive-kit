@@ -585,10 +585,18 @@ export function ProxyMonitorTab({
             <div className="proxy-trend-box">
               <div className="proxy-subpanel-head">
                 <strong>原始流量 vs 倍率折算趋势</strong>
-                <div className="proxy-chart-legend">
-                  <span><i className="dot raw" /> 原始流量</span>
-                  <span><i className="dot dl" /> 折算消耗</span>
-                </div>
+                {trendHoverIdx !== null && trend[trendHoverIdx] ? (
+                  <div className="proxy-trend-readout" role="status">
+                    <b>{trend[trendHoverIdx].label}</b>
+                    <span><i className="dot raw" /> 原始 {bytes(trend[trendHoverIdx].raw)}</span>
+                    <span><i className="dot dl" /> 折算 <em>{bytes(trend[trendHoverIdx].billed)}</em></span>
+                  </div>
+                ) : (
+                  <div className="proxy-chart-legend">
+                    <span><i className="dot raw" /> 原始流量</span>
+                    <span><i className="dot dl" /> 折算消耗</span>
+                  </div>
+                )}
               </div>
               {trend.length === 0 ? (
                 <div className="proxy-chart-empty compact">所选时间范围内暂无流量记录</div>
@@ -609,13 +617,6 @@ export function ProxyMonitorTab({
                           <span className="bar-billed" style={{ height: `${billedH}%` }} />
                         </div>
                         <small>{pt.label}</small>
-                        {trendHoverIdx === idx && (
-                          <div className="proxy-bar-tip">
-                            <strong>{pt.label}</strong>
-                            <span>原始：{bytes(pt.raw)}</span>
-                            <span>折算：{bytes(pt.billed)}</span>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -670,7 +671,7 @@ export function ProxyMonitorTab({
                   <tr>
                     <th>节点名称</th>
                     <th>订阅 / 分组</th>
-                    <th>倍率</th>
+                    <th className="center">倍率</th>
                     <th className="num">原始下载</th>
                     <th className="num">原始上传</th>
                     <th className="num">原始总计</th>
@@ -692,7 +693,7 @@ export function ProxyMonitorTab({
                         <td className="muted">
                           {n.profileName} · {stripFlagEmoji(n.groupName)}
                         </td>
-                        <td>
+                        <td className="center">
                           <span className={`proxy-mult-badge ${n.multiplier < 1 ? "low" : n.multiplier > 1 ? "high" : "neutral"}`}>
                             {formatMultiplierLabel(n.multiplier)}
                           </span>

@@ -64,16 +64,21 @@ type ProxyGroupDTO struct {
 }
 
 type ProxySummaryDTO struct {
-	Enabled       bool   `json:"enabled"`
-	Running       bool   `json:"running"`
-	ProfileName   string `json:"profileName,omitempty"`
-	NodeName      string `json:"nodeName,omitempty"`
-	EffectiveNode string `json:"effectiveNode,omitempty"`
-	StrategyMode  string `json:"strategyMode,omitempty"`
-	Delay         int    `json:"delay,omitempty"`
-	InterfaceName string `json:"interfaceName,omitempty"`
-	MixedPort     int    `json:"mixedPort,omitempty"`
-	CoreInstalled bool   `json:"coreInstalled"`
+	Enabled         bool    `json:"enabled"`
+	Running         bool    `json:"running"`
+	ProfileName     string  `json:"profileName,omitempty"`
+	NodeName        string  `json:"nodeName,omitempty"`
+	EffectiveNode   string  `json:"effectiveNode,omitempty"`
+	StrategyMode    string  `json:"strategyMode,omitempty"`
+	Delay           int     `json:"delay,omitempty"`
+	InterfaceName   string  `json:"interfaceName,omitempty"`
+	MixedPort       int     `json:"mixedPort,omitempty"`
+	CoreInstalled   bool    `json:"coreInstalled"`
+	UpBps           float64 `json:"upBps,omitempty"`
+	DownBps         float64 `json:"downBps,omitempty"`
+	RealCountryCode string  `json:"realCountryCode,omitempty"`
+	RealCountry     string  `json:"realCountry,omitempty"`
+	RealCity        string  `json:"realCity,omitempty"`
 }
 
 type ProxyStatusDTO struct {
@@ -257,6 +262,14 @@ func (s *ProxyService) Summary() ProxySummaryDTO {
 		} else if d, ok := s.delays[p.SelectedNode]; ok && d > 0 {
 			out.Delay = d
 		}
+		if eg, ok := s.egressCache[eff]; ok && eg.OK {
+			out.RealCountryCode = eg.CountryCode
+			out.RealCountry = eg.Country
+			out.RealCity = eg.City
+		}
+	}
+	if running && s.monitor != nil {
+		out.UpBps, out.DownBps = s.monitor.LatestRates()
 	}
 	return out
 }

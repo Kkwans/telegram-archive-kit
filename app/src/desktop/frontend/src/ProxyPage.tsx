@@ -976,18 +976,21 @@ export function ProxyPage({
               <div className="proxy-hero-sub">
                 {status?.running ? (
                   <div className="proxy-hero-meta-line">
-                    <span>配置：{status.activeProfileName || "—"}</span>
-                    <span className="proxy-sep">·</span>
-                    <span className="proxy-hero-node-chip" title={`节点名称：${displayEffectiveNode}`}>
-                      节点：
-                      {displayEffectiveNode ? (
-                        <NodeLabel name={displayEffectiveNode} flagSize="xs" />
-                      ) : (
-                        "默认"
-                      )}
-                      {effectiveDelay > 0 && <em className={`tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>}
+                    <span className="proxy-hero-meta-chip">
+                      <span className="meta-k">配置</span>
+                      <b>{status.activeProfileName || "—"}</b>
                     </span>
-                    <span className="proxy-sep">·</span>
+                    <span className="proxy-hero-meta-chip" title={`节点名称：${displayEffectiveNode}`}>
+                      <span className="meta-k">节点</span>
+                      <span className="proxy-hero-node-chip">
+                        {displayEffectiveNode ? (
+                          <NodeLabel name={displayEffectiveNode} flagSize="xs" />
+                        ) : (
+                          "默认"
+                        )}
+                        {effectiveDelay > 0 && <em className={`tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>}
+                      </span>
+                    </span>
                     <span
                       className={`proxy-real-egress-pill ${egressRegionMismatch ? "mismatch" : ""}`}
                       title={
@@ -996,7 +999,7 @@ export function ProxyPage({
                           : "正在自动探测真实出口地区"
                       }
                     >
-                      真实出口：
+                      <span className="meta-k">真实出口</span>
                       {checkingEgress && !egress?.ok ? (
                         <><Loader2 size={11} className="spin" /> 探测中…</>
                       ) : egress?.ok ? (
@@ -1508,24 +1511,6 @@ export function ProxyPage({
                         应用此组
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      className={`btn sm ${groupTestProgress ? "ghost" : "primary"}`}
-                      onClick={() => void testCurrentGroupLatency()}
-                      disabled={!currentGroupObj}
-                    >
-                      {groupTestProgress ? (
-                        <>
-                          <Loader2 size={13} className="spin" />
-                          {groupTestProgress.done}/{groupTestProgress.total} · 停止
-                        </>
-                      ) : (
-                        <>
-                          <Gauge size={13} /> 测试延迟
-                        </>
-                      )}
-                    </button>
                   </div>
                 </div>
 
@@ -1667,6 +1652,23 @@ export function ProxyPage({
                     );
                   })}
                 </div>
+              )}
+
+              {currentGroupObj && (
+                <button
+                  type="button"
+                  className={`proxy-latency-fab ${groupTestProgress ? "is-testing" : ""}`}
+                  aria-label={groupTestProgress ? `停止测试延迟（已完成 ${groupTestProgress.done}/${groupTestProgress.total}）` : "测试当前分组节点延迟"}
+                  data-tip={groupTestProgress ? `正在测试延迟（${groupTestProgress.done}/${groupTestProgress.total}）· 点击停止` : "测试当前分组节点延迟"}
+                  onClick={() => void testCurrentGroupLatency()}
+                >
+                  {groupTestProgress ? <Loader2 size={20} className="spin" /> : <Gauge size={20} />}
+                  {groupTestProgress && (
+                    <span className="proxy-fab-badge">
+                      {groupTestProgress.done}/{groupTestProgress.total}
+                    </span>
+                  )}
+                </button>
               )}
             </>
           )}

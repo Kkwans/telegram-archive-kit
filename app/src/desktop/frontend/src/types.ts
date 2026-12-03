@@ -462,6 +462,11 @@ export interface ProxySummary {
   interfaceName?: string;
   mixedPort?: number;
   coreInstalled: boolean;
+  upBps?: number;
+  downBps?: number;
+  realCountryCode?: string;
+  realCountry?: string;
+  realCity?: string;
 }
 
 export interface ProxyStatus {

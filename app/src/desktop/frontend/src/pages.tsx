@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
@@ -77,6 +77,7 @@ import type {
   AccountInfo,
   AccountProfile,
   Bootstrap,
+  ChatGroup,
   ChatRow,
   DoneState,
   DownloadState,
@@ -102,6 +103,7 @@ import { cropViewerImage, loadBackdropImage, viewerBackdrop } from "./viewerBack
 export interface PageCtx {
   boot: Bootstrap | null;
   chats: ChatRow[];
+  chatGroups: ChatGroup[];
   chatsStatus: "loading" | "ready" | "error";
   selected: string;
   setSelected: (slug: string) => void;
@@ -274,11 +276,15 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           <h1>你的离线档案库，一眼掌握</h1>
           <p className="home-lede">把 Telegram 的聊天、图片和视频整理成离线档案；下载、构建与检索都在这里完成。</p>
           <div className="home-cta">
-            <button className="btn primary" onClick={importJSON}>
-              <Download size={14} /> 导入 result.json
-            </button>
-            <button className="btn ghost" onClick={() => boot && call("openLibrary", {}).catch((e: Error) => toast(e.message, true))}>
+            <button
+              className="btn primary"
+              onClick={() => boot && call("openLibrary", { slug: syncSlug || selected || chats[0]?.slug || "" }).catch((e: Error) => toast(e.message, true))}
+              disabled={!boot?.libraryRoot}
+            >
               <FolderOpen size={14} /> 打开归档库
+            </button>
+            <button className="btn ghost" onClick={importJSON}>
+              <Download size={14} /> 导入 result.json
             </button>
             <button className="btn ghost" onClick={() => go("account")}>
               <UserRound size={14} /> 账号与登录
@@ -3374,8 +3380,9 @@ const chatPinyinKey = (name: string) => {
 };
 
 export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClosed }: { ctx: PageCtx; remoteRequest?: number; onRemoteHandled?: () => void; onRemoteClosed?: () => void }) {
-  const { boot, chats, selected, setSelected, refresh, toast, pickFolder, pickFiles, go, openTask } = ctx;
+  const { boot, chats, chatGroups, selected, setSelected, refresh, toast, pickFolder, pickFiles, go, openTask } = ctx;
   const history = boot?.history ?? [];
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [official, setOfficial] = useState<OfficialPreview | null>(null);
   const [officialLoading, setOfficialLoading] = useState(false);
   const [officialFolder, setOfficialFolder] = useState("");
@@ -4142,12 +4149,24 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       <section className="panel">
         <div className="panel-head">
           <h3>聊天管理</h3>
-          <span className="meta">{chats.length} 个 · 点击行查看聊天详情，勾选后批量操作</span>
+          <div className="panel-head-actions">
+            <button
+              className="btn sm primary"
+              disabled={!boot?.libraryRoot}
+              onClick={() => boot && call("openLibrary", { slug: selected || "" }).catch((e: Error) => toast(e.message, true))}
+            >
+              <FolderOpen size={12} /> 打开档案库
+            </button>
+            <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
+              <FolderPlus size={12} /> 整理分组
+            </button>
+          </div>
         </div>
         <div className="chat-toolbar">
-          <button className="btn sm" onClick={ctx.openChatOrganizer}><FolderPlus size={12} /> 整理分组</button>
           <span className={`select-summary ${sel.size > 0 ? "on" : ""}`}>
-            {sel.size > 0 ? <>已选 <b>{sel.size}</b> 个聊天</> : "勾选聊天后可批量操作"}
+            {sel.size > 0
+              ? <>已选 <b>{sel.size}</b> / {chats.length} 个聊天</>
+              : <>{chats.length} 个聊天 · 点击行查看聊天详情，勾选后批量操作</>}
           </span>
           <span className="spacer" />
           <button className="btn sm" disabled={busy === "bulk" || sel.size === 0} onClick={rebuildSelected}>
@@ -4188,60 +4207,125 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
               </tr>
             </thead>
             <tbody>
-              {sortedChats.map((c) => (
-                <tr
-                  key={c.slug}
-                  tabIndex={0}
-                  aria-selected={sel.has(c.slug)}
-                  className={sel.has(c.slug) ? "selected" : ""}
-                  onClick={() => showDetail(c)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      showDetail(c);
-                    } else if (e.key === " ") {
-                      e.preventDefault();
-                      toggleSel(c.slug);
-                    }
-                  }}
-                  data-tip="点击查看聊天详情"
-                >
-                  <td className="check-col" onClick={(e) => e.stopPropagation()}>
-                    <input type="checkbox" checked={sel.has(c.slug)} onChange={() => toggleSel(c.slug)} aria-label={`选择 ${chatDisplayName(c)}`} />
-                  </td>
-                  <td>
-                    <span className="chat-cell">
-                      <span className="avatar">{Array.from(chatDisplayName(c))[0] || "?"}</span>
-                      <span>
-                        <b>{chatDisplayName(c)}</b>
-                        <em>{c.type || "聊天"} · ID {c.id || "--"}</em>
+              {(() => {
+                const renderRow = (c: ChatRow) => (
+                  <tr
+                    key={c.slug}
+                    tabIndex={0}
+                    aria-selected={sel.has(c.slug)}
+                    className={sel.has(c.slug) ? "selected" : ""}
+                    onClick={() => showDetail(c)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        showDetail(c);
+                      } else if (e.key === " ") {
+                        e.preventDefault();
+                        toggleSel(c.slug);
+                      }
+                    }}
+                    data-tip="点击查看聊天详情"
+                  >
+                    <td className="check-col" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={sel.has(c.slug)} onChange={() => toggleSel(c.slug)} aria-label={`选择 ${chatDisplayName(c)}`} />
+                    </td>
+                    <td>
+                      <span className="chat-cell">
+                        <span className="avatar">{Array.from(chatDisplayName(c))[0] || "?"}</span>
+                        <span>
+                          <b>{chatDisplayName(c)}</b>
+                          <em>{c.type || "聊天"} · ID {c.id || "--"}</em>
+                        </span>
                       </span>
-                    </span>
-                  </td>
-                  <td>{c.messages.toLocaleString()}</td>
-                  <td>{c.media.toLocaleString()}</td>
-                  <td>{c.missing > 0 ? <span className="missing-pill">{c.missing}</span> : <span className="muted">0</span>}</td>
-                  <td>{c.official.toLocaleString()}</td>
-                  <td className="hide-sm">{c.pages}</td>
-                  <td className="muted">{dateTime(c.updatedAt)}</td>
-                  <td className="row-action">
-                    <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-                      <button className="row-btn" aria-label={`打开 ${chatDisplayName(c)}`} onClick={() => openChat(c.slug)}>
-                        <ArrowUpRight size={13} /> <span>打开</span>
-                      </button>
-                      <button className="row-btn" aria-label={`重建 ${chatDisplayName(c)} 的网页`} onClick={() => call("startRefreshWeb", { slug: c.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
-                        <RefreshCw size={13} /> <span>重建</span>
-                      </button>
-                      <button className="row-btn" aria-label={`定位 ${chatDisplayName(c)} 的目录`} onClick={() => call("revealChat", { slug: c.slug }).catch((e: Error) => toast(e.message, true))}>
-                        <FolderOpen size={13} /> <span>定位</span>
-                      </button>
-                      <button className="row-btn danger" aria-label={`删除 ${chatDisplayName(c)}`} onClick={() => removeChat(c)}>
-                        <Trash2 size={13} /> <span>删除</span>
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td>{c.messages.toLocaleString()}</td>
+                    <td>{c.media.toLocaleString()}</td>
+                    <td>{c.missing > 0 ? <span className="missing-pill">{c.missing}</span> : <span className="muted">0</span>}</td>
+                    <td>{c.official.toLocaleString()}</td>
+                    <td className="hide-sm">{c.pages}</td>
+                    <td className="muted">{dateTime(c.updatedAt)}</td>
+                    <td className="row-action">
+                      <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                        <button className="row-btn" aria-label={`打开 ${chatDisplayName(c)}`} onClick={() => openChat(c.slug)}>
+                          <ArrowUpRight size={13} /> <span>打开</span>
+                        </button>
+                        <button className="row-btn" aria-label={`重建 ${chatDisplayName(c)} 的网页`} onClick={() => call("startRefreshWeb", { slug: c.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
+                          <RefreshCw size={13} /> <span>重建</span>
+                        </button>
+                        <button className="row-btn" aria-label={`定位 ${chatDisplayName(c)} 的目录`} onClick={() => call("revealChat", { slug: c.slug }).catch((e: Error) => toast(e.message, true))}>
+                          <FolderOpen size={13} /> <span>定位</span>
+                        </button>
+                        <button className="row-btn danger" aria-label={`删除 ${chatDisplayName(c)}`} onClick={() => removeChat(c)}>
+                          <Trash2 size={13} /> <span>删除</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+
+                if (chatGroups.length === 0) {
+                  return sortedChats.map(renderRow);
+                }
+                const knownIds = new Set(chatGroups.map((g) => g.id));
+                const sections = [
+                  ...chatGroups.map((g) => ({
+                    id: g.id,
+                    name: g.name,
+                    rows: sortedChats.filter((c) => c.groupId === g.id),
+                  })),
+                  {
+                    id: "__ungrouped__",
+                    name: "未分组",
+                    rows: sortedChats.filter((c) => !c.groupId || !knownIds.has(c.groupId)),
+                  },
+                ].filter((s) => s.rows.length > 0);
+
+                return sections.map((sec) => {
+                  const collapsed = collapsedGroups.has(sec.id);
+                  const allGroupSel = sec.rows.length > 0 && sec.rows.every((c) => sel.has(c.slug));
+                  const toggleGroupSel = () => {
+                    setSel((prev) => {
+                      const next = new Set(prev);
+                      if (allGroupSel) {
+                        for (const c of sec.rows) next.delete(c.slug);
+                      } else {
+                        for (const c of sec.rows) next.add(c.slug);
+                      }
+                      return next;
+                    });
+                  };
+                  const toggleFold = () => {
+                    setCollapsedGroups((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(sec.id)) next.delete(sec.id);
+                      else next.add(sec.id);
+                      return next;
+                    });
+                  };
+                  return (
+                    <Fragment key={sec.id}>
+                      <tr className="chat-group-row" onClick={toggleFold}>
+                        <td className="check-col" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={allGroupSel}
+                            onChange={toggleGroupSel}
+                            aria-label={`全选分组 ${sec.name}`}
+                          />
+                        </td>
+                        <td colSpan={8}>
+                          <div className="chat-group-head-cell">
+                            <ChevronRight size={13} className={collapsed ? "" : "expanded"} />
+                            <strong>{sec.name}</strong>
+                            <span className="chat-group-badge">{sec.rows.length} 个聊天</span>
+                          </div>
+                        </td>
+                      </tr>
+                      {!collapsed && sec.rows.map(renderRow)}
+                    </Fragment>
+                  );
+                });
+              })()}
             </tbody>
           </table>
         )}

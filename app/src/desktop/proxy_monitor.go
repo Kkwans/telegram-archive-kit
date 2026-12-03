@@ -315,6 +315,19 @@ func (m *proxyTrafficMonitor) ResetCounters() {
 	m.mu.Unlock()
 }
 
+func (m *proxyTrafficMonitor) LatestRates() (float64, float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.ring) == 0 {
+		return 0, 0
+	}
+	last := m.ring[len(m.ring)-1]
+	if time.Now().Unix()-last.TS > 5 {
+		return 0, 0
+	}
+	return last.UpBps, last.DownBps
+}
+
 func (m *proxyTrafficMonitor) ClearHistory() {
 	m.mu.Lock()
 	m.records = make(map[string]*trafficBucketRecord)
