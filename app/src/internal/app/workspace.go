@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -1076,14 +1077,9 @@ func formatMetaTime(t time.Time) string {
 	return t.Format(time.RFC3339)
 }
 
-func (a *App) buildLibrary() error {
-	libraryProjectionMu.Lock()
-	defer libraryProjectionMu.Unlock()
-	if err := a.ensureLibraryDirs(); err != nil {
-		return err
-	}
-	if err := a.ensureBeautifierAssets(nil); err != nil {
-		return err
+func (a *App) syncLibraryUIAssets() error {
+	if strings.TrimSpace(a.Settings.LibraryRoot) == "" {
+		return nil
 	}
 	for _, name := range []string{"index.html", "favicon.svg", "favicon.ico", "app.css", "app.js", "tak-lightbox.css", "tak-lightbox.js", "tak-prelude.js", "tak-bridge.css", "tak-bridge.js"} {
 		b, err := fs.ReadFile(static.UI, "ui/"+name)
@@ -1098,9 +1094,27 @@ func (a *App) buildLibrary() error {
 			}
 			dst = filepath.Join(assets, name)
 		}
+		if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, b) {
+			continue
+		}
 		if err := os.WriteFile(dst, b, 0644); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (a *App) buildLibrary() error {
+	libraryProjectionMu.Lock()
+	defer libraryProjectionMu.Unlock()
+	if err := a.ensureLibraryDirs(); err != nil {
+		return err
+	}
+	if err := a.ensureBeautifierAssets(nil); err != nil {
+		return err
+	}
+	if err := a.syncLibraryUIAssets(); err != nil {
+		return err
 	}
 	organization, err := readChatOrganization(a.Settings.LibraryRoot)
 	if err != nil {

@@ -386,11 +386,16 @@ body:has(#date-navigation.active) .tak-search-trigger{z-index:9990!important}
  /* Media files are recognizable from the thumbnail; names consume too much
     of a 3-column mobile media gallery and cannot be read meaningfully. */
  .video_file_wrap.tak-video .tak-video-name,.tak-video-name{display:none!important}
- .tak-play-overlay span{width:40px!important;height:40px!important;font-size:17px!important;padding-left:3px!important;background:rgba(30,39,64,.35)!important;backdrop-filter:blur(18px) saturate(170%)!important;-webkit-backdrop-filter:blur(18px) saturate(170%)!important;border:1px solid rgba(255,255,255,.7)!important;box-shadow:0 5px 17px rgba(20,25,41,.15)!important}
+ .tak-play-overlay span{width:40px!important;height:40px!important;font-size:17px!important;padding-left:3px!important;background:rgba(24,31,52,.58)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border:1px solid rgba(255,255,255,.68)!important;box-shadow:0 4px 12px rgba(20,25,41,.18)!important}
 }
-/* PC keeps its existing play affordance size; only the material is shared. */
-.tak-play-overlay span{background:rgba(30,39,64,.38);backdrop-filter:blur(18px) saturate(170%);-webkit-backdrop-filter:blur(18px) saturate(170%);border-color:rgba(255,255,255,.72)}
-.video_file_wrap:hover .tak-play-overlay span{background:rgba(79,101,184,.53)}
+/* PC keeps its existing play affordance size without per-video GPU backdrop-filter overhead. */
+.tak-play-overlay span{background:rgba(24,31,52,.56);-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border-color:rgba(255,255,255,.68)}
+.video_file_wrap:hover .tak-play-overlay span{background:rgba(79,101,184,.72)}
+
+/* TAK 5.0.0: Virtualize off-screen message blocks & lighten blur layers for 60fps scrolling */
+.history .message{content-visibility:auto;contain-intrinsic-size:auto 240px}
+.tak-pagination{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(250,252,255,.92)!important}
+.tak-scroll-glass,.tak-search-trigger,body.tak-embedded .tak-search-trigger,.scroll-buttons .scroll-btn,body.tak-embedded .date-navigation .date-nav-toggle,body.tak-embedded .category-navigation .category-nav-toggle{-webkit-backdrop-filter:blur(10px)!important;backdrop-filter:blur(10px)!important;transform:translateZ(0)}
 
 /* RC-3: preserve the mobile search affordance without clipping its hint. */
 @media(max-width:760px){

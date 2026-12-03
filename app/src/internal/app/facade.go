@@ -719,6 +719,9 @@ func (f *Facade) Running() bool {
 }
 
 func (f *Facade) OpenLibrary(slug string) error {
+	// Best-effort incremental sync so offline libraries always open with the
+	// latest web viewer assets (media modal fallback & scroll optimizations).
+	_ = f.a.syncLibraryUIAssets()
 	target := localFileURL(f.a.libraryIndex(), slug)
 	return openInBrowser(target)
 }

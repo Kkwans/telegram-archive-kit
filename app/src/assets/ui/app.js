@@ -158,7 +158,7 @@ function renderMediaModal(){
  if(title){
   const sub=Array.isArray(raw)
    ?`媒体库 · 共 ${fmt(counts.all)} 项${counts.image||counts.video?`（${fmt(counts.image)} 图 · ${fmt(counts.video)} 视频）`:''}`
-   :'媒体库 · 加载中…';
+   :state.mediaMissing?'媒体库 · 未找到媒体索引':'媒体库 · 加载中…';
   title.innerHTML=`<span class="avatar detail-head-avatar" style="${avatarStyle(c.id||c.name)}">${letters(displayName(c))}</span><span class="detail-head-name">${esc(displayName(c))}<small>${esc(sub)}</small></span>`;
  }
  if(!Array.isArray(raw)){
@@ -267,17 +267,64 @@ function renderMediaModal(){
  pager.innerHTML=`<span>第 ${fmt(start+1)}–${fmt(start+pageItems.length)} 项 · 共 ${fmt(filtered.length)} 项</span><div class="web-media-pager-btns"><button type="button" data-mpage="${state.mediaPage-1}" ${state.mediaPage<=1?'disabled':''}>上一页</button><span>${state.mediaPage} / ${totalPages}</span><button type="button" data-mpage="${state.mediaPage+1}" ${state.mediaPage>=totalPages?'disabled':''}>下一页</button></div>`;
  $$('[data-mpage]',pager).forEach(b=>b.addEventListener('click',()=>{const p=Number(b.dataset.mpage);if(p>=1&&p<=totalPages){state.mediaPage=p;renderMediaModal()}}));
 }
+function extractMediaFromArchiveData(arch){
+ const msgs=Array.isArray(arch?.messages)?arch.messages:[];
+ const out=[],seen=new Set();
+ for(const m of msgs){
+  const list=Array.isArray(m?.media)?m.media:[];
+  const page=Number(m.page||m.page_number||1)||1;
+  const ts=Number(m.ts||m.date_unixtime||0)||0;
+  const id=String(m.id||'');
+  for(const x of list){
+   const path=String(x?.path||'').trim();
+   if(!path||seen.has(path))continue;
+   seen.add(path);
+   out.push({
+    id,page,ts,
+    kind:String(x.kind||'file').toLowerCase(),
+    name:String(x.name||path.split('/').pop()||'媒体'),
+    path,
+    thumb:String(x.thumb||''),
+    size:Number(x.size||0)||0,
+    dur:Number(x.dur||x.duration||0)||0
+   });
+  }
+ }
+ return out;
+}
 function openMedia(){
  const c=current();if(!c)return;
  state.mediaMissing=false;state.mediaPage=1;
  $('[data-media-modal]')?.classList.add('open');
  if(Array.isArray(state.mediaCache[c.slug])){renderMediaModal();return}
  renderMediaModal();
+ const slug=c.slug;
  window.__TAK_MEDIA__=undefined;
  const script=document.createElement('script');
- script.src=`chats/${encodeURIComponent(c.slug)}/data/media-index.js`;
- script.onload=()=>{state.mediaCache[c.slug]=Array.isArray(window.__TAK_MEDIA__)?window.__TAK_MEDIA__:[];renderMediaModal()};
- script.onerror=()=>{state.mediaMissing=true;renderMediaModal()};
+ script.src=`chats/${encodeURIComponent(slug)}/data/media-index.js`;
+ script.onload=()=>{
+  state.mediaCache[slug]=Array.isArray(window.__TAK_MEDIA__)?window.__TAK_MEDIA__:[];
+  renderMediaModal();
+ };
+ script.onerror=()=>{
+  // Fallback for legacy/existing chats built before TAK 5.0.0: parse data/archive-data.js on the fly!
+  window.__TAK_CHAT_DATA__=undefined;
+  window.__TAK_ARCHIVE__=undefined;
+  const fb=document.createElement('script');
+  fb.src=`chats/${encodeURIComponent(slug)}/data/archive-data.js`;
+  fb.onload=()=>{
+   const payload=window.__TAK_CHAT_DATA__||window.__TAK_ARCHIVE__;
+   if(payload){
+    state.mediaCache[slug]=extractMediaFromArchiveData(payload);
+    state.mediaMissing=false;
+   }else{
+    state.mediaMissing=true;
+   }
+   renderMediaModal();
+  };
+  fb.onerror=()=>{state.mediaMissing=true;renderMediaModal()};
+  document.head.appendChild(fb);
+ };
  document.head.appendChild(script);
 }
 function openDates(){const c=current();if(!c)return;$('[data-date-modal]')?.classList.add('open');if(state.dateCache[c.slug]){renderDates();return}
