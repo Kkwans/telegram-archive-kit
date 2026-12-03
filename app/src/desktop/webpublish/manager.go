@@ -480,19 +480,28 @@ func (m *Manager) reconcile() {
 		}
 	}
 	if m.saved.Tailscale {
+		tailAdded := 0
 		for _, ip := range m.network.TailIPs {
+			if ip.Is6() && !m.saved.LANIPv6 {
+				continue
+			}
 			prefix := tailV6
 			if ip.Is4() {
 				prefix = tailV4
 			}
 			if prefix.Contains(ip) {
 				desired = append(desired, binding{"tailscale", ip, prefix, m.saved.Port})
+				tailAdded++
 			}
 		}
-		if len(m.network.TailIPs) == 0 {
+		if tailAdded == 0 {
 			msg := m.network.TailError
 			if msg == "" {
-				msg = "Tailscale 暂未分配本机地址"
+				if len(m.network.TailIPs) > 0 && !m.saved.LANIPv6 {
+					msg = "Tailscale 仅有 IPv6 地址，如需使用请在部署设置中开启 IPv6"
+				} else {
+					msg = "Tailscale 暂未分配本机地址"
+				}
 			}
 			endpoints = append(endpoints, Endpoint{Kind: "tailscale", Error: msg})
 		}

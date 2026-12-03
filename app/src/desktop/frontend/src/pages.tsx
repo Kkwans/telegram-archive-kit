@@ -4150,15 +4150,15 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         <div className="panel-head">
           <h3>聊天管理</h3>
           <div className="panel-head-actions">
+            <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
+              <FolderPlus size={12} /> 整理分组
+            </button>
             <button
               className="btn sm primary"
               disabled={!boot?.libraryRoot}
               onClick={() => boot && call("openLibrary", { slug: selected || "" }).catch((e: Error) => toast(e.message, true))}
             >
               <FolderOpen size={12} /> 打开档案库
-            </button>
-            <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
-              <FolderPlus size={12} /> 整理分组
             </button>
           </div>
         </div>
@@ -4302,9 +4302,11 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                       return next;
                     });
                   };
+                  const groupMsgs = sec.rows.reduce((sum, r) => sum + r.messages, 0);
+                  const groupMedia = sec.rows.reduce((sum, r) => sum + r.media, 0);
                   return (
                     <Fragment key={sec.id}>
-                      <tr className="chat-group-row" onClick={toggleFold}>
+                      <tr className={`chat-group-row ${collapsed ? "is-collapsed" : ""}`} onClick={toggleFold}>
                         <td className="check-col" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
@@ -4315,9 +4317,18 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         </td>
                         <td colSpan={8}>
                           <div className="chat-group-head-cell">
-                            <ChevronRight size={13} className={collapsed ? "" : "expanded"} />
-                            <strong>{sec.name}</strong>
-                            <span className="chat-group-badge">{sec.rows.length} 个聊天</span>
+                            <span className="chat-group-main">
+                              <span className="chat-group-dot" aria-hidden="true" />
+                              <strong>{sec.name}</strong>
+                              <span className="chat-group-badge">{sec.rows.length}</span>
+                              <span className="chat-group-meta">
+                                {groupMsgs.toLocaleString()} 条消息 · {groupMedia.toLocaleString()} 个媒体
+                              </span>
+                            </span>
+                            <span className="chat-group-toggle" aria-hidden="true">
+                              <span>{collapsed ? "展开" : "收起"}</span>
+                              <ChevronDown size={14} className={collapsed ? "collapsed" : ""} />
+                            </span>
                           </div>
                         </td>
                       </tr>

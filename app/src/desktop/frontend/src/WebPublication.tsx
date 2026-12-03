@@ -22,7 +22,6 @@ import {
   Server,
   Settings2,
   Shield,
-  Sparkles,
   Square,
   Wifi,
   X,
@@ -258,6 +257,9 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
 
   function navigate(next: typeof view) {
     setManualPort(undefined);
+    if (view === "settings" && next === "console" && status) {
+      setDraft((prev) => (prev ? { ...status.config, scope: prev.scope } : status.config));
+    }
     setView(next);
     requestAnimationFrame(() => {
       title.current?.scrollIntoView({ block: "start" });
@@ -438,7 +440,9 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
   const eligible = scopeStats.readyCount;
   const unreadyCount = scopeStats.unreadyCount;
   const networkConfigured = Boolean(draft.adapter || draft.tailscale);
-  const dirty = JSON.stringify(status.config) !== JSON.stringify(draft);
+  const scopeDirty = JSON.stringify(status.config.scope) !== JSON.stringify(draft.scope);
+  const settingsDirty = JSON.stringify({ ...status.config, scope: null }) !== JSON.stringify({ ...draft, scope: null });
+  const dirty = view === "settings" ? settingsDirty : scopeDirty;
   const validPort = Number.isInteger(draft.port) && draft.port >= 1 && draft.port <= 65535;
   const validLimit = !draft.restartOnFailure || (Number.isInteger(draft.restartLimit) && draft.restartLimit >= 1 && draft.restartLimit <= 10);
   const canStart = Boolean(status.library && chosen && validPort && validLimit && networkConfigured);
@@ -603,8 +607,8 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                               <code>{endpoint.url}</code>
                             </button>
                             <div className="publish-endpoint-actions">
-                              <button className="btn sm ghost publish-copy" aria-label={`复制 ${label} 地址`} data-tip="复制地址" onClick={() => void act(endpoint, "copy")}>
-                                <Copy size={13} /><span>复制</span>
+                              <button className="btn sm ghost" aria-label={`复制 ${label} 地址`} data-tip="复制地址" onClick={() => void act(endpoint, "copy")}>
+                                <Copy size={14} />
                               </button>
                               <button className="btn sm ghost" aria-label={`打开 ${label} 地址`} data-tip="浏览器打开" onClick={() => void act(endpoint, "open")}>
                                 <ExternalLink size={14} />
@@ -662,9 +666,9 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
               )}
             </section>
 
-            <section className="panel publish-summary-card" aria-label="当前部署配置与能力">
+            <section className="panel publish-summary-card" aria-label="当前运行配置">
               <header className="panel-head">
-                <h3><Server size={15} /> 运行配置与网页特性</h3>
+                <h3><Server size={15} /> 运行配置</h3>
                 <button type="button" className="btn sm ghost" onClick={() => navigate("settings")}>
                   <Settings2 size={12} /> 调整配置
                 </button>
@@ -678,7 +682,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                   <span>监听端口与协议</span>
                   <strong>
                     TCP :{draft.port}
-                    {draft.adapter && <em className={`publish-mini-tag ${draft.lanIPv6 ? "on" : ""}`}>{draft.lanIPv6 ? "IPv4 + IPv6" : "IPv4"}</em>}
+                    <em className={`publish-mini-tag ${draft.lanIPv6 ? "on" : ""}`}>{draft.lanIPv6 ? "IPv4 + IPv6" : "仅 IPv4"}</em>
                   </strong>
                 </div>
                 <div className="publish-config-row">
@@ -695,15 +699,6 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                     {draft.auto ? " · 开机自启" : ""}
                     {draft.restartOnFailure ? ` · 异常重启(≤${draft.restartLimit}次)` : ""}
                   </strong>
-                </div>
-              </div>
-              <div className="publish-feature-strip">
-                <span className="publish-feature-label"><Sparkles size={12} /> 5.0 网页端能力</span>
-                <div className="publish-feature-tags">
-                  <span>独立网格媒体库</span>
-                  <span>大小 / 时长 / 时间排序</span>
-                  <span>全量聊天免重建兼容</span>
-                  <span>手机扫码直连</span>
                 </div>
               </div>
             </section>
@@ -734,11 +729,11 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
             <div className="publish-body">
               <div className="publish-scope-controls">
                 <div className="publish-scope-options" role="radiogroup" aria-label="发布范围">
-                  <label>
+                  <label data-tip="所有已生成网页的聊天都会自动纳入部署，后续新归档或更新的聊天也会自动同步发布">
                     <input className="publish-control-input" type="radio" name="publish-scope" checked={draft.scope.all} disabled={settingsLocked} onChange={() => update({ scope: { ...draft.scope, all: true } })} />
                     <span>整个档案库</span>
                   </label>
-                  <label>
+                  <label data-tip="仅部署手动勾选的聊天网页">
                     <input className="publish-control-input" type="radio" name="publish-scope" checked={!draft.scope.all} disabled={settingsLocked} onChange={() => update({ scope: { all: false, chats: draft.scope.chats ?? [] } })} />
                     <span>指定聊天</span>
                   </label>
@@ -791,13 +786,6 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                 <p className="publish-note" role="status">{status.chatError}</p>
               ) : (
                 <>
-                  {draft.scope.all && (
-                    <p className="publish-note">
-                      当前为「整个档案库」模式：所有已生成网页的聊天都会自动纳入部署，后续新归档或更新的聊天也会自动同步发布。
-                      {unreadyCount > 0 ? ` 有 ${unreadyCount} 个聊天尚未生成网页，可点击下方「重建」或右上角「补齐全部网页」。` : ""}
-                    </p>
-                  )}
-
                   {filtered.length > 0 ? (
                     <ul className="publish-chat-list" aria-label="聊天列表">
                       {filtered.slice(0, limit).map((chat) => {
@@ -905,10 +893,10 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
               )}
               <div className="publish-network-switches">
                 <PublicationSwitch
-                  label="允许局域网 IPv6"
-                  hint={!draft.adapter ? "启用局域网后可设置" : status.networkReady && matchingAdapters.length > 0 && !matchingAdapters.some((adapter) => adapter.ipv6) ? "当前网卡暂时没有可用的 IPv6 地址" : undefined}
+                  label="允许 IPv6 访问"
+                  hint={!networkConfigured ? "启用局域网或 Tailscale 后可设置" : "关闭后仅监听并展示 IPv4 地址（同时作用于局域网与 Tailscale）"}
                   checked={draft.lanIPv6}
-                  disabled={settingsLocked || !draft.adapter}
+                  disabled={settingsLocked || !networkConfigured}
                   onChange={(lanIPv6) => update({ lanIPv6 })}
                 />
                 <PublicationSwitch

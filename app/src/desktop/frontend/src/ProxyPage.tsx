@@ -976,11 +976,12 @@ export function ProxyPage({
               <div className="proxy-hero-sub">
                 {status?.running ? (
                   <div className="proxy-hero-meta-line">
-                    <span className="proxy-hero-meta-chip">
+                    <span className="proxy-hero-kv">
                       <span className="meta-k">配置</span>
                       <b>{status.activeProfileName || "—"}</b>
                     </span>
-                    <span className="proxy-hero-meta-chip" title={`节点名称：${displayEffectiveNode}`}>
+                    <span className="proxy-meta-div" aria-hidden="true" />
+                    <span className="proxy-hero-kv" title={`节点名称：${displayEffectiveNode}`}>
                       <span className="meta-k">节点</span>
                       <span className="proxy-hero-node-chip">
                         {displayEffectiveNode ? (
@@ -991,8 +992,9 @@ export function ProxyPage({
                         {effectiveDelay > 0 && <em className={`tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>}
                       </span>
                     </span>
+                    <span className="proxy-meta-div" aria-hidden="true" />
                     <span
-                      className={`proxy-real-egress-pill ${egressRegionMismatch ? "mismatch" : ""}`}
+                      className={`proxy-hero-kv proxy-hero-egress ${egressRegionMismatch ? "mismatch" : ""}`}
                       title={
                         egress?.ok
                           ? `真实出口 IP：${egress.ip} · ${[egress.country, egress.region, egress.city].filter(Boolean).join(" / ")}${egress.org ? ` · ${egress.org}` : ""}`
@@ -1428,44 +1430,9 @@ export function ProxyPage({
                   </div>
                 )}
 
-                {/* Row 2: Unified Command Row — Search + Sort + Available + Strategy + Latency Test */}
+                {/* Row 2: Unified Command Row — Strategy (Left) + Search / Sort / Available (Right) */}
                 <div className="proxy-unified-toolbar">
                   <div className="proxy-unified-left">
-                    <div className="media-search proxy-search-input">
-                      <Search size={13} />
-                      <input
-                        value={nodeQuery}
-                        onChange={(e) => setNodeQuery(e.target.value)}
-                        placeholder="搜索节点名、地区或协议…"
-                      />
-                      {nodeQuery && (
-                        <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="proxy-sort-select">
-                      <Select
-                        ariaLabel="节点排序方式"
-                        value={nodeSort}
-                        onChange={(v) => setNodeSort(v as NodeSortMode)}
-                        options={NODE_SORT_OPTIONS}
-                      />
-                    </div>
-
-                    <button
-                      type="button"
-                      className={`proxy-toggle-chip ${onlyAvailable ? "active" : ""}`}
-                      aria-pressed={onlyAvailable}
-                      onClick={() => setOnlyAvailable((v) => !v)}
-                    >
-                      <span className="proxy-chip-dot" />
-                      仅看可用
-                    </button>
-                  </div>
-
-                  <div className="proxy-unified-right">
                     <div className="proxy-seg" role="radiogroup" aria-label="出站代理策略">
                       {STRATEGY_OPTIONS.map((opt) => {
                         const on = (status.strategyMode || "select") === opt.value;
@@ -1511,6 +1478,41 @@ export function ProxyPage({
                         应用此组
                       </button>
                     )}
+                  </div>
+
+                  <div className="proxy-unified-right">
+                    <div className="media-search proxy-search-input">
+                      <Search size={13} />
+                      <input
+                        value={nodeQuery}
+                        onChange={(e) => setNodeQuery(e.target.value)}
+                        placeholder="搜索节点名、地区或协议…"
+                      />
+                      {nodeQuery && (
+                        <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="proxy-sort-select">
+                      <Select
+                        ariaLabel="节点排序方式"
+                        value={nodeSort}
+                        onChange={(v) => setNodeSort(v as NodeSortMode)}
+                        options={NODE_SORT_OPTIONS}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`proxy-toggle-chip ${onlyAvailable ? "active" : ""}`}
+                      aria-pressed={onlyAvailable}
+                      onClick={() => setOnlyAvailable((v) => !v)}
+                    >
+                      <span className="proxy-chip-dot" />
+                      仅看可用
+                    </button>
                   </div>
                 </div>
 
@@ -1615,7 +1617,9 @@ export function ProxyPage({
                         <div className="proxy-node-title" title={n.name}>
                           <NodeLabel name={n.name} flagSize="sm" />
                           {isSelected ? (
-                            <Check size={14} className="proxy-node-check" />
+                            <span className="proxy-node-check-badge" aria-label="当前选中">
+                              <Check size={11} strokeWidth={2.6} />
+                            </span>
                           ) : isPreferred && status.strategyMode === "fallback" ? (
                             <span className="proxy-primary-tag" title="故障转移首选主节点">主</span>
                           ) : null}
@@ -1773,7 +1777,7 @@ export function ProxyPage({
                   placeholder="例如：日本低倍率故障转移组"
                 />
               </label>
-              <div className="field">
+              <div className="field proxy-cg-strategy-field">
                 <span>分组默认策略</span>
                 <div className="proxy-seg">
                   {STRATEGY_OPTIONS.map((opt) => (
@@ -1788,17 +1792,16 @@ export function ProxyPage({
                   ))}
                 </div>
               </div>
-              {cgType === "fallback" && (
-                <div className="field proxy-cg-interval-field">
-                  <span>检测间隔</span>
-                  <Select
-                    ariaLabel="自建分组故障转移间隔"
-                    value={String(cgInterval)}
-                    onChange={(v) => setCgInterval(Number(v) || 60)}
-                    options={FAILOVER_INTERVAL_OPTIONS}
-                  />
-                </div>
-              )}
+              <div className={`field proxy-cg-interval-field ${cgType !== "fallback" ? "is-disabled" : ""}`}>
+                <span>检测间隔</span>
+                <Select
+                  ariaLabel="自建分组故障转移间隔"
+                  value={String(cgInterval)}
+                  onChange={(v) => setCgInterval(Number(v) || 60)}
+                  options={FAILOVER_INTERVAL_OPTIONS}
+                  disabled={cgType !== "fallback"}
+                />
+              </div>
             </div>
 
             <div className="proxy-cg-panes">

@@ -158,10 +158,10 @@
 .publish-page .publish-endpoints { display: flex; flex-direction: column; }
 .publish-page .publish-endpoint {
   display: grid;
-  grid-template-columns: 116px minmax(0, 1fr) 130px;
+  grid-template-columns: 112px minmax(0, 1fr) 104px;
   align-items: center;
-  min-height: 52px;
-  gap: 12px;
+  min-height: 50px;
+  gap: 10px;
   padding: 9px 16px;
   border-bottom: 1px solid var(--line);
 }
@@ -183,8 +183,7 @@
 .publish-page .publish-address:hover code { text-decoration: underline; }
 .publish-page .publish-address code { font: 12px/1.6 "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
 .publish-page .publish-endpoint-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
-.publish-page .publish-endpoint-actions .btn { height: 29px; width: 29px; min-width: 29px; padding: 0; border-color: var(--line); }
-.publish-page .publish-endpoint-actions .publish-copy { width: auto; padding-inline: 9px; gap: 4px; }
+.publish-page .publish-endpoint-actions .btn { height: 30px; width: 30px; min-width: 30px; padding: 0; border-color: var(--line); }
 .publish-page .publish-endpoint-error { font-size: 12px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 
 /* Right summary card */
@@ -413,14 +412,21 @@
 }
 .publish-more-row { display: flex; justify-content: center; padding-top: 4px; }
 
-/* Settings sub-view: aligned full-width 2-column grid */
+/* Settings sub-view: aligned full-width 2-column symmetric cards */
 .publish-page .publish-settings-panel {
   --publish-control-column: min(260px, 50%);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   width: 100%;
-  align-items: start;
+  align-items: stretch;
+}
+.publish-page .publish-settings-panel > section {
+  display: flex;
+  flex-direction: column;
+}
+.publish-page .publish-settings-panel > section > .publish-body {
+  flex: 1;
 }
 .publish-page .publish-settings-panel > section > .panel-head {
   min-height: 44px;
