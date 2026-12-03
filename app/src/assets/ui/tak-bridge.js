@@ -214,30 +214,38 @@ function ensureJumpButtons(){
 }
 /* Native Beautifier may fade or disable these controls. Derive availability
    from actual scroll position instead of forcing both buttons visible. */
+let cachedScroller=null,lastTopHidden=null,lastBottomHidden=null;
+function resolveScroller(){
+ const root=document.scrollingElement||document.documentElement;
+ if(cachedScroller&&cachedScroller.isConnected)return cachedScroller;
+ for(const selector of ['.page_wrap','.page_body','.history']){
+  const candidate=qs(selector);
+  if(candidate && candidate.scrollHeight-candidate.clientHeight>90 &&
+     getComputedStyle(candidate).overflowY.match(/auto|scroll/)){cachedScroller=candidate;return candidate}
+ }
+ cachedScroller=root;
+ return root;
+}
 function syncJumpAvailability(){
  const wrap=qs('.scroll-buttons');if(!wrap)return;
  const top=qs('.tak-jump-top',wrap),bottom=qs('.tak-jump-bottom',wrap);
  if(!top&&!bottom)return;
  const root=document.scrollingElement||document.documentElement;
- let el=root;
- for(const selector of ['.page_wrap','.page_body','.history']){
-  const candidate=qs(selector);
-  if(candidate && candidate.scrollHeight-candidate.clientHeight>90 &&
-     getComputedStyle(candidate).overflowY.match(/auto|scroll/)){el=candidate;break}
- }
+ const el=resolveScroller();
  const y=el===root?(window.scrollY||root.scrollTop||0):el.scrollTop;
  const remaining=Math.max(0,el.scrollHeight-el.clientHeight-y);
- if(top)top.dataset.takUnavailable=String(y<=24);
- if(bottom)bottom.dataset.takUnavailable=String(remaining<=24);
- wrap.setAttribute('aria-label','页面滚动导航');
+ const hideTop=y<=24,hideBottom=remaining<=24;
+ if(top&&hideTop!==lastTopHidden){lastTopHidden=hideTop;top.dataset.takUnavailable=String(hideTop)}
+ if(bottom&&hideBottom!==lastBottomHidden){lastBottomHidden=hideBottom;bottom.dataset.takUnavailable=String(hideBottom)}
+ if(!wrap.hasAttribute('aria-label'))wrap.setAttribute('aria-label','页面滚动导航');
 }
 function installJumpAvailability(){
  let queued=false;
  const update=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;syncJumpAvailability()})};
  window.addEventListener('scroll',update,{passive:true,capture:true});
- window.addEventListener('resize',update,{passive:true});
+ window.addEventListener('resize',()=>{cachedScroller=null;update()},{passive:true});
  document.addEventListener('click',e=>{if(e.target.closest('.scroll-buttons .scroll-btn'))requestAnimationFrame(update)},true);
- update();setTimeout(update,40);setTimeout(update,250);setTimeout(update,700);
+ update();setTimeout(()=>{cachedScroller=null;update()},250);setTimeout(update,700);
 }
 /* In embedded mode, stop Beautifier's iframe-local lightbox click handler and
    ask the parent window to render its own full-viewport overlay instead.
