@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v2"
 )
@@ -197,5 +198,51 @@ proxy-groups:
 	stratNodes := yamlStringSlice(foundStrategy, "proxies")
 	if len(stratNodes) != 2 || stratNodes[0] != "JP-02" || stratNodes[1] != "JP-01" {
 		t.Fatalf("expected preferred node JP-02 first for fallback, got %#v", stratNodes)
+	}
+}
+
+func TestExtractNodeMultiplierAndTrafficSummary(t *testing.T) {
+	cases := map[string]float64{
+		"🇸🇬新加坡01-0.1倍 | 电信联通推荐": 0.1,
+		"🇯🇵日本S05 | 下载专用 | x0.01": 0.01,
+		"🇭🇰香港IPLC 2x":             2,
+		"🇺🇸美国洛杉矶 [1.5X]":          1.5,
+		"🇸🇬AWS新加坡01 | 电信移动联通推荐":  1,
+	}
+	for name, want := range cases {
+		if got := extractNodeMultiplier(name); got != want {
+			t.Fatalf("extractNodeMultiplier(%q) = %v, want %v", name, got, want)
+		}
+	}
+
+	tmp := t.TempDir()
+	svc := NewProxyService(tmp, nil)
+	defer svc.Close()
+
+	nowMin := (time.Now().Unix() / 60) * 60
+	svc.monitor.mu.Lock()
+	svc.monitor.records["r1"] = &trafficBucketRecord{
+		BucketTS: nowMin, Granularity: "m",
+		ProfileID: "p1", ProfileName: "赔钱机场-长期", GroupName: "日本节点",
+		NodeName: "🇯🇵日本东京02-0.1倍", Multiplier: 0.1,
+		RawUp: 1000, RawDown: 9000, BilledUp: 100, BilledDown: 900,
+	}
+	svc.monitor.records["r2"] = &trafficBucketRecord{
+		BucketTS: nowMin, Granularity: "m",
+		ProfileID: "p2", ProfileName: "DMIT", GroupName: "美国节点",
+		NodeName: "🇺🇸美国01 | 2x", Multiplier: 2.0,
+		RawUp: 500, RawDown: 1500, BilledUp: 1000, BilledDown: 3000,
+	}
+	svc.monitor.mu.Unlock()
+
+	sum := svc.monitor.Summary(TrafficSummaryQuery{Preset: "today"})
+	if sum.RawTotal != 12000 || sum.BilledTotal != 5000 || sum.SavedBytes != 7000 {
+		t.Fatalf("unexpected totals: raw=%d billed=%d saved=%d", sum.RawTotal, sum.BilledTotal, sum.SavedBytes)
+	}
+	if len(sum.ByProfile) != 2 || len(sum.ByNode) != 2 {
+		t.Fatalf("expected 2 profiles and 2 nodes, got %d / %d", len(sum.ByProfile), len(sum.ByNode))
+	}
+	if sum.ByNode[0].NodeName != "🇯🇵日本东京02-0.1倍" || sum.ByNode[0].Multiplier != 0.1 {
+		t.Fatalf("unexpected top node: %+v", sum.ByNode[0])
 	}
 }

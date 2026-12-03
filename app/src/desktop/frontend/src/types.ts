@@ -488,6 +488,7 @@ export interface ProxyStatus {
   allNodes: ProxyNode[];
   profiles: ProxyProfile[];
   groups: ProxyGroup[];
+  activeEgress?: ProxyEgress;
   lastError?: string;
 }
 
@@ -495,6 +496,7 @@ export interface ProxyEgress {
   ok: boolean;
   ip?: string;
   country?: string;
+  countryCode?: string;
   region?: string;
   city?: string;
   org?: string;
@@ -503,6 +505,134 @@ export interface ProxyEgress {
   interfaceName?: string;
   nodeName?: string;
   error?: string;
+}
+
+export interface ProxySpeedtestSample {
+  elapsedMs: number;
+  downloadBps: number;
+  uploadBps: number;
+  downloadedBytes: number;
+  uploadedBytes: number;
+  phase: "download" | "upload";
+}
+
+export interface ProxySpeedtestStatus {
+  running: boolean;
+  phase: "idle" | "download" | "upload" | "done" | "stopped" | "error";
+  nodeName?: string;
+  profileName?: string;
+  maxDownloadMB: number;
+  maxUploadMB: number;
+  testUpload: boolean;
+  threads: number;
+  targetDownloadBytes: number;
+  targetUploadBytes: number;
+  downloadedBytes: number;
+  uploadedBytes: number;
+  currentDownloadBps: number;
+  avgDownloadBps: number;
+  peakDownloadBps: number;
+  currentUploadBps: number;
+  avgUploadBps: number;
+  peakUploadBps: number;
+  elapsedMs: number;
+  startedAt?: number;
+  endedAt?: number;
+  error?: string;
+  samples: ProxySpeedtestSample[];
+}
+
+export interface TrafficRealtimePoint {
+  ts: number;
+  upBps: number;
+  downBps: number;
+  nodeName?: string;
+  multiplier: number;
+}
+
+export interface TrafficRealtimeDTO {
+  windowSeconds: number;
+  currentUpBps: number;
+  currentDownBps: number;
+  peakUpBps: number;
+  peakDownBps: number;
+  windowRawUp: number;
+  windowRawDown: number;
+  windowBilled: number;
+  activeNode?: string;
+  activeMultiplier: number;
+  points: TrafficRealtimePoint[];
+}
+
+export interface TrafficTrendPoint {
+  ts: number;
+  label: string;
+  rawUp: number;
+  rawDown: number;
+  raw: number;
+  billed: number;
+}
+
+export interface TrafficProfileStat {
+  profileId: string;
+  profileName: string;
+  rawUp: number;
+  rawDown: number;
+  rawTotal: number;
+  billedTotal: number;
+  nodeCount: number;
+  sharePct: number;
+}
+
+export interface TrafficGroupStat {
+  groupName: string;
+  profileName: string;
+  rawUp: number;
+  rawDown: number;
+  rawTotal: number;
+  billedTotal: number;
+  nodeCount: number;
+  sharePct: number;
+}
+
+export interface TrafficNodeStat {
+  nodeName: string;
+  profileId: string;
+  profileName: string;
+  groupName: string;
+  multiplier: number;
+  rawUp: number;
+  rawDown: number;
+  rawTotal: number;
+  billedUp: number;
+  billedDown: number;
+  billedTotal: number;
+  sharePct: number;
+  lastSeen: number;
+}
+
+export interface TrafficSummaryDTO {
+  preset: string;
+  startTs: number;
+  endTs: number;
+  rawUp: number;
+  rawDown: number;
+  rawTotal: number;
+  billedUp: number;
+  billedDown: number;
+  billedTotal: number;
+  savedBytes: number;
+  avgMultiplier: number;
+  activeProfiles: number;
+  activeNodes: number;
+  topNode?: string;
+  topNodeShare?: number;
+  trend: TrafficTrendPoint[];
+  byProfile: TrafficProfileStat[];
+  byGroup: TrafficGroupStat[];
+  byNode: TrafficNodeStat[];
+  profiles: string[];
+  groups: string[];
 }
 
 export interface DesktopState {

@@ -100,6 +100,7 @@ type ProxyStatusDTO struct {
 	AllNodes             []ProxyNodeDTO      `json:"allNodes"`
 	Profiles             []ProxyProfile      `json:"profiles"`
 	Groups               []ProxyGroupDTO     `json:"groups"`
+	ActiveEgress         *ProxyEgressDTO     `json:"activeEgress,omitempty"`
 	LastError            string              `json:"lastError,omitempty"`
 }
 
@@ -107,6 +108,7 @@ type ProxyEgressDTO struct {
 	OK            bool   `json:"ok"`
 	IP            string `json:"ip,omitempty"`
 	Country       string `json:"country,omitempty"`
+	CountryCode   string `json:"countryCode,omitempty"`
 	Region        string `json:"region,omitempty"`
 	City          string `json:"city,omitempty"`
 	Org           string `json:"org,omitempty"`
@@ -128,9 +130,13 @@ type ProxyService struct {
 	state         proxyDiskState
 	runner        *mihomoRunner
 	delays        map[string]int
+	egressCache   map[string]ProxyEgressDTO
 	lastError     string
 	resolvedNIC   string
 	effectiveNode string
+
+	speedtest *proxySpeedtestManager
+	monitor   *proxyTrafficMonitor
 }
 
 func NewProxyService(configDir string, fallbackProxy func() string) *ProxyService {
@@ -142,6 +148,8 @@ func NewProxyService(configDir string, fallbackProxy func() string) *ProxyServic
 		fallbackURL: fallbackProxy,
 		runner:      &mihomoRunner{},
 		delays:      make(map[string]int),
+		egressCache: make(map[string]ProxyEgressDTO),
+		speedtest:   newProxySpeedtestManager(),
 		state: proxyDiskState{
 			Version:       1,
 			InterfaceMode: "auto",
@@ -149,6 +157,7 @@ func NewProxyService(configDir string, fallbackProxy func() string) *ProxyServic
 		},
 	}
 	s.load()
+	s.monitor = newProxyTrafficMonitor(configDir, s)
 	return s
 }
 
@@ -200,6 +209,12 @@ func (s *ProxyService) Start() {
 }
 
 func (s *ProxyService) Close() {
+	if s.speedtest != nil {
+		s.speedtest.Stop()
+	}
+	if s.monitor != nil {
+		s.monitor.Close()
+	}
 	s.runner.Stop()
 }
 
@@ -315,6 +330,9 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	s.lastError = ""
 	s.effectiveNode = ""
 	s.mu.Unlock()
+	if s.monitor != nil {
+		s.monitor.ResetCounters()
+	}
 
 	// Restore remembered node or route GLOBAL through __TAK_STRATEGY__ for auto modes.
 	groups, _, eff, err := s.fetchGroups(ctx)
@@ -618,6 +636,13 @@ func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 	if effectiveNode == "" {
 		effectiveNode = activeNode
 	}
+	var cachedEgress *ProxyEgressDTO
+	if activeID != "" && effectiveNode != "" {
+		if eg, ok := s.egressCache[activeID+"|"+effectiveNode]; ok && eg.OK {
+			cp := eg
+			cachedEgress = &cp
+		}
+	}
 	out := ProxyStatusDTO{
 		CoreInstalled:        corePath != "",
 		CorePath:             corePath,
@@ -642,6 +667,7 @@ func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 		AllNodes:             allNodes,
 		Profiles:             profiles,
 		Groups:               groups,
+		ActiveEgress:         cachedEgress,
 		LastError:            s.lastError,
 	}
 	s.mu.Unlock()
@@ -790,9 +816,14 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 			continue
 		}
 		country, _ := m["country"].(string)
-		if country == "" {
-			country, _ = m["country_code"].(string)
+		countryCode, _ := m["country_code"].(string)
+		if countryCode == "" && len(country) == 2 {
+			countryCode = strings.ToUpper(country)
 		}
+		if country == "" {
+			country = countryCode
+		}
+		countryCode = strings.ToUpper(strings.TrimSpace(countryCode))
 		region, _ := m["region"].(string)
 		city, _ := m["city"].(string)
 		org, _ := m["organization"].(string)
@@ -804,10 +835,11 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 				org, _ = connMap["org"].(string)
 			}
 		}
-		return ProxyEgressDTO{
+		result := ProxyEgressDTO{
 			OK:            true,
 			IP:            ip,
 			Country:       country,
+			CountryCode:   countryCode,
 			Region:        region,
 			City:          city,
 			Org:           org,
@@ -816,6 +848,20 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 			InterfaceName: nic,
 			NodeName:      nodeName,
 		}
+		s.mu.Lock()
+		profID := s.state.ActiveProfileID
+		eff := s.effectiveNode
+		if eff == "" {
+			eff = nodeName
+		}
+		if profID != "" && eff != "" {
+			if s.egressCache == nil {
+				s.egressCache = make(map[string]ProxyEgressDTO)
+			}
+			s.egressCache[profID+"|"+eff] = result
+		}
+		s.mu.Unlock()
+		return result
 	}
 	errMsg := "无法通过内置代理获取出口 IP，请检查所选节点是否可用"
 	if lastErr != nil {
@@ -1441,6 +1487,49 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 
 	case "proxyCheckEgress":
 		return s.CheckEgress(ctx), nil
+
+	case "proxySpeedtestStart":
+		var opts ProxySpeedtestOptions
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &opts)
+		}
+		proxyURL := s.ActiveProxyURL()
+		s.mu.Lock()
+		profName, nodeName := "", s.effectiveNode
+		if prof := s.activeProfileLocked(); prof != nil {
+			profName = prof.Name
+			if nodeName == "" {
+				nodeName = prof.SelectedNode
+			}
+		}
+		s.mu.Unlock()
+		return s.speedtest.Start(proxyURL, profName, nodeName, opts)
+
+	case "proxySpeedtestStop":
+		return s.speedtest.Stop(), nil
+
+	case "proxySpeedtestStatus":
+		return s.speedtest.Status(), nil
+
+	case "proxyTrafficRealtime":
+		var req struct {
+			WindowSeconds int `json:"windowSeconds"`
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &req)
+		}
+		return s.monitor.Realtime(req.WindowSeconds), nil
+
+	case "proxyTrafficSummary":
+		var req TrafficSummaryQuery
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &req)
+		}
+		return s.monitor.Summary(req), nil
+
+	case "proxyTrafficClear":
+		s.monitor.ClearHistory()
+		return map[string]bool{"ok": true}, nil
 
 	default:
 		return nil, fmt.Errorf("未知代理请求 %q", method)
