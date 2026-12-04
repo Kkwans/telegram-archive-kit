@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   ArrowDownToLine,
   ArrowUpFromLine,
   Gauge,
@@ -336,56 +337,143 @@ export function ProxySpeedtestTab({
         </div>
       )}
 
-      {/* 4 KPI Cards */}
-      <section className="proxy-kpi-grid">
-        <div className="panel proxy-kpi-card">
-          <div className="proxy-kpi-head">
-            <span><ArrowDownToLine size={13} /> 平均下载速度</span>
-            {st?.running && st.phase === "download" && <Loader2 size={13} className="spin" />}
-          </div>
-          <strong className="proxy-kpi-val accent">{fmtBps(st?.avgDownloadBps || 0)}</strong>
-          <small>{fmtMbps(st?.avgDownloadBps || 0)} · 实时 {fmtBps(st?.currentDownloadBps || 0)}</small>
-        </div>
+      {/* 4 Adaptive KPI Cards — Download-only (4 download metrics) vs Split (2 download + 2 upload) */}
+      <section className={`proxy-kpi-grid proxy-speed-kpi-grid ${showUpload ? "is-split" : "is-dl-only"}`}>
+        {!showUpload ? (
+          <>
+            <div className="panel proxy-kpi-card speed-kpi">
+              <div className="proxy-kpi-head">
+                <span><Activity size={13} /> 实时下载速度</span>
+                {st?.running && st.phase === "download" && <Loader2 size={13} className="spin" />}
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val">{fmtBps(st?.currentDownloadBps || 0)}</strong>
+              </div>
+              <div className="proxy-kpi-meta">
+                <span>{fmtMbps(st?.currentDownloadBps || 0)}</span>
+                <span className="proxy-kpi-tag">{st?.running ? "采集中" : st?.samples?.length ? "已结束" : "待测速"}</span>
+              </div>
+            </div>
 
-        <div className="panel proxy-kpi-card">
-          <div className="proxy-kpi-head">
-            <span><Zap size={13} /> 峰值下载速度</span>
-          </div>
-          <strong className="proxy-kpi-val">{fmtBps(st?.peakDownloadBps || 0)}</strong>
-          <small>{fmtMbps(st?.peakDownloadBps || 0)}</small>
-        </div>
+            <div className="panel proxy-kpi-card speed-kpi is-primary">
+              <div className="proxy-kpi-head">
+                <span><ArrowDownToLine size={13} /> 平均下载速度</span>
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val accent">{fmtBps(st?.avgDownloadBps || 0)}</strong>
+              </div>
+              <div className="proxy-kpi-meta">
+                <span>{fmtMbps(st?.avgDownloadBps || 0)}</span>
+                {dlCurve && <span className="proxy-kpi-tag">耗时 {(dlCurve.spanMs / 1000).toFixed(1)}s</span>}
+              </div>
+            </div>
 
-        <div className="panel proxy-kpi-card">
-          <div className="proxy-kpi-head">
-            <span><Globe size={13} /> 已测流量进度</span>
-            <em>{st?.phase === "upload" ? `${ulProgress}%` : `${dlProgress}%`}</em>
-          </div>
-          <strong className="proxy-kpi-val">
-            {bytes(st?.downloadedBytes || 0)}
-            <small className="proxy-kpi-denom"> / {st?.maxDownloadMB || maxDownloadMB} MB</small>
-          </strong>
-          <div className="proxy-usage-bar">
-            <span style={{ width: `${dlProgress}%` }} />
-          </div>
-        </div>
+            <div className="panel proxy-kpi-card speed-kpi">
+              <div className="proxy-kpi-head">
+                <span><Zap size={13} /> 峰值下载速度</span>
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val">{fmtBps(st?.peakDownloadBps || 0)}</strong>
+              </div>
+              <div className="proxy-kpi-meta">
+                <span>{fmtMbps(st?.peakDownloadBps || 0)}</span>
+                <span className="proxy-kpi-tag">{threads} 线程并发</span>
+              </div>
+            </div>
 
-        <div className="panel proxy-kpi-card">
-          <div className="proxy-kpi-head">
-            <span><ArrowUpFromLine size={13} /> 上传速度</span>
-            {st?.running && st.phase === "upload" && <Loader2 size={13} className="spin" />}
-          </div>
-          {showUpload ? (
-            <>
-              <strong className="proxy-kpi-val ok">{fmtBps(st?.avgUploadBps || 0)}</strong>
-              <small>峰值 {fmtBps(st?.peakUploadBps || 0)} · {bytes(st?.uploadedBytes || 0)}</small>
-            </>
-          ) : (
-            <>
-              <strong className="proxy-kpi-val muted">未开启</strong>
-              <small>开启上方「上传速度测试」可测上行带宽</small>
-            </>
-          )}
-        </div>
+            <div className="panel proxy-kpi-card speed-kpi">
+              <div className="proxy-kpi-head">
+                <span><Globe size={13} /> 下载流量进度</span>
+                <em>{dlProgress}%</em>
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val">
+                  {bytes(st?.downloadedBytes || 0)}
+                  <small className="proxy-kpi-denom"> / {st?.maxDownloadMB || maxDownloadMB} MB</small>
+                </strong>
+              </div>
+              <div className="proxy-kpi-bar-wrap">
+                <div className="proxy-usage-bar">
+                  <span style={{ width: `${dlProgress}%` }} />
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Left 2: Download Speed + Download Progress */}
+            <div className="panel proxy-kpi-card speed-kpi is-primary">
+              <div className="proxy-kpi-head">
+                <span><ArrowDownToLine size={13} /> 下载速度（平均）</span>
+                {st?.running && st.phase === "download" && <Loader2 size={13} className="spin" />}
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val accent">{fmtBps(st?.avgDownloadBps || 0)}</strong>
+                <span className="proxy-kpi-mbps">{fmtMbps(st?.avgDownloadBps || 0)}</span>
+              </div>
+              <div className="proxy-kpi-meta">
+                <span>峰值 <b>{fmtBps(st?.peakDownloadBps || 0)}</b></span>
+                {st?.running && st.phase === "download" && (
+                  <span className="proxy-kpi-live dl">实时 {fmtBps(st?.currentDownloadBps || 0)}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="panel proxy-kpi-card speed-kpi">
+              <div className="proxy-kpi-head">
+                <span><Globe size={13} /> 下载流量进度</span>
+                <em>{dlProgress}%</em>
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val">
+                  {bytes(st?.downloadedBytes || 0)}
+                  <small className="proxy-kpi-denom"> / {st?.maxDownloadMB || maxDownloadMB} MB</small>
+                </strong>
+              </div>
+              <div className="proxy-kpi-bar-wrap">
+                <div className="proxy-usage-bar">
+                  <span style={{ width: `${dlProgress}%` }} />
+                </div>
+              </div>
+            </div>
+
+            {/* Right 2: Upload Speed + Upload Progress */}
+            <div className="panel proxy-kpi-card speed-kpi is-upload">
+              <div className="proxy-kpi-head">
+                <span><ArrowUpFromLine size={13} /> 上传速度（平均）</span>
+                {st?.running && st.phase === "upload" && <Loader2 size={13} className="spin" />}
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val ok">{fmtBps(st?.avgUploadBps || 0)}</strong>
+                <span className="proxy-kpi-mbps">{fmtMbps(st?.avgUploadBps || 0)}</span>
+              </div>
+              <div className="proxy-kpi-meta">
+                <span>峰值 <b>{fmtBps(st?.peakUploadBps || 0)}</b></span>
+                {st?.running && st.phase === "upload" && (
+                  <span className="proxy-kpi-live ul">实时 {fmtBps(st?.currentUploadBps || 0)}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="panel proxy-kpi-card speed-kpi">
+              <div className="proxy-kpi-head">
+                <span><ArrowUpFromLine size={13} /> 上传流量进度</span>
+                <em className="ok">{ulProgress}%</em>
+              </div>
+              <div className="proxy-kpi-main">
+                <strong className="proxy-kpi-val">
+                  {bytes(st?.uploadedBytes || 0)}
+                  <small className="proxy-kpi-denom"> / {st?.maxUploadMB || maxUploadMB} MB</small>
+                </strong>
+              </div>
+              <div className="proxy-kpi-bar-wrap">
+                <div className="proxy-usage-bar ok">
+                  <span style={{ width: `${ulProgress}%` }} />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       {/* Independent Download & Upload Speed Curves (side-by-side when upload enabled) */}

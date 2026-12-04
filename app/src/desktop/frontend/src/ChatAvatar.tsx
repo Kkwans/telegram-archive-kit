@@ -50,10 +50,24 @@ function onlineGradient(hue: number) {
   return `linear-gradient(135deg, hsl(${hue} 54% 52%), hsl(${(hue + 38) % 360} 58% 38%))`;
 }
 
+// 12 well-separated, tasteful hues so distinct chat IDs (even adjacent numeric
+// IDs or same-name groups) immediately receive visually distinguishable avatars.
+const AVATAR_HUES = [214, 158, 266, 22, 192, 336, 98, 42, 238, 174, 294, 8];
+
 export function avatarBackground(peer: string, color?: string) {
   if (color) return onlineGradient(hueFromHex(color));
-  const seed = Array.from(peer).reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 360, 7);
-  return onlineGradient(seed);
+  // 32-bit FNV-1a avalanche mix ensures close numeric IDs diverge strongly.
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < peer.length; i++) {
+    h ^= peer.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 2246822507) >>> 0;
+  h ^= h >>> 13;
+  const baseHue = AVATAR_HUES[h % AVATAR_HUES.length];
+  const jitter = ((h >>> 8) % 15) - 7;
+  return onlineGradient((baseHue + jitter + 360) % 360);
 }
 
 export function ChatAvatar({ name, peer, avatar, color, fontFamily, fontSize, fontColor, fontWeight, className = "" }: { name: string; peer: string; avatar?: string; color?: string; fontFamily?: string; fontSize?: number; fontColor?: string; fontWeight?: number; className?: string }) {

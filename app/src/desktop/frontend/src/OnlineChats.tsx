@@ -58,6 +58,7 @@ const OnlineChatRow = memo(function OnlineChatRow({
   chat: c,
   selected,
   checked,
+  duplicateName,
   today,
   plans,
   onSelect,
@@ -66,38 +67,62 @@ const OnlineChatRow = memo(function OnlineChatRow({
   chat: OnlineChat;
   selected: boolean;
   checked: boolean;
+  duplicateName: boolean;
   today: string;
   plans: string[];
   onSelect: (peer: string) => void;
   onToggle: (peer: string) => void;
 }) {
   const meta = onlineChatTypeMeta(c.type);
+  const planText = plans.length > 0 ? `计划 · ${plans.join("、")}` : "";
   return (
-    <div className="online-row-wrap">
-    <label className="online-row-check"><input type="checkbox" checked={checked} onChange={() => onToggle(c.peer)} aria-label={`选择 ${c.name}`} /></label>
-    <button
-      aria-pressed={selected}
-      className={`online-row ${selected ? "on" : ""}`}
-      onClick={() => onSelect(c.peer)}
-    >
-      <ChatAvatar name={c.name} peer={c.peer} avatar={c.avatar} />
-      <span className="online-row-main">
-        <span className="online-row-top">
-          <b>{c.name}</b>
-          {c.pinned && <Pin size={11} className="online-pin" />}
-          {c.archived && <span className="online-type archived">归档夹</span>}
+    <div className={`online-row-wrap ${selected ? "is-selected" : ""} ${checked ? "is-checked" : ""}`}>
+      <label className="online-row-check">
+        <input type="checkbox" checked={checked} onChange={() => onToggle(c.peer)} aria-label={`选择 ${c.name}`} />
+      </label>
+      <button
+        type="button"
+        aria-pressed={selected}
+        className={`online-row ${selected ? "on" : ""}`}
+        onClick={() => onSelect(c.peer)}
+      >
+        <ChatAvatar name={c.name} peer={c.peer} avatar={c.avatar} />
+        <span className="online-row-main">
+          <span className="online-row-top">
+            <b>{c.name}</b>
+            {c.pinned && <Pin size={11} className="online-pin" />}
+            {c.archived && <span className="online-type archived">归档夹</span>}
+          </span>
+          <span className="online-row-sub">
+            <span className="online-row-identity">
+              <span className="online-row-kind">{meta.label}</span>
+              {duplicateName && <span className="online-row-id" title={`Chat ID: ${c.id}`}>ID {c.id}</span>}
+              {c.username && <span className="online-username">@{c.username}</span>}
+            </span>
+          </span>
         </span>
-        <span className="online-row-sub">
-          <span className="online-row-identity"><span className="online-row-kind">{meta.label}</span>{c.username && <span className="online-username">@{c.username}</span>}</span>
-          {plans.length > 0 && <span className="online-row-plans" data-tip={`归属计划：${plans.join("、")}`}>计划 · {plans.join("、")}</span>}
+        <span className="online-row-side">
+          <span className="online-row-side-top">
+            <span className="online-time">{shortWhen(c.lastDate, today)}</span>
+            {!!c.unread && <span className="online-unread">{c.unread > 99 ? "99+" : c.unread}</span>}
+          </span>
+          {(planText || c.archivedLocally) && (
+            <span className="online-row-badges">
+              {planText && (
+                <span className="online-row-plans" data-tip={`归属计划：${plans.join("、")}`}>
+                  {planText}
+                </span>
+              )}
+              {c.archivedLocally && (
+                <span className="online-local-pill" title="已归档到本地">
+                  <CheckCircle2 size={11} />
+                  <span>已归档</span>
+                </span>
+              )}
+            </span>
+          )}
         </span>
-      </span>
-      <span className="online-row-side">
-        <span className="online-time">{shortWhen(c.lastDate, today)}</span>
-        {!!c.unread && <span className="online-unread">{c.unread > 99 ? "99+" : c.unread}</span>}
-        {c.archivedLocally && <CheckCircle2 size={12} className="online-local-check" />}
-      </span>
-    </button>
+      </button>
     </div>
   );
 });
@@ -110,6 +135,7 @@ const OnlineChatList = memo(function OnlineChatList({
   emptyTitle,
   emptyHint,
   checkedPeers,
+  duplicateNames,
   today,
   planOwners,
   onSelect,
@@ -122,6 +148,7 @@ const OnlineChatList = memo(function OnlineChatList({
   emptyTitle?: string;
   emptyHint?: string;
   checkedPeers: Set<string>;
+  duplicateNames: Set<string>;
   today: string;
   planOwners: Record<string, string[]>;
   onSelect: (peer: string) => void;
@@ -149,6 +176,7 @@ const OnlineChatList = memo(function OnlineChatList({
             chat={chat}
             selected={chat.peer === selectedPeer}
             checked={checkedPeers.has(chat.peer)}
+            duplicateName={duplicateNames.has(chat.name.trim().toLowerCase())}
             today={today}
             plans={planOwners[chat.peer] ?? []}
             onSelect={onSelect}
@@ -254,6 +282,20 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
   const chats = useMemo(() => (data?.chats ?? []).map((chat) => ctx.onlineAvatarImages[chat.peer]
     ? { ...chat, avatar: ctx.onlineAvatarImages[chat.peer] }
     : chat), [data?.chats, ctx.onlineAvatarImages]);
+
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of chats) {
+      const k = c.name.trim().toLowerCase();
+      if (!k) continue;
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    const dupes = new Set<string>();
+    for (const [k, n] of counts) {
+      if (n > 1) dupes.add(k);
+    }
+    return dupes;
+  }, [chats]);
 
   const counts = useMemo(() => countOnlineChats(chats), [chats]);
   const ownership = useMemo(() => {
@@ -480,6 +522,7 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
               loading={loading}
               hasData={!!data}
               checkedPeers={checkedPeers}
+              duplicateNames={duplicateNames}
               emptyTitle={onlyOwned && unknownInScope ? "所有权信息尚未确认" : onlyOwned ? "没有匹配的自有聊天" : undefined}
               emptyHint={onlyOwned && unknownInScope ? (loading ? "正在刷新在线列表…" : "刷新列表后重试，未确认的聊天暂不显示。") : onlyOwned ? "调整筛选条件，或关闭“我拥有的”。" : undefined}
               today={today}

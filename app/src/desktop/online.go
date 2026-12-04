@@ -771,9 +771,11 @@ func (b *Bridge) annotateOnlineLocal(dto *OnlineChatsDTO) {
 	byID := make(map[string]takapp.ChatDTO, len(dto.Chats))
 	byName := make(map[string][]takapp.ChatDTO)
 	for _, c := range b.facade.ListChats() {
-		if c.ID != "" {
-			byID[c.ID] = c
+		if strings.TrimSpace(c.ID) != "" {
+			byID[strings.TrimSpace(c.ID)] = c
+			continue
 		}
+		// Only ID-less legacy official exports may participate in title fallback.
 		if name := normalizeChatTitle(c.Name); name != "" {
 			byName[name] = append(byName[name], c)
 		}

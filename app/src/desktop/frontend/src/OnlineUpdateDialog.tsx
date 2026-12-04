@@ -724,12 +724,15 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
           if (onlineMode) {
             const exact = chats.find((local) => local.id && local.id === String(peer.id));
             const name = normalizeMatchName(peer.name);
-            const localNames = name ? chats.filter((local) => normalizeMatchName(local.name) === name) : [];
+            // Only legacy ID-less official exports can cause a title-matching
+            // ambiguity; local archives with a different ID belong to distinct
+            // Telegram chats and can coexist cleanly under their own ID slug.
+            const localIdless = name ? chats.filter((local) => !local.id && normalizeMatchName(local.name) === name) : [];
             const onlineNames = name ? res.chats.filter((online) => normalizeMatchName(online.name) === name) : [];
             if (exact) targetSlug = exact.slug;
-            else if (localNames.length === 1 && !localNames[0].id && onlineNames.length === 1) targetSlug = localNames[0].slug;
-            else if (localNames.length > 0) {
-              updateRow(chat.slug, { status: "failed", error: "同名本地聊天无法安全自动匹配，请单独确认后归档" });
+            else if (localIdless.length === 1 && onlineNames.length === 1) targetSlug = localIdless[0].slug;
+            else if (localIdless.length > 0) {
+              updateRow(chat.slug, { status: "failed", error: "存在无 ID 的旧版同名本地导出，请在对应本地聊天详情页手动关联后更新" });
               setScanIndex(index + 1);
               continue;
             }

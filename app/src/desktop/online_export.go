@@ -890,13 +890,29 @@ func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
 	if found := b.localWorkspaceByID(strconv.FormatInt(chat.ID, 10)); found.existed {
 		return found
 	}
+	// Title fallback is ONLY safe for legacy official ChatExports that carry no
+	// Telegram chat ID, and only when no other online chat shares the same title.
+	// Local archives that already have a different chat ID belong to a distinct
+	// Telegram chat and must never be matched by name.
 	name := normalizeChatTitle(chat.Name)
 	if name == "" {
 		return localOnlineArchive{}
 	}
+	sameNameOnline := 0
+	for _, oc := range b.online.Chats() {
+		if normalizeChatTitle(oc.Name) == name {
+			sameNameOnline++
+			if sameNameOnline > 1 {
+				return localOnlineArchive{}
+			}
+		}
+	}
 	var match localOnlineArchive
 	matches := 0
 	for _, c := range b.facade.ListChats() {
+		if strings.TrimSpace(c.ID) != "" {
+			continue
+		}
 		if normalizeChatTitle(c.Name) != name {
 			continue
 		}

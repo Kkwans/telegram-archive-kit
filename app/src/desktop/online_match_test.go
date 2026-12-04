@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	takapp "telegramarchivekit/internal/app"
@@ -71,5 +73,64 @@ func TestOnlineChatsCachedKeepsSnapshotWithoutLibraryScan(t *testing.T) {
 	}
 	if cached.AccountKey == "" {
 		t.Fatal("cached snapshot must identify its account")
+	}
+}
+
+func TestSameNameDifferentIDOnlineChatsNeverCollide(t *testing.T) {
+	t.Setenv("TAK_CONFIG_DIR", t.TempDir())
+	libRoot := t.TempDir()
+	t.Setenv("TAK_LIBRARY_ROOT", libRoot)
+
+	// Import a local archive named "todo" with ID 111111.
+	jsonPath := filepath.Join(t.TempDir(), "result.json")
+	payload := `{"name":"todo","type":"private_supergroup","id":111111,"messages":[{"id":1,"type":"message","date":"2026-01-01T00:00:00","from":"u","text":"hi"}]}`
+	if err := os.WriteFile(jsonPath, []byte(payload), 0644); err != nil {
+		t.Fatal(err)
+	}
+	facade, err := takapp.OpenFacade()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer facade.Shutdown()
+	if _, err := facade.ImportJSONFiles([]string{jsonPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge := NewBridge(facade)
+
+	// 1) localOnlineArchive must match ID 111111, and MUST NOT match same-name ID 2463959656.
+	if got := bridge.localOnlineArchive(OnlineChat{ID: 111111, Name: "todo"}); !got.existed {
+		t.Fatalf("expected ID 111111 to match local archive, got %+v", got)
+	}
+	if got := bridge.localOnlineArchive(OnlineChat{ID: 2463959656, Name: "todo"}); got.existed {
+		t.Fatalf("same-name chat with different ID must NOT match existing archive: %+v", got)
+	}
+
+	// 2) annotateOnlineLocal must mark only ID 111111 as archived, leaving ID 2463959656 unarchived.
+	dto := OnlineChatsDTO{
+		Chats: []OnlineChat{
+			{ID: 2463959656, Peer: "channel:2463959656", Name: "todo"},
+			{ID: 111111, Peer: "channel:111111", Name: "todo"},
+		},
+	}
+	bridge.annotateOnlineLocal(&dto)
+	if dto.Chats[0].ArchivedLocally || dto.Chats[0].LocalSlug != "" {
+		t.Fatalf("unarchived same-name chat was falsely linked: %+v", dto.Chats[0])
+	}
+	if !dto.Chats[1].ArchivedLocally || dto.Chats[1].LocalSlug == "" {
+		t.Fatalf("archived chat was not linked by ID: %+v", dto.Chats[1])
+	}
+
+	// 3) Importing the second "todo" (ID 2463959656) creates a separate second workspace.
+	jsonPath2 := filepath.Join(t.TempDir(), "result2.json")
+	payload2 := `{"name":"todo","type":"private_supergroup","id":2463959656,"messages":[{"id":1,"type":"message","date":"2026-02-01T00:00:00","from":"u","text":"second"}]}`
+	if err := os.WriteFile(jsonPath2, []byte(payload2), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := facade.ImportJSONFiles([]string{jsonPath2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(facade.ListChats()); got != 2 {
+		t.Fatalf("expected 2 distinct local archives for same-name different-ID groups, got %d", got)
 	}
 }

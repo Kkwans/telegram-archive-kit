@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Database,
   FileJson,
+  Folder,
   FolderInput,
   FolderOpen,
   FolderTree,
@@ -1021,15 +1022,24 @@ export default function App() {
               { id: "", name: "未分组", chats: chats.filter((chat) => !chat.groupId) },
             ].filter((group) => group.id || group.chats.length > 0).map((group) => {
               const expanded = expandedChatGroups.has(group.id);
+              const isUngrouped = !group.id;
               return (
-                <div className="local-chat-group" key={group.id || "ungrouped"}>
-                  <button className="local-chat-group-head" aria-expanded={expanded} onClick={() => setExpandedChatGroups((current) => {
-                    const next = new Set(current);
-                    if (next.has(group.id)) next.delete(group.id); else next.add(group.id);
-                    return next;
-                  })}>
-                    <ChevronRight size={12} className={expanded ? "expanded" : ""} />
-                    <span>{group.name}</span><small>{group.chats.length}</small>
+                <div className={`local-chat-group ${expanded ? "is-expanded" : ""}`} key={group.id || "ungrouped"}>
+                  <button
+                    className={`local-chat-group-head ${expanded ? "expanded" : ""}`}
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedChatGroups((current) => {
+                      const next = new Set(current);
+                      if (next.has(group.id)) next.delete(group.id); else next.add(group.id);
+                      return next;
+                    })}
+                  >
+                    <ChevronRight size={12} className={`local-chat-group-chevron ${expanded ? "expanded" : ""}`} />
+                    <span className={`local-chat-group-icon ${isUngrouped ? "muted" : ""}`} aria-hidden="true">
+                      {expanded ? <FolderOpen size={13} /> : <Folder size={13} />}
+                    </span>
+                    <span className="local-chat-group-name">{group.name}</span>
+                    <small className="local-chat-group-count">{group.chats.length}</small>
                   </button>
                   {expanded && <div className="local-chat-group-items">{group.chats.map(sidebarChat)}</div>}
                 </div>
