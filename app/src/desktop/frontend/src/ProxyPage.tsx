@@ -16,7 +16,6 @@ import {
   Gauge,
   Globe,
   GripVertical,
-  HelpCircle,
   Layers,
   Loader2,
   MoreVertical,
@@ -1072,14 +1071,11 @@ export function ProxyPage({
 
         <div className="proxy-hero-controls">
           <div className="proxy-nic-picker">
-            <span className="proxy-control-label">
+            <span
+              className="proxy-control-label proxy-hover-hint"
+              data-tip="推荐使用「自动探测」：自动识别当前上网的物理网卡（如 WLAN / 以太网）并绕过外部 FlClash TUN，切换网络后无需重设；「固定绑定」仅在多网卡需锁死某一物理口时使用。"
+            >
               <Wifi size={13} /> 独立出站网卡
-              <span
-                className="proxy-help-icon"
-                data-tip="推荐使用「自动探测」：自动识别当前上网的物理网卡（如 WLAN / 以太网）并绕过外部 FlClash TUN，切换网络后无需重设；「固定绑定」仅在多网卡需锁死某一物理口时使用。"
-              >
-                <HelpCircle size={12} />
-              </span>
             </span>
             <div className="proxy-nic-select-wrap">
               <Select
@@ -1092,16 +1088,22 @@ export function ProxyPage({
           </div>
 
           <div className="proxy-hero-controls-right">
-            <button
-              type="button"
-              className={`proxy-toggle-chip ${status?.subscriptionUseProxy ? "active" : ""}`}
-              aria-pressed={Boolean(status?.subscriptionUseProxy)}
-              onClick={() => void toggleSubUseProxy()}
-              data-tip="机场订阅域名直连无法访问时开启"
+            <label
+              className="proxy-inline-switch"
+              data-tip="机场订阅域名直连无法访问时开启，通过本地代理拉取与更新订阅"
             >
-              <span className="proxy-chip-dot" />
-              通过代理更新订阅
-            </button>
+              <span className="proxy-control-label">通过代理更新订阅</span>
+              <span className={`switch ${status?.subscriptionUseProxy ? "on" : ""}`}>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={Boolean(status?.subscriptionUseProxy)}
+                  onChange={() => void toggleSubUseProxy()}
+                  aria-label="通过代理更新订阅"
+                />
+                <i />
+              </span>
+            </label>
             {status?.coreInstalled && (
               <button className="btn sm ghost" onClick={() => void importLocalCore()} disabled={Boolean(busy)}>
                 <FileUp size={12} /> 替换核心
@@ -1231,7 +1233,6 @@ export function ProxyPage({
                 const used = (p.usage?.upload || 0) + (p.usage?.download || 0);
                 const total = p.usage?.total || 0;
                 const pct = total > 0 ? Math.min(100, Math.round((used * 100) / total)) : 0;
-                const displayNode = isActive ? (displayEffectiveNode || p.selectedNode) : p.selectedNode;
                 return (
                   <div
                     key={p.id}
@@ -1320,13 +1321,11 @@ export function ProxyPage({
 
                     <div className="proxy-profile-foot">
                       <span className="proxy-profile-time">
-                        {formatRelativeTime(p.updatedAt)} · {p.nodeCount} 节点
+                        更新于 {formatRelativeTime(p.updatedAt)}
                       </span>
-                      {displayNode && (
-                        <span className="proxy-profile-node" title={displayNode}>
-                          <NodeLabel name={displayNode} flagSize="xs" />
-                        </span>
-                      )}
+                      <span className="proxy-profile-count">
+                        {p.nodeCount} 个节点 · {p.source === "file" ? "本地配置" : "在线订阅"}
+                      </span>
                     </div>
                     {p.lastError && <div className="proxy-card-err">{p.lastError}</div>}
                   </div>
@@ -1430,9 +1429,9 @@ export function ProxyPage({
                   </div>
                 )}
 
-                {/* Row 2: Unified Command Row — Strategy (Left) + Search / Sort / Available (Right) */}
+                {/* Row 2: Unified Continuous Command Bar — Strategy | Flex Search + Sort + Available */}
                 <div className="proxy-unified-toolbar">
-                  <div className="proxy-unified-left">
+                  <div className="proxy-unified-strategy">
                     <div className="proxy-seg" role="radiogroup" aria-label="出站代理策略">
                       {STRATEGY_OPTIONS.map((opt) => {
                         const on = (status.strategyMode || "select") === opt.value;
@@ -1480,21 +1479,23 @@ export function ProxyPage({
                     )}
                   </div>
 
-                  <div className="proxy-unified-right">
-                    <div className="media-search proxy-search-input">
-                      <Search size={13} />
-                      <input
-                        value={nodeQuery}
-                        onChange={(e) => setNodeQuery(e.target.value)}
-                        placeholder="搜索节点名、地区或协议…"
-                      />
-                      {nodeQuery && (
-                        <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
-                          <X size={12} />
-                        </button>
-                      )}
-                    </div>
+                  <span className="proxy-toolbar-divider" aria-hidden="true" />
 
+                  <div className="media-search proxy-search-input">
+                    <Search size={13} />
+                    <input
+                      value={nodeQuery}
+                      onChange={(e) => setNodeQuery(e.target.value)}
+                      placeholder="搜索节点名、地区或协议…"
+                    />
+                    {nodeQuery && (
+                      <button className="media-search-clear" aria-label="清除搜索" onClick={() => setNodeQuery("")}>
+                        <X size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="proxy-unified-filters">
                     <div className="proxy-sort-select">
                       <Select
                         ariaLabel="节点排序方式"

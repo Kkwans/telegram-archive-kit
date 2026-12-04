@@ -12,6 +12,7 @@ import {
 import { call } from "./rpc";
 import { bytes } from "./format";
 import { Select } from "./Select";
+import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
 import {
   CountryFlag,
   extractCountryCode,
@@ -32,7 +33,8 @@ const THREAD_OPTIONS = [
 function fmtBps(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "0 KB/s";
   if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(bps < 102400 ? 1 : 0)} KB/s`;
-  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+  const mb = bps / (1024 * 1024);
+  return `${Number.isInteger(mb) || mb >= 100 ? mb.toFixed(0) : mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB/s`;
 }
 
 function fmtMbps(bps: number): string {
@@ -57,6 +59,7 @@ export function ProxySpeedtestTab({
   const [st, setSt] = useState<ProxySpeedtestStatus | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const yCeilingRef = useRef<number>(4 * 1024 * 1024);
 
   const poll = useCallback(async () => {
     try {
@@ -84,6 +87,7 @@ export function ProxySpeedtestTab({
     setMaxDownloadMB(dlCap);
     setCustomCap(String(dlCap));
     try {
+      yCeilingRef.current = 4 * 1024 * 1024;
       const next = await call<ProxySpeedtestStatus>("proxySpeedtestStart", {
         maxDownloadMB: dlCap,
         maxUploadMB,
@@ -115,37 +119,33 @@ export function ProxySpeedtestTab({
   const chart = useMemo(() => {
     const W = 760;
     const H = 230;
-    const padL = 56;
+    const padL = 62;
     const padR = 16;
     const padT = 18;
     const padB = 28;
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
+    const baseY = padT + innerH;
 
-    let maxVal = 1024 * 1024; // min 1 MB/s scale
+    let peakVal = 0;
     for (const s of samples) {
-      if (s.downloadBps > maxVal) maxVal = s.downloadBps;
-      if (s.uploadBps > maxVal) maxVal = s.uploadBps;
+      if (s.downloadBps > peakVal) peakVal = s.downloadBps;
+      if (s.uploadBps > peakVal) peakVal = s.uploadBps;
     }
-    maxVal *= 1.15;
+    const maxVal = pickSteppedRateCeiling(peakVal, 1024 * 1024, samples.length > 0 ? yCeilingRef.current : undefined);
+    yCeilingRef.current = maxVal;
 
     const maxElapsed = Math.max(1000, samples.length ? samples[samples.length - 1].elapsedMs : 1000);
     const xOf = (ms: number) => padL + (ms / maxElapsed) * innerW;
-    const yOf = (bps: number) => padT + innerH - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
+    const yOf = (bps: number) => baseY - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
 
-    const dlPts = samples.map((s) => `${xOf(s.elapsedMs).toFixed(1)},${yOf(s.downloadBps).toFixed(1)}`);
-    const ulPts = samples.map((s) => `${xOf(s.elapsedMs).toFixed(1)},${yOf(s.uploadBps).toFixed(1)}`);
+    const dlPts = samples.map((s) => ({ x: xOf(s.elapsedMs), y: yOf(s.downloadBps) }));
+    const ulPts = samples.map((s) => ({ x: xOf(s.elapsedMs), y: yOf(s.uploadBps) }));
 
-    const dlLine = dlPts.length > 1 ? `M ${dlPts.join(" L ")}` : "";
-    const dlArea =
-      dlPts.length > 1
-        ? `${dlLine} L ${xOf(samples[samples.length - 1].elapsedMs).toFixed(1)},${(padT + innerH).toFixed(1)} L ${xOf(samples[0].elapsedMs).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
-        : "";
-    const ulLine = ulPts.length > 1 ? `M ${ulPts.join(" L ")}` : "";
-    const ulArea =
-      ulPts.length > 1
-        ? `${ulLine} L ${xOf(samples[samples.length - 1].elapsedMs).toFixed(1)},${(padT + innerH).toFixed(1)} L ${xOf(samples[0].elapsedMs).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
-        : "";
+    const dlLine = buildSmoothLinePath(dlPts, padT, baseY);
+    const dlArea = buildSmoothAreaPath(dlPts, baseY, padT, baseY);
+    const ulLine = buildSmoothLinePath(ulPts, padT, baseY);
+    const ulArea = buildSmoothAreaPath(ulPts, baseY, padT, baseY);
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
       y: padT + innerH * (1 - r),
@@ -239,10 +239,10 @@ export function ProxySpeedtestTab({
         </div>
       </section>
 
-      {/* Options Strip */}
+      {/* Options Strip — Clean 3-group symmetric toolbar */}
       <section className="panel proxy-speed-config">
         <div className="proxy-speed-cfg-item">
-          <span className="proxy-control-label">最大下载流量</span>
+          <span className="proxy-control-label">下载上限</span>
           <div className="proxy-seg">
             {DOWNLOAD_CAP_PRESETS.map((mb) => (
               <button
@@ -278,36 +278,47 @@ export function ProxySpeedtestTab({
           </div>
         </div>
 
+        <span className="proxy-speed-sep" aria-hidden="true" />
+
         <div className="proxy-speed-cfg-item">
-          <button
-            type="button"
-            className={`proxy-toggle-chip ${testUpload ? "active" : ""}`}
-            aria-pressed={testUpload}
-            disabled={Boolean(st?.running)}
-            onClick={() => setTestUpload((v) => !v)}
-          >
-            <span className="proxy-chip-dot" />
-            同时测试上传
-          </button>
-          {testUpload && (
-            <div className="proxy-speed-custom-mb">
+          <label className="proxy-inline-switch">
+            <span className="proxy-control-label">测试上传</span>
+            <span className={`switch ${testUpload ? "on" : ""}`}>
               <input
-                type="number"
-                min={5}
-                max={512}
-                step={5}
+                type="checkbox"
+                role="switch"
+                checked={testUpload}
                 disabled={Boolean(st?.running)}
-                value={maxUploadMB}
-                onChange={(e) => setMaxUploadMB(Math.max(5, Math.min(512, Number(e.target.value) || 30)))}
-                aria-label="上传流量上限 MB"
+                onChange={(e) => setTestUpload(e.target.checked)}
+                aria-label="同时测试上传速度"
               />
-              <span>MB</span>
-            </div>
-          )}
+              <i />
+            </span>
+          </label>
+          <div className={`proxy-speed-custom-mb ${!testUpload ? "is-disabled" : ""}`}>
+            <input
+              type="number"
+              min={5}
+              max={512}
+              step={5}
+              disabled={Boolean(st?.running) || !testUpload}
+              value={maxUploadMB}
+              onChange={(e) => setMaxUploadMB(Math.max(5, Math.min(512, Number(e.target.value) || 30)))}
+              aria-label="上传流量上限 MB"
+            />
+            <span>MB</span>
+          </div>
         </div>
 
+        <span className="proxy-speed-sep" aria-hidden="true" />
+
         <div className="proxy-speed-cfg-item proxy-speed-threads">
-          <span className="proxy-control-label">并发</span>
+          <span
+            className="proxy-control-label proxy-hover-hint"
+            data-tip="同时建立的并行连接数。跨境高延迟节点受单连接 TCP 窗口限制，1~2 线程常跑不满带宽；4 线程最贴近 TAK 多线程实际下载速度，8 线程可测节点极限峰值。"
+          >
+            并发线程
+          </span>
           <Select
             ariaLabel="测速并发线程数"
             value={String(threads)}

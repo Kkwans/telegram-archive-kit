@@ -16,6 +16,7 @@ import {
 import { call } from "./rpc";
 import { bytes } from "./format";
 import { Select } from "./Select";
+import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
 import {
   CountryFlag,
   extractCountryCode,
@@ -50,8 +51,12 @@ type SummaryView = "overview" | "nodes" | "profiles" | "groups";
 function fmtRate(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "0 B/s";
   if (bps < 1024) return `${Math.round(bps)} B/s`;
-  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(bps < 102400 ? 1 : 0)} KB/s`;
-  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+  if (bps < 1024 * 1024) {
+    const kb = bps / 1024;
+    return `${Number.isInteger(kb) || kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB/s`;
+  }
+  const mb = bps / (1024 * 1024);
+  return `${Number.isInteger(mb) || mb >= 100 ? mb.toFixed(0) : mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB/s`;
 }
 
 function fmtClock(unixSec: number): string {
@@ -78,6 +83,7 @@ export function ProxyMonitorTab({
   const [realtime, setRealtime] = useState<TrafficRealtimeDTO | null>(null);
   const [rtHoverIdx, setRtHoverIdx] = useState<number | null>(null);
   const rtSvgRef = useRef<SVGSVGElement | null>(null);
+  const rtCeilingRef = useRef<number>(256 * 1024);
 
   // Module 2: Summary analytics state
   const [preset, setPreset] = useState<"today" | "7d" | "30d" | "all" | "custom">("today");
@@ -149,42 +155,46 @@ export function ProxyMonitorTab({
     }
   };
 
-  // Realtime SVG Chart geometry
+  // Realtime SVG Chart geometry (smooth spline + hysteresis stepped Y-axis)
   const rtPoints = realtime?.points || [];
   const rtChart = useMemo(() => {
     const W = 780;
     const H = 220;
-    const padL = 62;
+    const padL = 64;
     const padR = 16;
     const padT = 18;
     const padB = 26;
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
+    const baseY = padT + innerH;
 
-    let maxVal = 64 * 1024; // min 64 KB/s scale
+    let peakVal = 0;
     for (const p of rtPoints) {
-      if (p.downBps > maxVal) maxVal = p.downBps;
-      if (p.upBps > maxVal) maxVal = p.upBps;
+      if (p.downBps > peakVal) peakVal = p.downBps;
+      if (p.upBps > peakVal) peakVal = p.upBps;
     }
-    maxVal *= 1.18;
+    const maxVal = pickSteppedRateCeiling(peakVal, 64 * 1024, rtCeilingRef.current);
+    rtCeilingRef.current = maxVal;
 
     const count = Math.max(2, rtPoints.length);
     const xOf = (i: number) => padL + (i / (count - 1)) * innerW;
-    const yOf = (bps: number) => padT + innerH - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
+    const yOf = (bps: number) => baseY - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
 
-    const dnCoords = rtPoints.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.downBps).toFixed(1)}`);
-    const upCoords = rtPoints.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.upBps).toFixed(1)}`);
+    // Gentle 3-point weighted visual smoothing (0.2 / 0.6 / 0.2) keeps curves
+    // organic while preserving real peaks and exact tooltip values.
+    const smoothAt = (arr: typeof rtPoints, i: number, pick: (p: (typeof rtPoints)[number]) => number) => {
+      const c = pick(arr[i]);
+      if (i === 0 || i === arr.length - 1) return c;
+      return pick(arr[i - 1]) * 0.2 + c * 0.6 + pick(arr[i + 1]) * 0.2;
+    };
 
-    const dnLine = dnCoords.length > 1 ? `M ${dnCoords.join(" L ")}` : "";
-    const dnArea =
-      dnCoords.length > 1
-        ? `${dnLine} L ${xOf(rtPoints.length - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L ${xOf(0).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
-        : "";
-    const upLine = upCoords.length > 1 ? `M ${upCoords.join(" L ")}` : "";
-    const upArea =
-      upCoords.length > 1
-        ? `${upLine} L ${xOf(rtPoints.length - 1).toFixed(1)},${(padT + innerH).toFixed(1)} L ${xOf(0).toFixed(1)},${(padT + innerH).toFixed(1)} Z`
-        : "";
+    const dnPts = rtPoints.map((_, i) => ({ x: xOf(i), y: yOf(smoothAt(rtPoints, i, (p) => p.downBps)) }));
+    const upPts = rtPoints.map((_, i) => ({ x: xOf(i), y: yOf(smoothAt(rtPoints, i, (p) => p.upBps)) }));
+
+    const dnLine = buildSmoothLinePath(dnPts, padT, baseY);
+    const dnArea = buildSmoothAreaPath(dnPts, baseY, padT, baseY);
+    const upLine = buildSmoothLinePath(upPts, padT, baseY);
+    const upArea = buildSmoothAreaPath(upPts, baseY, padT, baseY);
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
       y: padT + innerH * (1 - r),

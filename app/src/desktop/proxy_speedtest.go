@@ -172,6 +172,11 @@ func (m *proxySpeedtestManager) run(
 	defer cancel()
 
 	client := proxyAwareHTTPClient(proxyURL, 0)
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.WriteBufferSize = 32 * 1024
+		tr.ReadBufferSize = 64 * 1024
+		tr.MaxIdleConnsPerHost = max(8, threads*2)
+	}
 	var dlBytes atomic.Int64
 	var ulBytes atomic.Int64
 	var phase atomic.Value
@@ -187,25 +192,67 @@ func (m *proxySpeedtestManager) run(
 		defer close(samplerDone)
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
-		var prevDL, prevUL int64
-		prevTick := time.Now()
+
+		type rateStamp struct {
+			at time.Time
+			dl int64
+			ul int64
+		}
+		// 1.0s sliding window (4 × 250ms ticks) + light EMA smoothing eliminates
+		// single-RTT TCP burst spikes & false 0 KB/s valleys.
+		window := make([]rateStamp, 0, 8)
+		window = append(window, rateStamp{at: startTime})
+		var smoothDL, smoothUL float64
+		var lastPhase string
+
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				dt := now.Sub(prevTick).Seconds()
-				if dt <= 0.01 {
-					continue
-				}
 				curDL := dlBytes.Load()
 				curUL := ulBytes.Load()
-				instDL := float64(curDL-prevDL) / dt
-				instUL := float64(curUL-prevUL) / dt
-				prevDL, prevUL = curDL, curUL
-				prevTick = now
-
 				curPhase, _ := phase.Load().(string)
+				if curPhase != lastPhase {
+					// Reset smoothing window cleanly when transitioning download -> upload
+					window = window[:0]
+					window = append(window, rateStamp{at: now, dl: curDL, ul: curUL})
+					smoothDL = 0
+					smoothUL = 0
+					lastPhase = curPhase
+					continue
+				}
+
+				window = append(window, rateStamp{at: now, dl: curDL, ul: curUL})
+				cutoff := now.Add(-1000 * time.Millisecond)
+				for len(window) > 2 && window[1].at.Before(cutoff) {
+					window = window[1:]
+				}
+				anchor := window[0]
+				winSec := now.Sub(anchor.at).Seconds()
+				if winSec <= 0.05 {
+					continue
+				}
+
+				rawDL := float64(curDL-anchor.dl) / winSec
+				rawUL := float64(curUL-anchor.ul) / winSec
+
+				if curPhase == "download" {
+					if smoothDL <= 0 {
+						smoothDL = rawDL
+					} else {
+						smoothDL = smoothDL*0.35 + rawDL*0.65
+					}
+					smoothUL = 0
+				} else if curPhase == "upload" {
+					if smoothUL <= 0 {
+						smoothUL = rawUL
+					} else {
+						smoothUL = smoothUL*0.35 + rawUL*0.65
+					}
+					smoothDL = 0
+				}
+
 				elapsedMs := now.Sub(startTime).Milliseconds()
 
 				phaseMu.Lock()
@@ -226,19 +273,19 @@ func (m *proxySpeedtestManager) run(
 				m.status.DownloadedBytes = curDL
 				m.status.UploadedBytes = curUL
 				if curPhase == "download" {
-					m.status.CurrentDownloadBps = instDL
+					m.status.CurrentDownloadBps = smoothDL
 					m.status.CurrentUploadBps = 0
-					if instDL > m.status.PeakDownloadBps {
-						m.status.PeakDownloadBps = instDL
+					if smoothDL > m.status.PeakDownloadBps {
+						m.status.PeakDownloadBps = smoothDL
 					}
 					if dlElapsed > 0.1 {
 						m.status.AvgDownloadBps = float64(curDL) / dlElapsed
 					}
 				} else if curPhase == "upload" {
 					m.status.CurrentDownloadBps = 0
-					m.status.CurrentUploadBps = instUL
-					if instUL > m.status.PeakUploadBps {
-						m.status.PeakUploadBps = instUL
+					m.status.CurrentUploadBps = smoothUL
+					if smoothUL > m.status.PeakUploadBps {
+						m.status.PeakUploadBps = smoothUL
 					}
 					if ulElapsed > 0.1 {
 						m.status.AvgUploadBps = float64(curUL) / ulElapsed
@@ -246,8 +293,8 @@ func (m *proxySpeedtestManager) run(
 				}
 				m.status.Samples = append(m.status.Samples, ProxySpeedtestSample{
 					ElapsedMs:       elapsedMs,
-					DownloadBps:     instDL,
-					UploadBps:       instUL,
+					DownloadBps:     smoothDL,
+					UploadBps:       smoothUL,
 					DownloadedBytes: curDL,
 					UploadedBytes:   curUL,
 					Phase:           curPhase,
@@ -325,9 +372,12 @@ func runDownloadPhase(ctx context.Context, client *http.Client, targetBytes int6
 	var remaining atomic.Int64
 	remaining.Store(targetBytes)
 
-	chunkSize := int64(25 * 1024 * 1024)
-	if targetBytes < chunkSize*int64(threads) {
-		chunkSize = max(int64(4*1024*1024), targetBytes/int64(threads))
+	// Give each thread a long continuous stream (up to 100 MB per request) so
+	// download speed never drops to zero mid-test for HTTP reconnects.
+	perThread := targetBytes / int64(max(1, threads))
+	chunkSize := min(int64(100*1024*1024), max(int64(20*1024*1024), perThread))
+	if targetBytes < chunkSize {
+		chunkSize = targetBytes
 	}
 
 	dlCtx, dlCancel := context.WithCancel(ctx)
@@ -453,7 +503,12 @@ func (r *countingZeroReader) Read(p []byte) (int, error) {
 	if r.remaining <= 0 {
 		return 0, io.EOF
 	}
+	// Cap per-Read slice to 16 KB so counter advances smoothly with socket writes
+	// rather than bursting megabytes into OS buffers at once.
 	n := int64(len(p))
+	if n > 16*1024 {
+		n = 16 * 1024
+	}
 	if n > r.remaining {
 		n = r.remaining
 	}
@@ -471,9 +526,12 @@ func (r *countingZeroReader) Read(p []byte) (int, error) {
 func runUploadPhase(ctx context.Context, client *http.Client, targetBytes int64, threads int, counter *atomic.Int64) error {
 	var remaining atomic.Int64
 	remaining.Store(targetBytes)
-	chunkSize := int64(4 * 1024 * 1024)
-	if targetBytes < chunkSize*int64(threads) {
-		chunkSize = max(int64(1024*1024), targetBytes/int64(threads))
+	// Use larger continuous POST streams (up to 25 MB each) so upload threads do
+	// not stall waiting for HTTP 200 every 4 MB (which caused sawtooth 0-drops).
+	perThread := targetBytes / int64(max(1, threads))
+	chunkSize := min(int64(25*1024*1024), max(int64(8*1024*1024), perThread))
+	if targetBytes < chunkSize {
+		chunkSize = targetBytes
 	}
 
 	ulCtx, ulCancel := context.WithCancel(ctx)

@@ -3382,7 +3382,7 @@ const chatPinyinKey = (name: string) => {
 export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClosed }: { ctx: PageCtx; remoteRequest?: number; onRemoteHandled?: () => void; onRemoteClosed?: () => void }) {
   const { boot, chats, chatGroups, selected, setSelected, refresh, toast, pickFolder, pickFiles, go, openTask } = ctx;
   const history = boot?.history ?? [];
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const [official, setOfficial] = useState<OfficialPreview | null>(null);
   const [officialLoading, setOfficialLoading] = useState(false);
   const [officialFolder, setOfficialFolder] = useState("");
@@ -4281,7 +4281,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                 ].filter((s) => s.rows.length > 0);
 
                 return sections.map((sec) => {
-                  const collapsed = collapsedGroups.has(sec.id);
+                  const collapsed = !expandedGroups.has(sec.id);
                   const allGroupSel = sec.rows.length > 0 && sec.rows.every((c) => sel.has(c.slug));
                   const toggleGroupSel = () => {
                     setSel((prev) => {
@@ -4295,7 +4295,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                     });
                   };
                   const toggleFold = () => {
-                    setCollapsedGroups((prev) => {
+                    setExpandedGroups((prev) => {
                       const next = new Set(prev);
                       if (next.has(sec.id)) next.delete(sec.id);
                       else next.add(sec.id);
@@ -4304,9 +4304,12 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                   };
                   const groupMsgs = sec.rows.reduce((sum, r) => sum + r.messages, 0);
                   const groupMedia = sec.rows.reduce((sum, r) => sum + r.media, 0);
+                  const groupMissing = sec.rows.reduce((sum, r) => sum + r.missing, 0);
+                  const groupOfficial = sec.rows.reduce((sum, r) => sum + r.official, 0);
+                  const groupPages = sec.rows.reduce((sum, r) => sum + r.pages, 0);
                   return (
                     <Fragment key={sec.id}>
-                      <tr className={`chat-group-row ${collapsed ? "is-collapsed" : ""}`} onClick={toggleFold}>
+                      <tr className={`chat-group-row ${collapsed ? "is-collapsed" : "is-expanded"}`} onClick={toggleFold}>
                         <td className="check-col" onClick={(e) => e.stopPropagation()}>
                           <input
                             type="checkbox"
@@ -4315,16 +4318,23 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                             aria-label={`全选分组 ${sec.name}`}
                           />
                         </td>
-                        <td colSpan={8}>
-                          <div className="chat-group-head-cell">
-                            <span className="chat-group-main">
-                              <span className="chat-group-dot" aria-hidden="true" />
-                              <strong>{sec.name}</strong>
-                              <span className="chat-group-badge">{sec.rows.length}</span>
-                              <span className="chat-group-meta">
-                                {groupMsgs.toLocaleString()} 条消息 · {groupMedia.toLocaleString()} 个媒体
-                              </span>
-                            </span>
+                        <td>
+                          <div className="chat-group-name-cell">
+                            <FolderOpen size={14} className="chat-group-folder-icon" aria-hidden="true" />
+                            <strong>{sec.name}</strong>
+                            <span className="chat-group-badge">{sec.rows.length}</span>
+                          </div>
+                        </td>
+                        <td className="chat-group-stat">{groupMsgs.toLocaleString()}</td>
+                        <td className="chat-group-stat">{groupMedia.toLocaleString()}</td>
+                        <td className="chat-group-stat">
+                          {groupMissing > 0 ? <span className="missing-pill">{groupMissing}</span> : <span className="muted">0</span>}
+                        </td>
+                        <td className="chat-group-stat">{groupOfficial.toLocaleString()}</td>
+                        <td className="chat-group-stat hide-sm">{groupPages.toLocaleString()}</td>
+                        <td className="chat-group-stat muted">—</td>
+                        <td className="row-action">
+                          <div className="chat-group-toggle-wrap">
                             <span className="chat-group-toggle" aria-hidden="true">
                               <span>{collapsed ? "展开" : "收起"}</span>
                               <ChevronDown size={14} className={collapsed ? "collapsed" : ""} />
