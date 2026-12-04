@@ -27,6 +27,7 @@ import {
   ExternalLink,
   Eye,
   FolderPlus,
+  FolderTree,
   File,
   GitMerge,
   Info,
@@ -73,6 +74,7 @@ import { Select } from "./Select";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteConnections, type SavedRemoteConnection } from "./RemoteConnections";
 import { AllOnlineUpdateDialog, OnlineChatPickerDialog, OnlineUpdateDialog, onlineTargetFromChat, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
+import { ChatAvatar, type LocalChatAvatar } from "./ChatAvatar";
 import type {
   AccountInfo,
   AccountProfile,
@@ -117,6 +119,7 @@ export interface PageCtx {
   openChatOrganizer: () => void;
   applyOnlineSnapshot: (chats: OnlineChat[]) => void;
   onlineAvatarImages: Record<string, string>;
+  localAvatars: Record<string, LocalChatAvatar>;
   toast: (msg: string, kind?: boolean | ToastKind, action?: ToastAction) => void;
   go: (page: string) => void;
   openOnline: (filter?: string) => void;
@@ -416,16 +419,29 @@ export function Home({ ctx }: { ctx: PageCtx }) {
             <div className="chart-empty">{chatsStatus === "loading" ? "正在读取聊天…" : chatsStatus === "error" ? "聊天列表暂不可用，请稍后重试。" : "还没有聊天，先到档案库导入 result.json。"}</div>
           ) : (
             <div className="recent-chats">
-              {recentChats.map((c) => (
-                <button key={c.slug} onClick={() => { setSelected(c.slug); go("chats"); }}>
-                  <span className="avatar">{Array.from(chatDisplayName(c))[0] || "?"}</span>
-                  <span className="rc-main">
-                    <b>{chatDisplayName(c)}</b>
-                    <span>{c.messages.toLocaleString()} 条 · {c.media.toLocaleString()} 媒体{c.missing > 0 ? ` · 缺失 ${c.missing}` : ""}</span>
-                  </span>
-                  <span className="rc-time">{c.updatedAt?.slice(0, 10) || "--"}</span>
-                </button>
-              ))}
+              {recentChats.map((c) => {
+                const av = ctx.localAvatars[c.slug];
+                return (
+                  <button key={c.slug} onClick={() => { setSelected(c.slug); go("chats"); }}>
+                    <ChatAvatar
+                      name={av?.name || chatDisplayName(c)}
+                      peer={av?.peer || `local:${c.id || c.slug}`}
+                      avatar={av?.avatar}
+                      color={av?.color}
+                      fontFamily={av?.fontFamily}
+                      fontSize={av?.fontSize}
+                      fontColor={av?.fontColor}
+                      fontWeight={av?.fontWeight}
+                      className="table-chat-avatar"
+                    />
+                    <span className="rc-main">
+                      <b>{chatDisplayName(c)}</b>
+                      <span>{c.messages.toLocaleString()} 条 · {c.media.toLocaleString()} 媒体{c.missing > 0 ? ` · 缺失 ${c.missing}` : ""}</span>
+                    </span>
+                    <span className="rc-time">{c.updatedAt?.slice(0, 10) || "--"}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>
@@ -4151,7 +4167,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
           <h3>聊天管理</h3>
           <div className="panel-head-actions">
             <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
-              <FolderPlus size={12} /> 整理分组
+              <FolderTree size={13} /> 整理分组
             </button>
             <button
               className="btn sm primary"
@@ -4231,7 +4247,22 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                     </td>
                     <td>
                       <span className="chat-cell">
-                        <span className="avatar">{Array.from(chatDisplayName(c))[0] || "?"}</span>
+                        {(() => {
+                          const av = ctx.localAvatars[c.slug];
+                          return (
+                            <ChatAvatar
+                              name={av?.name || chatDisplayName(c)}
+                              peer={av?.peer || `local:${c.id || c.slug}`}
+                              avatar={av?.avatar}
+                              color={av?.color}
+                              fontFamily={av?.fontFamily}
+                              fontSize={av?.fontSize}
+                              fontColor={av?.fontColor}
+                              fontWeight={av?.fontWeight}
+                              className="table-chat-avatar"
+                            />
+                          );
+                        })()}
                         <span>
                           <b>{chatDisplayName(c)}</b>
                           <em>{c.type || "聊天"} · ID {c.id || "--"}</em>
@@ -4347,9 +4378,9 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         <td className="chat-group-stat muted">{latestUpdatedAt ? dateTime(latestUpdatedAt) : "—"}</td>
                         <td className="row-action">
                           <div className="chat-group-toggle-wrap">
-                            <span className="chat-group-toggle" aria-hidden="true">
-                              <span>{collapsed ? "展开" : "收起"}</span>
-                              <ChevronDown size={14} className={collapsed ? "collapsed" : ""} />
+                            <span className={`chat-group-toggle ${collapsed ? "" : "is-open"}`} aria-hidden="true">
+                              <span>{collapsed ? "展开分组" : "收起分组"}</span>
+                              <ChevronDown size={13} className={collapsed ? "collapsed" : ""} />
                             </span>
                           </div>
                         </td>
@@ -4704,7 +4735,22 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setDetailChat(null); }}>
           <div className="modal chat-detail-modal" role="dialog" aria-modal="true" aria-labelledby="chat-detail-title">
             <div className="chat-detail-head">
-              <span className="avatar lg">{Array.from(chatDisplayName(detailChat))[0] || "?"}</span>
+              {(() => {
+                const av = ctx.localAvatars[detailChat.slug];
+                return (
+                  <ChatAvatar
+                    name={av?.name || chatDisplayName(detailChat)}
+                    peer={av?.peer || `local:${detailChat.id || detailChat.slug}`}
+                    avatar={av?.avatar}
+                    color={av?.color}
+                    fontFamily={av?.fontFamily}
+                    fontSize={av?.fontSize}
+                    fontColor={av?.fontColor}
+                    fontWeight={av?.fontWeight}
+                    className="detail-chat-avatar"
+                  />
+                );
+              })()}
               <div className="chat-detail-id">
                 <h2 id="chat-detail-title">{chatDisplayName(detailChat)}</h2>
                 <p>{detailChat.type || "聊天"} · ID {detailChat.id || "--"}</p>

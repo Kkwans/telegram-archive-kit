@@ -1048,7 +1048,22 @@ export function ProxyPage({
               <div className="proxy-hero-title">
                 <h2>{status?.running ? "独立代理运行中" : "独立代理未开启"}</h2>
                 {status?.running && status.mixedPort ? (
-                  <span className="pill ok">SOCKS5 127.0.0.1:{status.mixedPort}</span>
+                  <>
+                    <span
+                      className="pill ok"
+                      data-tip="TAK 内置独立代理在本机回环地址监听的本地 SOCKS5 端口，仅供 TAK 内部下载与在线请求使用"
+                    >
+                      本机端口 127.0.0.1:{status.mixedPort}
+                    </span>
+                    {egress?.ok && egress.ip && (
+                      <span
+                        className="pill proxy-egress-ip-pill"
+                        data-tip={`当前代理节点实际公网出口 IP${egress.org ? ` · ${egress.org}` : ""}`}
+                      >
+                        出口 IP {egress.ip}
+                      </span>
+                    )}
+                  </>
                 ) : (
                   <span className="pill">当前走常规网络 / 手动代理</span>
                 )}
@@ -1092,38 +1107,42 @@ export function ProxyPage({
         {status?.running && (
           <div className="proxy-hero-summary-grid">
             <div className="proxy-hero-metric">
-              <span className="proxy-metric-label">当前订阅与策略</span>
-              <div className="proxy-metric-val">
-                <strong title={status.activeProfileName || ""}>{status.activeProfileName || "—"}</strong>
-                <span className="pill proxy-strategy-pill">{strategyLabel(status.strategyMode)}</span>
+              <div className="proxy-metric-copy">
+                <span className="proxy-metric-label">当前订阅与策略</span>
+                <div className="proxy-metric-val">
+                  <strong title={status.activeProfileName || ""}>{status.activeProfileName || "—"}</strong>
+                </div>
               </div>
+              <span className="pill proxy-strategy-pill">{strategyLabel(status.strategyMode)}</span>
             </div>
 
             <div className="proxy-hero-metric" title={`当前出站节点：${displayEffectiveNode}`}>
-              <span className="proxy-metric-label">当前出站节点</span>
-              <div className="proxy-metric-val">
-                <span className="proxy-hero-node-chip">
-                  {displayEffectiveNode ? (
-                    <NodeLabel name={displayEffectiveNode} flagSize="xs" />
-                  ) : (
-                    "默认"
-                  )}
-                </span>
-                {effectiveDelay > 0 && (
-                  <em className={`proxy-metric-delay tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>
-                )}
+              <div className="proxy-metric-copy">
+                <span className="proxy-metric-label">当前出站节点</span>
+                <div className="proxy-metric-val">
+                  <span className="proxy-hero-node-chip">
+                    {displayEffectiveNode ? (
+                      <NodeLabel name={displayEffectiveNode} flagSize="xs" />
+                    ) : (
+                      "默认"
+                    )}
+                  </span>
+                </div>
               </div>
+              {effectiveDelay > 0 && (
+                <em className={`proxy-metric-delay tone-${delayTone(effectiveDelay)}`}>{effectiveDelay} ms</em>
+              )}
             </div>
 
             <div
-              className={`proxy-hero-metric proxy-hero-egress-cell ${egressRegionMismatch ? "is-mismatch" : ""}`}
+              className={`proxy-hero-metric ${egressRegionMismatch ? "is-mismatch" : ""}`}
               title={
                 egress?.ok
                   ? `真实出口 IP：${egress.ip} · ${[egress.country, egress.region, egress.city].filter(Boolean).join(" / ")}${egress.org ? ` · ${egress.org}` : ""}`
                   : "正在自动探测真实出口地区"
               }
             >
-              <div className="proxy-egress-cell-copy">
+              <div className="proxy-metric-copy">
                 <span className="proxy-metric-label">真实出口地区</span>
                 <div className="proxy-metric-val">
                   {checkingEgress && !egress?.ok ? (
@@ -1474,56 +1493,7 @@ export function ProxyPage({
           ) : (
             <>
               <div className="panel proxy-workspace-shell">
-                {/* Row 1: Full-width Proxy Groups (never squeezed by search) */}
-                {status.groups && status.groups.length > 0 && (
-                  <div className="proxy-ws-groups-row">
-                    <div className="proxy-group-tabs" role="tablist" aria-label="代理组">
-                      {status.groups.map((g) => {
-                        const isCur = currentGroupObj?.name === g.name;
-                        return (
-                          <div key={g.name} className={`proxy-group-tab-wrap ${isCur ? "active" : ""}`}>
-                            <button
-                              type="button"
-                              role="tab"
-                              aria-selected={isCur}
-                              className={`proxy-group-tab ${isCur ? "active" : ""}`}
-                              onClick={() => {
-                                stopGroupLatencyTest();
-                                setActiveGroup(g.name);
-                              }}
-                            >
-                              <NodeLabel name={g.name} flagSize="xs" />
-                              {g.custom && <span className="proxy-custom-badge">自建</span>}
-                              <small>{g.nodes.length}</small>
-                            </button>
-                            {g.custom && (
-                              <span className="proxy-group-tab-actions">
-                                <button
-                                  type="button"
-                                  aria-label={`编辑分组 ${g.name}`}
-                                  data-tip="编辑自建分组"
-                                  onClick={(e) => openEditCustomGroup(g, e)}
-                                >
-                                  <Edit3 size={11} />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`删除分组 ${g.name}`}
-                                  data-tip="删除自建分组"
-                                  onClick={(e) => void deleteCustomGroup(g, e)}
-                                >
-                                  <Trash2 size={11} />
-                                </button>
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Row 2: Strategy Module (left) + Compact Search / Sort / Available Trio (right) */}
+                {/* Row 1: Strategy Control (left) + Compact Search & Sort (right) */}
                 <div className="proxy-ws-command-row">
                   <div className="proxy-ws-strategy-group">
                     <span className="proxy-ws-section-label">出站策略</span>
@@ -1597,96 +1567,147 @@ export function ProxyPage({
                         options={NODE_SORT_OPTIONS}
                       />
                     </div>
-
-                    <button
-                      type="button"
-                      className={`proxy-toggle-chip ${onlyAvailable ? "active" : ""}`}
-                      aria-pressed={onlyAvailable}
-                      onClick={() => setOnlyAvailable((v) => !v)}
-                    >
-                      <span className="proxy-chip-dot" />
-                      仅看可用
-                    </button>
                   </div>
                 </div>
 
-                {/* Row 3: Combined Region + Multiplier Inline Filter Strip */}
-                {(groupFacets.regions.length > 1 || groupFacets.multipliers.length > 1) && (
-                  <div className="proxy-ws-facets-inline">
-                    {groupFacets.regions.length > 1 && (
-                      <div className="proxy-chip-group" role="group" aria-label="按地区筛选">
-                        <span className="proxy-chip-label">地区</span>
-                        <button
-                          type="button"
-                          className={`proxy-filter-chip ${regionFilter === "all" ? "active" : ""}`}
-                          onClick={() => setRegionFilter("all")}
-                        >
-                          全部
-                        </button>
-                        {groupFacets.regions.map((r) => (
-                          <button
-                            key={r.code}
-                            type="button"
-                            className={`proxy-filter-chip ${regionFilter === r.code ? "active" : ""}`}
-                            onClick={() => setRegionFilter((cur) => (cur === r.code ? "all" : r.code))}
-                          >
-                            {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
-                            <span>{r.label}</span>
-                            <small>{r.count}</small>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {groupFacets.regions.length > 1 && groupFacets.multipliers.length > 1 && (
-                      <span className="proxy-toolbar-divider" aria-hidden="true" />
-                    )}
-
-                    {groupFacets.multipliers.length > 1 && (
-                      <div className="proxy-chip-group" role="group" aria-label="按倍率筛选">
-                        <span className="proxy-chip-label">倍率</span>
-                        <button
-                          type="button"
-                          className={`proxy-filter-chip ${multiplierFilter === "all" ? "active" : ""}`}
-                          onClick={() => setMultiplierFilter("all")}
-                        >
-                          全部
-                        </button>
-                        {groupFacets.multipliers.map((m) => (
-                          <button
-                            key={m.label}
-                            type="button"
-                            className={`proxy-filter-chip ${multiplierFilter === m.label ? "active" : ""}`}
-                            onClick={() => setMultiplierFilter((cur) => (cur === m.label ? "all" : m.label))}
-                          >
-                            <span>{m.label}</span>
-                            <small>{m.count}</small>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {(nodeQuery || onlyAvailable || regionFilter !== "all" || multiplierFilter !== "all") && (
-                      <div className="proxy-facets-status">
-                        <span className="proxy-ws-count">
-                          匹配 <b>{visibleNodes.length}</b> / {currentGroupObj?.nodes.length ?? 0}
-                        </span>
-                        <button
-                          type="button"
-                          className="proxy-ws-reset"
-                          onClick={() => {
-                            setNodeQuery("");
-                            setOnlyAvailable(false);
-                            setRegionFilter("all");
-                            setMultiplierFilter("all");
-                          }}
-                        >
-                          重置
-                        </button>
-                      </div>
-                    )}
+                {/* Row 2: Full-width Proxy Groups */}
+                {status.groups && status.groups.length > 0 && (
+                  <div className="proxy-ws-groups-row">
+                    <div className="proxy-group-tabs" role="tablist" aria-label="代理组">
+                      {status.groups.map((g) => {
+                        const isCur = currentGroupObj?.name === g.name;
+                        return (
+                          <div key={g.name} className={`proxy-group-tab-wrap ${isCur ? "active" : ""}`}>
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={isCur}
+                              className={`proxy-group-tab ${isCur ? "active" : ""}`}
+                              onClick={() => {
+                                stopGroupLatencyTest();
+                                setActiveGroup(g.name);
+                              }}
+                            >
+                              <NodeLabel name={g.name} flagSize="xs" />
+                              {g.custom && <span className="proxy-custom-badge">自建</span>}
+                              <small>{g.nodes.length}</small>
+                            </button>
+                            {g.custom && (
+                              <span className="proxy-group-tab-actions">
+                                <button
+                                  type="button"
+                                  aria-label={`编辑分组 ${g.name}`}
+                                  data-tip="编辑自建分组"
+                                  onClick={(e) => openEditCustomGroup(g, e)}
+                                >
+                                  <Edit3 size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`删除分组 ${g.name}`}
+                                  data-tip="删除自建分组"
+                                  onClick={(e) => void deleteCustomGroup(g, e)}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
+
+                {/* Row 3: Unified Node Filter Strip (Region + Multiplier + Only Available) */}
+                <div className="proxy-ws-facets-inline">
+                  {groupFacets.regions.length > 1 && (
+                    <div className="proxy-chip-group" role="group" aria-label="按地区筛选">
+                      <span className="proxy-chip-label">地区</span>
+                      <button
+                        type="button"
+                        className={`proxy-filter-chip ${regionFilter === "all" ? "active" : ""}`}
+                        onClick={() => setRegionFilter("all")}
+                      >
+                        全部
+                      </button>
+                      {groupFacets.regions.map((r) => (
+                        <button
+                          key={r.code}
+                          type="button"
+                          className={`proxy-filter-chip ${regionFilter === r.code ? "active" : ""}`}
+                          onClick={() => setRegionFilter((cur) => (cur === r.code ? "all" : r.code))}
+                        >
+                          {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
+                          <span>{r.label}</span>
+                          <small>{r.count}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {groupFacets.regions.length > 1 && groupFacets.multipliers.length > 1 && (
+                    <span className="proxy-toolbar-divider" aria-hidden="true" />
+                  )}
+
+                  {groupFacets.multipliers.length > 1 && (
+                    <div className="proxy-chip-group" role="group" aria-label="按倍率筛选">
+                      <span className="proxy-chip-label">倍率</span>
+                      <button
+                        type="button"
+                        className={`proxy-filter-chip ${multiplierFilter === "all" ? "active" : ""}`}
+                        onClick={() => setMultiplierFilter("all")}
+                      >
+                        全部
+                      </button>
+                      {groupFacets.multipliers.map((m) => (
+                        <button
+                          key={m.label}
+                          type="button"
+                          className={`proxy-filter-chip ${multiplierFilter === m.label ? "active" : ""}`}
+                          onClick={() => setMultiplierFilter((cur) => (cur === m.label ? "all" : m.label))}
+                        >
+                          <span>{m.label}</span>
+                          <small>{m.count}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(groupFacets.regions.length > 1 || groupFacets.multipliers.length > 1) && (
+                    <span className="proxy-toolbar-divider" aria-hidden="true" />
+                  )}
+
+                  <button
+                    type="button"
+                    className={`proxy-filter-chip proxy-avail-chip ${onlyAvailable ? "active" : ""}`}
+                    aria-pressed={onlyAvailable}
+                    onClick={() => setOnlyAvailable((v) => !v)}
+                  >
+                    <span className="proxy-chip-dot" />
+                    <span>仅看可用</span>
+                  </button>
+
+                  {(nodeQuery || onlyAvailable || regionFilter !== "all" || multiplierFilter !== "all") && (
+                    <div className="proxy-facets-status">
+                      <span className="proxy-ws-count">
+                        匹配 <b>{visibleNodes.length}</b> / {currentGroupObj?.nodes.length ?? 0}
+                      </span>
+                      <button
+                        type="button"
+                        className="proxy-ws-reset"
+                        onClick={() => {
+                          setNodeQuery("");
+                          setOnlyAvailable(false);
+                          setRegionFilter("all");
+                          setMultiplierFilter("all");
+                        }}
+                      >
+                        重置
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Nodes Grid */}

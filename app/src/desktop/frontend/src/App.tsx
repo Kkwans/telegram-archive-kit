@@ -17,6 +17,7 @@ import {
   House,
   Info,
   ListTodo,
+  Menu,
   MessagesSquare,
   Minus,
   Moon,
@@ -183,7 +184,6 @@ export default function App() {
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>([]);
   const [organizerOpen, setOrganizerOpen] = useState(false);
   const [expandedChatGroups, setExpandedChatGroups] = useState<Set<string>>(new Set());
-  const [localChatsExpanded, setLocalChatsExpanded] = useState(true);
   const { avatars: localAvatars, downloaded: onlineAvatarImages, applyOnlineSnapshot } = useLocalChatAvatars(chats, boot?.libraryKey ?? "", !!boot?.hasSession);
   const [chatsStatus, setChatsStatus] = useState<"loading" | "ready" | "error">("loading");
   const chatsRef = useRef<ChatRow[]>([]);
@@ -383,7 +383,6 @@ export default function App() {
         setChatGroups([]);
         setOrganizerOpen(false);
         setExpandedChatGroups(new Set());
-        setLocalChatsExpanded(true);
         setSelected("");
         setChatsStatus("loading");
       }
@@ -655,6 +654,7 @@ export default function App() {
       openChatOrganizer: () => setOrganizerOpen(true),
       applyOnlineSnapshot,
       onlineAvatarImages,
+      localAvatars,
       applyMediaSummary,
       toast,
       go,
@@ -669,7 +669,7 @@ export default function App() {
       applyPrefs: setPrefs,
       setToastSeconds,
     }),
-    [boot, chats, chatGroups, chatsStatus, selected, dl, op, done, login, running, history, tasks, prefs, onlineRequest, go, refresh, applyMediaSummary, toast, setToastSeconds, applyOnlineSnapshot, onlineAvatarImages]
+    [boot, chats, chatGroups, chatsStatus, selected, dl, op, done, login, running, history, tasks, prefs, onlineRequest, go, refresh, applyMediaSummary, toast, setToastSeconds, applyOnlineSnapshot, onlineAvatarImages, localAvatars]
   );
 
   useEffect(() => {
@@ -998,18 +998,19 @@ export default function App() {
           <div className="side-head">
             {!sideCollapsed && (
               <>
-                <button className="side-title-toggle" aria-expanded={localChatsExpanded} onClick={() => setLocalChatsExpanded((value) => !value)}>
-                  <ChevronRight size={12} className={localChatsExpanded ? "expanded" : ""} />
-                  <span className="side-title">本地聊天</span><span className="side-count">{chats.length}</span>
-                </button>
+                <div className="side-title-row">
+                  <Menu size={16} className="side-title-icon" aria-hidden="true" />
+                  <span className="side-title">本地聊天</span>
+                  <span className="side-count">{chats.length}</span>
+                </div>
                 <span className="spacer" />
                 <button className="side-manage" disabled={!boot?.libraryKey} onClick={() => setOrganizerOpen(true)} data-tip="管理分组与聊天名称" aria-label="管理聊天分组">
-                  <FolderTree size={12} />
+                  <FolderTree size={13} />
                 </button>
               </>
             )}
           </div>
-          <div className="chat-list" hidden={!localChatsExpanded}>
+          <div className="chat-list">
             {chats.length === 0 && (
               <div className="side-empty">
                 还没有聊天。

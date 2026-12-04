@@ -61,11 +61,11 @@ html[data-theme="dark"] .chat-organizer-groups { background: linear-gradient(135
 .chat-organizer-empty { padding: 30px 12px; color: var(--faint); text-align: center; }
 .chat-organizer-error { color: var(--danger); font-size: 11.5px; }
 .chat-organizer-foot { border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
-/* Refactored Sidebar Local Chat Groups — crisp visual hierarchy + pixel-exact right column alignment with .side-manage */
+/* Refactored Sidebar Local Chat Groups — pixel-exact left (27px center) and right (locked with scrollbar-gutter) alignment */
 .local-chat-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 2px; }
 .local-chat-group-head {
   display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px;
-  padding: 4px 4px 4px 10px; border: 1px solid transparent; border-radius: 9px;
+  padding: 4px 4px 4px 12px; border: 1px solid transparent; border-radius: 9px;
   background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 560;
   text-align: left; cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease;
 }

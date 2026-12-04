@@ -56,15 +56,14 @@ const AVATAR_HUES = [214, 158, 266, 22, 192, 336, 98, 42, 238, 174, 294, 8];
 
 export function avatarBackground(peer: string, color?: string) {
   if (color) return onlineGradient(hueFromHex(color));
-  // 32-bit FNV-1a avalanche mix ensures close numeric IDs diverge strongly.
+  // 32-bit FNV-1a avalanche mix (kept strictly unsigned with >>> 0 at every step
+  // so modulo never produces a negative index -> NaN hue).
   let h = 2166136261 >>> 0;
   for (let i = 0; i < peer.length; i++) {
-    h ^= peer.charCodeAt(i);
-    h = Math.imul(h, 16777619) >>> 0;
+    h = Math.imul((h ^ peer.charCodeAt(i)) >>> 0, 16777619) >>> 0;
   }
-  h ^= h >>> 16;
-  h = Math.imul(h, 2246822507) >>> 0;
-  h ^= h >>> 13;
+  h = Math.imul((h ^ (h >>> 16)) >>> 0, 2246822507) >>> 0;
+  h = (h ^ (h >>> 13)) >>> 0;
   const baseHue = AVATAR_HUES[h % AVATAR_HUES.length];
   const jitter = ((h >>> 8) % 15) - 7;
   return onlineGradient((baseHue + jitter + 360) % 360);
