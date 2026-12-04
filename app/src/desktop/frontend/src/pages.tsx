@@ -4162,7 +4162,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
             </button>
           </div>
         </div>
-        <div className="chat-toolbar">
+        <div className={`chat-toolbar ${sel.size > 0 ? "has-sel" : ""}`}>
           <span className={`select-summary ${sel.size > 0 ? "on" : ""}`}>
             {sel.size > 0
               ? <>已选 <b>{sel.size}</b> / {chats.length} 个聊天</>
@@ -4208,12 +4208,12 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
             </thead>
             <tbody>
               {(() => {
-                const renderRow = (c: ChatRow) => (
+                const renderRow = (c: ChatRow, inGroup = false) => (
                   <tr
                     key={c.slug}
                     tabIndex={0}
                     aria-selected={sel.has(c.slug)}
-                    className={sel.has(c.slug) ? "selected" : ""}
+                    className={`${sel.has(c.slug) ? "selected" : ""}${inGroup ? " chat-child-row" : ""}`.trim()}
                     onClick={() => showDetail(c)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -4264,7 +4264,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                 );
 
                 if (chatGroups.length === 0) {
-                  return sortedChats.map(renderRow);
+                  return sortedChats.map((c) => renderRow(c, false));
                 }
                 const knownIds = new Set(chatGroups.map((g) => g.id));
                 const sections = [
@@ -4307,6 +4307,16 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                   const groupMissing = sec.rows.reduce((sum, r) => sum + r.missing, 0);
                   const groupOfficial = sec.rows.reduce((sum, r) => sum + r.official, 0);
                   const groupPages = sec.rows.reduce((sum, r) => sum + r.pages, 0);
+                  let latestUpdatedAt = "";
+                  let latestUpdatedMs = -Infinity;
+                  for (const r of sec.rows) {
+                    if (!r.updatedAt) continue;
+                    const ms = Date.parse(r.updatedAt);
+                    if (Number.isFinite(ms) && ms > latestUpdatedMs) {
+                      latestUpdatedMs = ms;
+                      latestUpdatedAt = r.updatedAt;
+                    }
+                  }
                   return (
                     <Fragment key={sec.id}>
                       <tr className={`chat-group-row ${collapsed ? "is-collapsed" : "is-expanded"}`} onClick={toggleFold}>
@@ -4320,7 +4330,9 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         </td>
                         <td>
                           <div className="chat-group-name-cell">
-                            <FolderOpen size={14} className="chat-group-folder-icon" aria-hidden="true" />
+                            <span className="chat-group-icon-box" aria-hidden="true">
+                              <FolderOpen size={13} className="chat-group-folder-icon" />
+                            </span>
                             <strong>{sec.name}</strong>
                             <span className="chat-group-badge">{sec.rows.length}</span>
                           </div>
@@ -4332,7 +4344,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         </td>
                         <td className="chat-group-stat">{groupOfficial.toLocaleString()}</td>
                         <td className="chat-group-stat hide-sm">{groupPages.toLocaleString()}</td>
-                        <td className="chat-group-stat muted">—</td>
+                        <td className="chat-group-stat muted">{latestUpdatedAt ? dateTime(latestUpdatedAt) : "—"}</td>
                         <td className="row-action">
                           <div className="chat-group-toggle-wrap">
                             <span className="chat-group-toggle" aria-hidden="true">
@@ -4342,7 +4354,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                           </div>
                         </td>
                       </tr>
-                      {!collapsed && sec.rows.map(renderRow)}
+                      {!collapsed && sec.rows.map((c) => renderRow(c, true))}
                     </Fragment>
                   );
                 });

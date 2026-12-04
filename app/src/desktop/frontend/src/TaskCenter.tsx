@@ -37,6 +37,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { SyncPlans, type SyncPlanLocation } from "./SyncPlans";
 import type { Bootstrap, TaskDetail, TaskInfo } from "./types";
 import { bytes, dateTime, dateTimePrecise, duration, rate, rateParts } from "./format";
+import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
 
 const KIND_META: Record<string, { label: string; group: string; icon: typeof Download; tip?: string }> = {
   sync: { label: "下载", group: "download", icon: Download, tip: "下载当前聊天的媒体并重建网页" },
@@ -255,49 +256,113 @@ function allocateBytes(total: number, weights: number[]): number[] {
 function TaskSpeedChart({ task }: { task: TaskDetail }) {
   const samples = task.series ?? [];
   const [hover, setHover] = useState<number | null>(null);
-  if (samples.length < 2) {
+  const ceilingRef = useRef<{ taskId: string; value: number }>({ taskId: task.id, value: 0 });
+  const gradId = useMemo(() => `taskSpeedGrad-${task.id.replace(/[^a-zA-Z0-9_-]/g, "") || "cur"}`, [task.id]);
+
+  const geometry = useMemo(() => {
+    if (samples.length < 2) return null;
+    let peakVal = 0;
+    for (const s of samples) {
+      if (s.now > peakVal) peakVal = s.now;
+      if (s.avg > peakVal) peakVal = s.avg;
+    }
+    const prevCeiling = ceilingRef.current.taskId === task.id && ceilingRef.current.value > 0
+      ? ceilingRef.current.value
+      : undefined;
+    const max = pickSteppedRateCeiling(peakVal, 256 * 1024, task.state === "running" ? prevCeiling : undefined);
+    ceilingRef.current = { taskId: task.id, value: max };
+
+    const first = samples[0].at || task.startedAt;
+    const last = samples[samples.length - 1].at || task.finishedAt || Date.now();
+    const span = Math.max(1, last - first);
+
+    // Use real sample timestamps when monotonically increasing so pauses or
+    // retry intervals never misalign plotted points with X-axis time ticks.
+    let monotonicTime = first > 0 && last > first;
+    if (monotonicTime) {
+      for (let i = 1; i < samples.length; i++) {
+        if (!samples[i].at || samples[i].at < samples[i - 1].at) {
+          monotonicTime = false;
+          break;
+        }
+      }
+    }
+
+    const xs = samples.map((s, i) =>
+      monotonicTime ? Math.max(0, Math.min(100, ((s.at - first) / span) * 100)) : (i / (samples.length - 1)) * 100
+    );
+    const yOf = (val: number) => 100 - Math.min(1, Math.max(0, val / max)) * 100;
+
+    const nowPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.now) }));
+    const avgPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.avg) }));
+
+    return {
+      max,
+      first,
+      span,
+      xs,
+      nowPts,
+      avgPts,
+      nowLine: buildSmoothLinePath(nowPts, 0, 100),
+      nowArea: buildSmoothAreaPath(nowPts, 100, 0, 100),
+      avgLine: buildSmoothLinePath(avgPts, 0, 100),
+    };
+  }, [samples, task.id, task.startedAt, task.finishedAt, task.state]);
+
+  if (!geometry) {
     return <div className="chart-empty">这个任务没有保留速度采样。</div>;
   }
-  const max = Math.max(1, ...samples.flatMap((s) => [s.now, s.avg]));
-  const first = samples[0].at || task.startedAt;
-  const last = samples[samples.length - 1].at || task.finishedAt || Date.now();
-  const span = Math.max(1, last - first);
+
   const ticks = [0, 0.25, 0.5, 0.75, 1];
-  const pointAt = (index: number) => {
-    const sample = samples[index];
-    return {
-      x: (index / (samples.length - 1)) * 100,
-      nowY: 100 - Math.min(1, sample.now / max) * 100,
-      avgY: 100 - Math.min(1, sample.avg / max) * 100,
-    };
-  };
-  const points = (key: "now" | "avg") =>
-    samples.map((sample, index) => `${((index / (samples.length - 1)) * 100).toFixed(2)},${(100 - Math.min(1, sample[key] / max) * 100).toFixed(2)}`).join(" ");
   const onMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
-    const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    setHover(Math.round(ratio * (samples.length - 1)));
+    const targetX = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
+    let best = 0;
+    let bestDiff = Infinity;
+    for (let i = 0; i < geometry.xs.length; i++) {
+      const diff = Math.abs(geometry.xs[i] - targetX);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = i;
+      }
+    }
+    setHover(best);
   };
-  const hovering = hover === null ? null : samples[hover];
-  const point = hover === null ? null : pointAt(hover);
-  const hoverTime = hovering ? (hovering.at || first + span * (hover! / (samples.length - 1))) : 0;
-  const tipPosition = point && point.x > 68 ? "flip" : point && point.x < 32 ? "start" : "";
+  const hovering = hover !== null && samples[hover] ? samples[hover] : null;
+  const hoverX = hover !== null ? geometry.xs[hover] : 0;
+  const hoverNowY = hover !== null ? geometry.nowPts[hover]?.y ?? 100 : 100;
+  const hoverAvgY = hover !== null ? geometry.avgPts[hover]?.y ?? 100 : 100;
+  const hoverTime = hovering ? (hovering.at || geometry.first + geometry.span * (hoverX / 100)) : 0;
+  const tipPosition = hoverX > 68 ? "flip" : hoverX < 28 ? "start" : "";
+
   return (
     <div className="speed-chart">
+      <div className="speed-chart-legend">
+        <span><i className="now" /> 实时速度</span>
+        <span><i className="avg" /> 累计平均</span>
+        <span className="speed-chart-samples">已采样 {samples.length} 点</span>
+      </div>
       <div className="speed-chart-body">
         <div className="speed-y-axis" aria-hidden="true">
           {ticks.map((f) => (
-            <span key={f} style={{ top: `${(1 - f) * 100}%` }}>{rate(max * f)}</span>
+            <span key={f} style={{ top: `${(1 - f) * 100}%` }}>{rate(geometry.max * f)}</span>
           ))}
         </div>
         <div className="speed-plot" onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="历史下载速度曲线">
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
+              </linearGradient>
+            </defs>
             {ticks.map((f) => (
               <line key={f} className="grid" x1="0" x2="100" y1={(1 - f) * 100} y2={(1 - f) * 100} vectorEffect="non-scaling-stroke" />
             ))}
-            <polyline className="avg" points={points("avg")} vectorEffect="non-scaling-stroke" />
-            <polyline className="now" points={points("now")} vectorEffect="non-scaling-stroke" />
+            {geometry.nowArea && <path className="now-area" d={geometry.nowArea} fill={`url(#${gradId})`} />}
+            {geometry.avgLine && <path className="avg" d={geometry.avgLine} vectorEffect="non-scaling-stroke" />}
+            {geometry.nowLine && <path className="now" d={geometry.nowLine} vectorEffect="non-scaling-stroke" />}
           </svg>
           <div className="speed-x-axis" aria-hidden="true">
             {ticks.map((f, index) => (
@@ -306,19 +371,19 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
                 className={index === 0 ? "start" : index === ticks.length - 1 ? "end" : ""}
                 style={{ left: `${f * 100}%` }}
               >
-                {clockText(first + span * f)}
+                {clockText(geometry.first + geometry.span * f)}
               </span>
             ))}
           </div>
-          {hovering && point && (
+          {hovering && (
             <>
-              <div className="speed-crosshair" style={{ left: `${point.x}%` }} />
-              <div className="speed-point now" style={{ left: `${point.x}%`, top: `${point.nowY}%` }} />
-              <div className="speed-point avg" style={{ left: `${point.x}%`, top: `${point.avgY}%` }} />
-              <div className={`speed-tip ${tipPosition}`} style={{ left: `${point.x}%` }}>
+              <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
+              <div className="speed-point now" style={{ left: `${hoverX}%`, top: `${hoverNowY}%` }} />
+              <div className="speed-point avg" style={{ left: `${hoverX}%`, top: `${hoverAvgY}%` }} />
+              <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
                 <b>{clockText(hoverTime)}</b>
-                <span><i className="now" /> 实时 {rate(hovering.now)}</span>
-                <span><i className="avg" /> 平均 {rate(hovering.avg)}</span>
+                <span><i className="now" /> 实时 <em>{rate(hovering.now)}</em></span>
+                <span><i className="avg" /> 平均 <em>{rate(hovering.avg)}</em></span>
               </div>
             </>
           )}

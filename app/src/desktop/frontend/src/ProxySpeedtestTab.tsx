@@ -12,7 +12,8 @@ import {
 import { call } from "./rpc";
 import { bytes } from "./format";
 import { Select } from "./Select";
-import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
+import { pickSteppedRateCeiling } from "./chartUtils";
+import { SmoothRateChart } from "./SmoothRateChart";
 import {
   CountryFlag,
   extractCountryCode,
@@ -20,7 +21,7 @@ import {
   regionDisplayName,
   stripFlagEmoji,
 } from "./proxyMeta";
-import type { ProxyEgress, ProxySpeedtestStatus, ProxyStatus, ToastKind } from "./types";
+import type { ProxyEgress, ProxySpeedtestSample, ProxySpeedtestStatus, ProxyStatus, ToastKind } from "./types";
 
 const DOWNLOAD_CAP_PRESETS = [50, 100, 200, 500];
 const THREAD_OPTIONS = [
@@ -42,6 +43,41 @@ function fmtMbps(bps: number): string {
   return `${((bps * 8) / 1_000_000).toFixed(1)} Mbps`;
 }
 
+function buildPhaseCurve(
+  list: ProxySpeedtestSample[],
+  pickValue: (s: ProxySpeedtestSample) => number,
+  ceilingRef: React.MutableRefObject<number>,
+  minCeilingBps: number
+) {
+  if (list.length < 2) return null;
+  let peakVal = 0;
+  for (const s of list) {
+    const v = pickValue(s);
+    if (v > peakVal) peakVal = v;
+  }
+  const maxY = pickSteppedRateCeiling(peakVal, minCeilingBps, ceilingRef.current > 0 ? ceilingRef.current : undefined);
+  ceilingRef.current = maxY;
+
+  const startMs = list[0].elapsedMs;
+  const endMs = list[list.length - 1].elapsedMs;
+  const spanMs = Math.max(500, endMs - startMs);
+
+  const xCoords = list.map((s, i) => {
+    if (endMs > startMs) {
+      return Math.max(0, Math.min(100, ((s.elapsedMs - startMs) / spanMs) * 100));
+    }
+    return (i / (list.length - 1)) * 100;
+  });
+  const values = list.map(pickValue);
+  const xLabels = [
+    { pct: 0, text: "0s" },
+    { pct: 50, text: `${(spanMs / 2000).toFixed(1)}s` },
+    { pct: 100, text: `${(spanMs / 1000).toFixed(1)}s` },
+  ];
+
+  return { maxY, startMs, spanMs, xCoords, values, xLabels };
+}
+
 export function ProxySpeedtestTab({
   status,
   egress,
@@ -57,9 +93,8 @@ export function ProxySpeedtestTab({
   const [maxUploadMB, setMaxUploadMB] = useState(30);
   const [threads, setThreads] = useState(4);
   const [st, setSt] = useState<ProxySpeedtestStatus | null>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const yCeilingRef = useRef<number>(4 * 1024 * 1024);
+  const dlCeilingRef = useRef<number>(0);
+  const ulCeilingRef = useRef<number>(0);
 
   const poll = useCallback(async () => {
     try {
@@ -87,7 +122,8 @@ export function ProxySpeedtestTab({
     setMaxDownloadMB(dlCap);
     setCustomCap(String(dlCap));
     try {
-      yCeilingRef.current = 4 * 1024 * 1024;
+      dlCeilingRef.current = 0;
+      ulCeilingRef.current = 0;
       const next = await call<ProxySpeedtestStatus>("proxySpeedtestStart", {
         maxDownloadMB: dlCap,
         maxUploadMB,
@@ -95,7 +131,6 @@ export function ProxySpeedtestTab({
         threads,
       });
       setSt(next);
-      setHoverIdx(null);
     } catch (e) {
       toast((e as Error).message, "error");
     }
@@ -115,65 +150,26 @@ export function ProxySpeedtestTab({
   const nodeCode = extractCountryCode(activeNode);
   const mult = extractMultiplier(activeNode);
   const samples = st?.samples || [];
+  const showUpload = testUpload || Boolean(st?.testUpload);
 
-  const chart = useMemo(() => {
-    const W = 760;
-    const H = 230;
-    const padL = 62;
-    const padR = 16;
-    const padT = 18;
-    const padB = 28;
-    const innerW = W - padL - padR;
-    const innerH = H - padT - padB;
-    const baseY = padT + innerH;
+  const dlSamples = useMemo(
+    () => samples.filter((s) => s.phase !== "upload"),
+    [samples]
+  );
+  const ulSamples = useMemo(
+    () => samples.filter((s) => s.phase === "upload"),
+    [samples]
+  );
 
-    let peakVal = 0;
-    for (const s of samples) {
-      if (s.downloadBps > peakVal) peakVal = s.downloadBps;
-      if (s.uploadBps > peakVal) peakVal = s.uploadBps;
-    }
-    const maxVal = pickSteppedRateCeiling(peakVal, 1024 * 1024, samples.length > 0 ? yCeilingRef.current : undefined);
-    yCeilingRef.current = maxVal;
+  const dlCurve = useMemo(
+    () => buildPhaseCurve(dlSamples, (s) => s.downloadBps, dlCeilingRef, 1024 * 1024),
+    [dlSamples]
+  );
+  const ulCurve = useMemo(
+    () => buildPhaseCurve(ulSamples, (s) => s.uploadBps, ulCeilingRef, 512 * 1024),
+    [ulSamples]
+  );
 
-    const maxElapsed = Math.max(1000, samples.length ? samples[samples.length - 1].elapsedMs : 1000);
-    const xOf = (ms: number) => padL + (ms / maxElapsed) * innerW;
-    const yOf = (bps: number) => baseY - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
-
-    const dlPts = samples.map((s) => ({ x: xOf(s.elapsedMs), y: yOf(s.downloadBps) }));
-    const ulPts = samples.map((s) => ({ x: xOf(s.elapsedMs), y: yOf(s.uploadBps) }));
-
-    const dlLine = buildSmoothLinePath(dlPts, padT, baseY);
-    const dlArea = buildSmoothAreaPath(dlPts, baseY, padT, baseY);
-    const ulLine = buildSmoothLinePath(ulPts, padT, baseY);
-    const ulArea = buildSmoothAreaPath(ulPts, baseY, padT, baseY);
-
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
-      y: padT + innerH * (1 - r),
-      label: fmtBps(maxVal * r),
-    }));
-
-    return { W, H, padL, padR, padT, padB, innerW, innerH, maxVal, maxElapsed, xOf, yOf, dlLine, dlArea, ulLine, ulArea, yTicks };
-  }, [samples]);
-
-  const onChartMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!samples.length || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * chart.W;
-    const ratio = Math.max(0, Math.min(1, (relX - chart.padL) / chart.innerW));
-    const targetMs = ratio * chart.maxElapsed;
-    let best = 0;
-    let bestDiff = Infinity;
-    for (let i = 0; i < samples.length; i++) {
-      const diff = Math.abs(samples[i].elapsedMs - targetMs);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        best = i;
-      }
-    }
-    setHoverIdx(best);
-  };
-
-  const hovered = hoverIdx !== null && samples[hoverIdx] ? samples[hoverIdx] : null;
   const dlProgress =
     st && st.targetDownloadBytes > 0
       ? Math.min(100, Math.round((st.downloadedBytes * 100) / st.targetDownloadBytes))
@@ -239,93 +235,98 @@ export function ProxySpeedtestTab({
         </div>
       </section>
 
-      {/* Options Strip — Clean 3-group symmetric toolbar */}
-      <section className="panel proxy-speed-config">
-        <div className="proxy-speed-cfg-item">
-          <span className="proxy-control-label">下载上限</span>
-          <div className="proxy-seg">
-            {DOWNLOAD_CAP_PRESETS.map((mb) => (
-              <button
-                key={mb}
-                type="button"
-                className={maxDownloadMB === mb ? "on" : ""}
-                disabled={Boolean(st?.running)}
-                onClick={() => {
-                  setMaxDownloadMB(mb);
-                  setCustomCap(String(mb));
-                }}
-              >
-                {mb} MB
-              </button>
-            ))}
-          </div>
-          <div className="proxy-speed-custom-mb">
-            <input
-              type="number"
-              min={10}
-              max={2048}
-              step={10}
-              disabled={Boolean(st?.running)}
-              value={customCap}
-              onChange={(e) => {
-                setCustomCap(e.target.value);
-                const n = Number(e.target.value);
-                if (Number.isFinite(n) && n >= 10) setMaxDownloadMB(n);
-              }}
-              aria-label="自定义最大下载流量 MB"
-            />
-            <span>MB</span>
-          </div>
-        </div>
-
-        <span className="proxy-speed-sep" aria-hidden="true" />
-
-        <div className="proxy-speed-cfg-item">
-          <label className="proxy-inline-switch">
-            <span className="proxy-control-label">测试上传</span>
-            <span className={`switch ${testUpload ? "on" : ""}`}>
+      {/* Options Bar — Structured 3-column parameter cells */}
+      <section className="panel proxy-speed-config-grid">
+        <div className="proxy-speed-cfg-cell">
+          <span className="proxy-speed-cfg-title">下载流量上限</span>
+          <div className="proxy-speed-cfg-controls">
+            <div className="proxy-seg">
+              {DOWNLOAD_CAP_PRESETS.map((mb) => (
+                <button
+                  key={mb}
+                  type="button"
+                  className={maxDownloadMB === mb ? "on" : ""}
+                  disabled={Boolean(st?.running)}
+                  onClick={() => {
+                    setMaxDownloadMB(mb);
+                    setCustomCap(String(mb));
+                  }}
+                >
+                  {mb} MB
+                </button>
+              ))}
+            </div>
+            <div className="proxy-speed-custom-mb">
               <input
-                type="checkbox"
-                role="switch"
-                checked={testUpload}
+                type="number"
+                min={10}
+                max={2048}
+                step={10}
                 disabled={Boolean(st?.running)}
-                onChange={(e) => setTestUpload(e.target.checked)}
-                aria-label="同时测试上传速度"
+                value={customCap}
+                onChange={(e) => {
+                  setCustomCap(e.target.value);
+                  const n = Number(e.target.value);
+                  if (Number.isFinite(n) && n >= 10) setMaxDownloadMB(n);
+                }}
+                aria-label="自定义最大下载流量 MB"
               />
-              <i />
-            </span>
-          </label>
-          <div className={`proxy-speed-custom-mb ${!testUpload ? "is-disabled" : ""}`}>
-            <input
-              type="number"
-              min={5}
-              max={512}
-              step={5}
-              disabled={Boolean(st?.running) || !testUpload}
-              value={maxUploadMB}
-              onChange={(e) => setMaxUploadMB(Math.max(5, Math.min(512, Number(e.target.value) || 30)))}
-              aria-label="上传流量上限 MB"
-            />
-            <span>MB</span>
+              <span>MB</span>
+            </div>
           </div>
         </div>
 
-        <span className="proxy-speed-sep" aria-hidden="true" />
+        <div className="proxy-speed-cfg-cell">
+          <span className="proxy-speed-cfg-title">上传速度测试</span>
+          <div className="proxy-speed-cfg-controls">
+            <label className="proxy-inline-switch">
+              <span className={`switch ${testUpload ? "on" : ""}`}>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={testUpload}
+                  disabled={Boolean(st?.running)}
+                  onChange={(e) => setTestUpload(e.target.checked)}
+                  aria-label="同时测试上传速度"
+                />
+                <i />
+              </span>
+              <span className="proxy-control-label">{testUpload ? "已开启" : "未开启"}</span>
+            </label>
+            <div className={`proxy-speed-custom-mb ${!testUpload ? "is-disabled" : ""}`}>
+              <input
+                type="number"
+                min={5}
+                max={512}
+                step={5}
+                disabled={Boolean(st?.running) || !testUpload}
+                value={maxUploadMB}
+                onChange={(e) => setMaxUploadMB(Math.max(5, Math.min(512, Number(e.target.value) || 30)))}
+                aria-label="上传流量上限 MB"
+              />
+              <span>MB</span>
+            </div>
+          </div>
+        </div>
 
-        <div className="proxy-speed-cfg-item proxy-speed-threads">
+        <div className="proxy-speed-cfg-cell proxy-speed-threads-cell">
           <span
-            className="proxy-control-label proxy-hover-hint"
+            className="proxy-speed-cfg-title proxy-hover-hint"
             data-tip="同时建立的并行连接数。跨境高延迟节点受单连接 TCP 窗口限制，1~2 线程常跑不满带宽；4 线程最贴近 TAK 多线程实际下载速度，8 线程可测节点极限峰值。"
           >
-            并发线程
+            并发线程数
           </span>
-          <Select
-            ariaLabel="测速并发线程数"
-            value={String(threads)}
-            disabled={Boolean(st?.running)}
-            onChange={(v) => setThreads(Number(v) || 4)}
-            options={THREAD_OPTIONS}
-          />
+          <div className="proxy-speed-cfg-controls">
+            <div className="proxy-speed-threads-select">
+              <Select
+                ariaLabel="测速并发线程数"
+                value={String(threads)}
+                disabled={Boolean(st?.running)}
+                onChange={(v) => setThreads(Number(v) || 4)}
+                options={THREAD_OPTIONS}
+              />
+            </div>
+          </div>
         </div>
       </section>
 
@@ -373,7 +374,7 @@ export function ProxySpeedtestTab({
             <span><ArrowUpFromLine size={13} /> 上传速度</span>
             {st?.running && st.phase === "upload" && <Loader2 size={13} className="spin" />}
           </div>
-          {st?.testUpload || testUpload ? (
+          {showUpload ? (
             <>
               <strong className="proxy-kpi-val ok">{fmtBps(st?.avgUploadBps || 0)}</strong>
               <small>峰值 {fmtBps(st?.peakUploadBps || 0)} · {bytes(st?.uploadedBytes || 0)}</small>
@@ -381,149 +382,171 @@ export function ProxySpeedtestTab({
           ) : (
             <>
               <strong className="proxy-kpi-val muted">未开启</strong>
-              <small>勾选上方「同时测试上传」可测上行带宽</small>
+              <small>开启上方「上传速度测试」可测上行带宽</small>
             </>
           )}
         </div>
       </section>
 
-      {/* Interactive Speed Curve */}
-      <section className="panel proxy-chart-card">
-        <div className="proxy-chart-head">
-          <div>
-            <h3>实时测速曲线</h3>
-            <span className="proxy-chart-sub">
-              {samples.length
-                ? `已采样 ${samples.length} 个点 · 耗时 ${((st?.elapsedMs || 0) / 1000).toFixed(1)}s（移动鼠标查看曲线明细）`
-                : "点击右上角「开始测速」开始采集当前节点的下载 / 上传速率曲线"}
-            </span>
+      {/* Independent Download & Upload Speed Curves (side-by-side when upload enabled) */}
+      <section className={`proxy-speed-charts-grid ${showUpload ? "is-split" : ""}`}>
+        {/* Download Chart */}
+        <div className="panel proxy-chart-card">
+          <div className="proxy-chart-head">
+            <div>
+              <h3>下载速度曲线</h3>
+              <span className="proxy-chart-sub">
+                {dlCurve
+                  ? `已采样 ${dlSamples.length} 点 · 耗时 ${(dlCurve.spanMs / 1000).toFixed(1)}s`
+                  : "点击右上角「开始测速」采集下载速率曲线"}
+              </span>
+            </div>
+            <div className="proxy-chart-legend">
+              <span><i className="dot dl" /> 下载速率</span>
+              {st?.peakDownloadBps ? (
+                <span className="proxy-chart-peak">峰值 {fmtBps(st.peakDownloadBps)}</span>
+              ) : null}
+            </div>
           </div>
-          <div className="proxy-chart-legend">
-            <span><i className="dot dl" /> 下载速率</span>
-            {(testUpload || st?.testUpload) && <span><i className="dot ul" /> 上传速率</span>}
+
+          <div className="proxy-chart-stage">
+            {!dlCurve ? (
+              <div className="proxy-chart-empty">
+                {st?.running && st.phase === "download" ? (
+                  <>
+                    <Loader2 size={18} className="spin" />
+                    <span>正在建立下载连接并采集曲线…</span>
+                  </>
+                ) : (
+                  <span>暂无下载测速数据</span>
+                )}
+              </div>
+            ) : (
+              <SmoothRateChart
+                xCoords={dlCurve.xCoords}
+                series={[
+                  {
+                    id: "dl",
+                    color: "var(--accent)",
+                    values: dlCurve.values,
+                    strokeWidth: 2.2,
+                    fillOpacity: 0.26,
+                  },
+                ]}
+                maxY={dlCurve.maxY}
+                formatY={fmtBps}
+                xLabels={dlCurve.xLabels}
+                height={208}
+                ariaLabel="下载速度曲线"
+                renderTooltip={(idx) => {
+                  const s = dlSamples[idx];
+                  if (!s) return null;
+                  const relSec = Math.max(0, (s.elapsedMs - dlCurve.startMs) / 1000);
+                  return (
+                    <>
+                      <div className="proxy-tt-head">
+                        <strong>{relSec.toFixed(2)}s</strong>
+                        <span>下载阶段</span>
+                      </div>
+                      <div className="proxy-tt-row">
+                        <span><i className="dot dl" /> 实时下载</span>
+                        <b>{fmtBps(s.downloadBps)}</b>
+                      </div>
+                      <div className="proxy-tt-row">
+                        <span>换算带宽</span>
+                        <b>{fmtMbps(s.downloadBps)}</b>
+                      </div>
+                      <div className="proxy-tt-foot">累计下载 {bytes(s.downloadedBytes)}</div>
+                    </>
+                  );
+                }}
+              />
+            )}
           </div>
         </div>
 
-        <div className="proxy-chart-stage">
-          {samples.length < 2 ? (
-            <div className="proxy-chart-empty">
-              {st?.running ? (
-                <>
-                  <Loader2 size={18} className="spin" />
-                  <span>正在建立连接并采集速率曲线…</span>
-                </>
+        {/* Upload Chart (independent right-hand panel when upload test is enabled) */}
+        {showUpload && (
+          <div className="panel proxy-chart-card">
+            <div className="proxy-chart-head">
+              <div>
+                <h3>上传速度曲线</h3>
+                <span className="proxy-chart-sub">
+                  {ulCurve
+                    ? `已采样 ${ulSamples.length} 点 · 耗时 ${(ulCurve.spanMs / 1000).toFixed(1)}s`
+                    : st?.running && st.phase === "download"
+                    ? "下载阶段完成后自动开始上行测速"
+                    : "独立纵轴展示上行速率变化"}
+                </span>
+              </div>
+              <div className="proxy-chart-legend">
+                <span><i className="dot ul" /> 上传速率</span>
+                {st?.peakUploadBps ? (
+                  <span className="proxy-chart-peak">峰值 {fmtBps(st.peakUploadBps)}</span>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="proxy-chart-stage">
+              {!ulCurve ? (
+                <div className="proxy-chart-empty">
+                  {st?.running ? (
+                    <>
+                      <Loader2 size={18} className="spin" />
+                      <span>
+                        {st.phase === "upload"
+                          ? "正在建立上传连接并采集曲线…"
+                          : "等待下载测速完成后开始上传测试…"}
+                      </span>
+                    </>
+                  ) : (
+                    <span>暂无上传测速数据</span>
+                  )}
+                </div>
               ) : (
-                <span>暂无测速数据</span>
+                <SmoothRateChart
+                  xCoords={ulCurve.xCoords}
+                  series={[
+                    {
+                      id: "ul",
+                      color: "var(--ok)",
+                      values: ulCurve.values,
+                      strokeWidth: 2.2,
+                      fillOpacity: 0.24,
+                    },
+                  ]}
+                  maxY={ulCurve.maxY}
+                  formatY={fmtBps}
+                  xLabels={ulCurve.xLabels}
+                  height={208}
+                  ariaLabel="上传速度曲线"
+                  renderTooltip={(idx) => {
+                    const s = ulSamples[idx];
+                    if (!s) return null;
+                    const relSec = Math.max(0, (s.elapsedMs - ulCurve.startMs) / 1000);
+                    return (
+                      <>
+                        <div className="proxy-tt-head">
+                          <strong>{relSec.toFixed(2)}s</strong>
+                          <span>上传阶段</span>
+                        </div>
+                        <div className="proxy-tt-row">
+                          <span><i className="dot ul" /> 实时上传</span>
+                          <b>{fmtBps(s.uploadBps)}</b>
+                        </div>
+                        <div className="proxy-tt-row">
+                          <span>换算带宽</span>
+                          <b>{fmtMbps(s.uploadBps)}</b>
+                        </div>
+                        <div className="proxy-tt-foot">累计上传 {bytes(s.uploadedBytes)}</div>
+                      </>
+                    );
+                  }}
+                />
               )}
             </div>
-          ) : (
-            <>
-              <svg
-                ref={svgRef}
-                className="proxy-svg-chart"
-                viewBox={`0 0 ${chart.W} ${chart.H}`}
-                preserveAspectRatio="none"
-                onMouseMove={onChartMove}
-                onMouseLeave={() => setHoverIdx(null)}
-              >
-                <defs>
-                  <linearGradient id="speedDlGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
-                  </linearGradient>
-                  <linearGradient id="speedUlGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.24" />
-                    <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.01" />
-                  </linearGradient>
-                </defs>
-                {chart.yTicks.map((t, i) => (
-                  <g key={i}>
-                    <line
-                      x1={chart.padL}
-                      x2={chart.W - chart.padR}
-                      y1={t.y}
-                      y2={t.y}
-                      className="proxy-chart-grid"
-                    />
-                    <text x={chart.padL - 8} y={t.y + 3.5} textAnchor="end" className="proxy-chart-axis">
-                      {t.label}
-                    </text>
-                  </g>
-                ))}
-                {chart.dlArea && <path d={chart.dlArea} fill="url(#speedDlGrad)" />}
-                {chart.dlLine && <path d={chart.dlLine} fill="none" stroke="var(--accent)" strokeWidth="2.2" />}
-                {(testUpload || st?.testUpload) && chart.ulArea && <path d={chart.ulArea} fill="url(#speedUlGrad)" />}
-                {(testUpload || st?.testUpload) && chart.ulLine && (
-                  <path d={chart.ulLine} fill="none" stroke="var(--ok)" strokeWidth="2" />
-                )}
-                {hovered && (
-                  <g>
-                    <line
-                      x1={chart.xOf(hovered.elapsedMs)}
-                      x2={chart.xOf(hovered.elapsedMs)}
-                      y1={chart.padT}
-                      y2={chart.H - chart.padB}
-                      className="proxy-chart-cursor"
-                    />
-                    <circle
-                      cx={chart.xOf(hovered.elapsedMs)}
-                      cy={chart.yOf(hovered.downloadBps)}
-                      r="4.2"
-                      fill="var(--accent)"
-                      stroke="var(--surface)"
-                      strokeWidth="2"
-                    />
-                    {(testUpload || st?.testUpload) && hovered.uploadBps > 0 && (
-                      <circle
-                        cx={chart.xOf(hovered.elapsedMs)}
-                        cy={chart.yOf(hovered.uploadBps)}
-                        r="4.2"
-                        fill="var(--ok)"
-                        stroke="var(--surface)"
-                        strokeWidth="2"
-                      />
-                    )}
-                  </g>
-                )}
-                <text x={chart.padL} y={chart.H - 6} className="proxy-chart-axis">0s</text>
-                <text x={chart.padL + chart.innerW / 2} y={chart.H - 6} textAnchor="middle" className="proxy-chart-axis">
-                  {((chart.maxElapsed / 2) / 1000).toFixed(1)}s
-                </text>
-                <text x={chart.W - chart.padR} y={chart.H - 6} textAnchor="end" className="proxy-chart-axis">
-                  {(chart.maxElapsed / 1000).toFixed(1)}s
-                </text>
-              </svg>
-
-              {hovered && (
-                <div
-                  className="proxy-chart-tooltip"
-                  style={{
-                    left: `${Math.min(72, Math.max(8, (chart.xOf(hovered.elapsedMs) / chart.W) * 100))}%`,
-                  }}
-                >
-                  <div className="proxy-tt-head">
-                    <strong>{(hovered.elapsedMs / 1000).toFixed(2)}s</strong>
-                    <span>{hovered.phase === "upload" ? "上传阶段" : "下载阶段"}</span>
-                  </div>
-                  <div className="proxy-tt-row">
-                    <span><i className="dot dl" /> 下载</span>
-                    <b>{fmtBps(hovered.downloadBps)} ({fmtMbps(hovered.downloadBps)})</b>
-                  </div>
-                  {(testUpload || st?.testUpload) && (
-                    <div className="proxy-tt-row">
-                      <span><i className="dot ul" /> 上传</span>
-                      <b>{fmtBps(hovered.uploadBps)} ({fmtMbps(hovered.uploadBps)})</b>
-                    </div>
-                  )}
-                  <div className="proxy-tt-foot">
-                    累计下载 {bytes(hovered.downloadedBytes)}
-                    {hovered.uploadedBytes > 0 ? ` · 上传 ${bytes(hovered.uploadedBytes)}` : ""}
-                  </div>
-                </div>
-              )}
-            </>
-          )}
-        </div>
+          </div>
+        )}
       </section>
     </div>
   );

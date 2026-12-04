@@ -16,7 +16,8 @@ import {
 import { call } from "./rpc";
 import { bytes } from "./format";
 import { Select } from "./Select";
-import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
+import { pickSteppedRateCeiling } from "./chartUtils";
+import { SmoothRateChart } from "./SmoothRateChart";
 import {
   CountryFlag,
   extractCountryCode,
@@ -81,8 +82,6 @@ export function ProxyMonitorTab({
   // Module 1: Realtime curve state
   const [windowSec, setWindowSec] = useState(300);
   const [realtime, setRealtime] = useState<TrafficRealtimeDTO | null>(null);
-  const [rtHoverIdx, setRtHoverIdx] = useState<number | null>(null);
-  const rtSvgRef = useRef<SVGSVGElement | null>(null);
   const rtCeilingRef = useRef<number>(256 * 1024);
 
   // Module 2: Summary analytics state
@@ -155,65 +154,40 @@ export function ProxyMonitorTab({
     }
   };
 
-  // Realtime SVG Chart geometry (smooth spline + hysteresis stepped Y-axis)
+  // Realtime Chart data (HTML axes + smooth cubic spline + hysteresis stepped Y-axis)
   const rtPoints = realtime?.points || [];
   const rtChart = useMemo(() => {
-    const W = 780;
-    const H = 220;
-    const padL = 64;
-    const padR = 16;
-    const padT = 18;
-    const padB = 26;
-    const innerW = W - padL - padR;
-    const innerH = H - padT - padB;
-    const baseY = padT + innerH;
-
+    if (rtPoints.length < 2) return null;
     let peakVal = 0;
     for (const p of rtPoints) {
       if (p.downBps > peakVal) peakVal = p.downBps;
       if (p.upBps > peakVal) peakVal = p.upBps;
     }
-    const maxVal = pickSteppedRateCeiling(peakVal, 64 * 1024, rtCeilingRef.current);
-    rtCeilingRef.current = maxVal;
+    const maxY = pickSteppedRateCeiling(peakVal, 64 * 1024, rtCeilingRef.current);
+    rtCeilingRef.current = maxY;
 
-    const count = Math.max(2, rtPoints.length);
-    const xOf = (i: number) => padL + (i / (count - 1)) * innerW;
-    const yOf = (bps: number) => baseY - Math.min(1, Math.max(0, bps / maxVal)) * innerH;
+    const count = rtPoints.length;
+    const xCoords = rtPoints.map((_, i) => (i / (count - 1)) * 100);
 
     // Gentle 3-point weighted visual smoothing (0.2 / 0.6 / 0.2) keeps curves
     // organic while preserving real peaks and exact tooltip values.
-    const smoothAt = (arr: typeof rtPoints, i: number, pick: (p: (typeof rtPoints)[number]) => number) => {
-      const c = pick(arr[i]);
-      if (i === 0 || i === arr.length - 1) return c;
-      return pick(arr[i - 1]) * 0.2 + c * 0.6 + pick(arr[i + 1]) * 0.2;
+    const smoothAt = (i: number, pick: (p: (typeof rtPoints)[number]) => number) => {
+      const c = pick(rtPoints[i]);
+      if (i === 0 || i === count - 1) return c;
+      return pick(rtPoints[i - 1]) * 0.2 + c * 0.6 + pick(rtPoints[i + 1]) * 0.2;
     };
 
-    const dnPts = rtPoints.map((_, i) => ({ x: xOf(i), y: yOf(smoothAt(rtPoints, i, (p) => p.downBps)) }));
-    const upPts = rtPoints.map((_, i) => ({ x: xOf(i), y: yOf(smoothAt(rtPoints, i, (p) => p.upBps)) }));
+    const downValues = rtPoints.map((_, i) => smoothAt(i, (p) => p.downBps));
+    const upValues = rtPoints.map((_, i) => smoothAt(i, (p) => p.upBps));
+    const xLabels = [
+      { pct: 0, text: fmtClock(rtPoints[0].ts) },
+      { pct: 50, text: fmtClock(rtPoints[Math.floor(count / 2)].ts) },
+      { pct: 100, text: fmtClock(rtPoints[count - 1].ts) },
+    ];
 
-    const dnLine = buildSmoothLinePath(dnPts, padT, baseY);
-    const dnArea = buildSmoothAreaPath(dnPts, baseY, padT, baseY);
-    const upLine = buildSmoothLinePath(upPts, padT, baseY);
-    const upArea = buildSmoothAreaPath(upPts, baseY, padT, baseY);
-
-    const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => ({
-      y: padT + innerH * (1 - r),
-      label: fmtRate(maxVal * r),
-    }));
-
-    return { W, H, padL, padR, padT, padB, innerW, innerH, xOf, yOf, dnLine, dnArea, upLine, upArea, yTicks };
+    return { maxY, xCoords, downValues, upValues, xLabels };
   }, [rtPoints]);
 
-  const onRtMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (rtPoints.length < 2 || !rtSvgRef.current) return;
-    const rect = rtSvgRef.current.getBoundingClientRect();
-    const relX = ((e.clientX - rect.left) / rect.width) * rtChart.W;
-    const ratio = Math.max(0, Math.min(1, (relX - rtChart.padL) / rtChart.innerW));
-    const idx = Math.round(ratio * (rtPoints.length - 1));
-    setRtHoverIdx(Math.max(0, Math.min(rtPoints.length - 1, idx)));
-  };
-
-  const rtHovered = rtHoverIdx !== null && rtPoints[rtHoverIdx] ? rtPoints[rtHoverIdx] : null;
   const activeNode = realtime?.activeNode || status.effectiveNode || status.activeNode || "";
   const activeCode = extractCountryCode(activeNode);
 
@@ -294,112 +268,59 @@ export function ProxyMonitorTab({
         </div>
 
         <div className="proxy-chart-stage">
-          {rtPoints.length < 2 ? (
+          {!rtChart ? (
             <div className="proxy-chart-empty">
               <Activity size={18} />
               <span>{status.running ? "正在采集实时流量样本…" : "独立代理未启动，启动后自动开始采集 TAK 内部流量"}</span>
             </div>
           ) : (
-            <>
-              <svg
-                ref={rtSvgRef}
-                className="proxy-svg-chart"
-                viewBox={`0 0 ${rtChart.W} ${rtChart.H}`}
-                preserveAspectRatio="none"
-                onMouseMove={onRtMouseMove}
-                onMouseLeave={() => setRtHoverIdx(null)}
-              >
-                <defs>
-                  <linearGradient id="rtDnGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.26" />
-                    <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
-                  </linearGradient>
-                  <linearGradient id="rtUpGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--ok)" stopOpacity="0.22" />
-                    <stop offset="100%" stopColor="var(--ok)" stopOpacity="0.01" />
-                  </linearGradient>
-                </defs>
-                {rtChart.yTicks.map((t, i) => (
-                  <g key={i}>
-                    <line
-                      x1={rtChart.padL}
-                      x2={rtChart.W - rtChart.padR}
-                      y1={t.y}
-                      y2={t.y}
-                      className="proxy-chart-grid"
-                    />
-                    <text x={rtChart.padL - 8} y={t.y + 3.5} textAnchor="end" className="proxy-chart-axis">
-                      {t.label}
-                    </text>
-                  </g>
-                ))}
-                {rtChart.dnArea && <path d={rtChart.dnArea} fill="url(#rtDnGrad)" />}
-                {rtChart.dnLine && <path d={rtChart.dnLine} fill="none" stroke="var(--accent)" strokeWidth="2" />}
-                {rtChart.upArea && <path d={rtChart.upArea} fill="url(#rtUpGrad)" />}
-                {rtChart.upLine && <path d={rtChart.upLine} fill="none" stroke="var(--ok)" strokeWidth="1.8" />}
-                {rtHovered && rtHoverIdx !== null && (
-                  <g>
-                    <line
-                      x1={rtChart.xOf(rtHoverIdx)}
-                      x2={rtChart.xOf(rtHoverIdx)}
-                      y1={rtChart.padT}
-                      y2={rtChart.H - rtChart.padB}
-                      className="proxy-chart-cursor"
-                    />
-                    <circle
-                      cx={rtChart.xOf(rtHoverIdx)}
-                      cy={rtChart.yOf(rtHovered.downBps)}
-                      r="4"
-                      fill="var(--accent)"
-                      stroke="var(--surface)"
-                      strokeWidth="2"
-                    />
-                    <circle
-                      cx={rtChart.xOf(rtHoverIdx)}
-                      cy={rtChart.yOf(rtHovered.upBps)}
-                      r="3.8"
-                      fill="var(--ok)"
-                      stroke="var(--surface)"
-                      strokeWidth="2"
-                    />
-                  </g>
-                )}
-                <text x={rtChart.padL} y={rtChart.H - 6} className="proxy-chart-axis">
-                  {fmtClock(rtPoints[0].ts)}
-                </text>
-                <text x={rtChart.padL + rtChart.innerW / 2} y={rtChart.H - 6} textAnchor="middle" className="proxy-chart-axis">
-                  {fmtClock(rtPoints[Math.floor(rtPoints.length / 2)].ts)}
-                </text>
-                <text x={rtChart.W - rtChart.padR} y={rtChart.H - 6} textAnchor="end" className="proxy-chart-axis">
-                  {fmtClock(rtPoints[rtPoints.length - 1].ts)}
-                </text>
-              </svg>
-
-              {rtHovered && rtHoverIdx !== null && (
-                <div
-                  className="proxy-chart-tooltip"
-                  style={{
-                    left: `${Math.min(70, Math.max(8, (rtChart.xOf(rtHoverIdx) / rtChart.W) * 100))}%`,
-                  }}
-                >
-                  <div className="proxy-tt-head">
-                    <strong>{fmtClock(rtHovered.ts)}</strong>
-                    <span>{formatMultiplierLabel(rtHovered.multiplier || 1)}</span>
-                  </div>
-                  <div className="proxy-tt-row">
-                    <span><i className="dot dl" /> 下载</span>
-                    <b>{fmtRate(rtHovered.downBps)}</b>
-                  </div>
-                  <div className="proxy-tt-row">
-                    <span><i className="dot ul" /> 上传</span>
-                    <b>{fmtRate(rtHovered.upBps)}</b>
-                  </div>
-                  {rtHovered.nodeName && (
-                    <div className="proxy-tt-foot">{stripFlagEmoji(rtHovered.nodeName)}</div>
-                  )}
-                </div>
-              )}
-            </>
+            <SmoothRateChart
+              xCoords={rtChart.xCoords}
+              series={[
+                {
+                  id: "dn",
+                  color: "var(--accent)",
+                  values: rtChart.downValues,
+                  strokeWidth: 2,
+                  fillOpacity: 0.26,
+                },
+                {
+                  id: "up",
+                  color: "var(--ok)",
+                  values: rtChart.upValues,
+                  strokeWidth: 1.8,
+                  fillOpacity: 0.2,
+                },
+              ]}
+              maxY={rtChart.maxY}
+              formatY={fmtRate}
+              xLabels={rtChart.xLabels}
+              height={212}
+              ariaLabel="实时上传与下载流量曲线"
+              renderTooltip={(idx) => {
+                const pt = rtPoints[idx];
+                if (!pt) return null;
+                return (
+                  <>
+                    <div className="proxy-tt-head">
+                      <strong>{fmtClock(pt.ts)}</strong>
+                      <span>{formatMultiplierLabel(pt.multiplier || 1)}</span>
+                    </div>
+                    <div className="proxy-tt-row">
+                      <span><i className="dot dl" /> 下载</span>
+                      <b>{fmtRate(pt.downBps)}</b>
+                    </div>
+                    <div className="proxy-tt-row">
+                      <span><i className="dot ul" /> 上传</span>
+                      <b>{fmtRate(pt.upBps)}</b>
+                    </div>
+                    {pt.nodeName && (
+                      <div className="proxy-tt-foot">{stripFlagEmoji(pt.nodeName)}</div>
+                    )}
+                  </>
+                );
+              }}
+            />
           )}
         </div>
       </section>
