@@ -1,7 +1,7 @@
 /* TAK v9.9.6 parent-owned media viewer. The chat iframe is never resized or hidden. */
 (()=>{'use strict';
   const $=(s,r=document)=>r.querySelector(s);
-  const state={items:[],index:0,filter:'all',generation:0,timer:0,visible:false,zoom:1,x:0,y:0,drag:null,preloads:new Map(),focus:null,ratio:0,box:null,wasPlaying:null,onJump:null};
+  const state={items:[],index:0,filter:'all',generation:0,timer:0,ctrlTimer:0,visible:false,zoom:1,x:0,y:0,drag:null,preloads:new Map(),focus:null,ratio:0,box:null,wasPlaying:null,onJump:null};
   const icon=(path)=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
   const el=document.createElement('div');el.className='tak-global-lightbox';el.hidden=true;el.tabIndex=-1;el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');el.setAttribute('aria-label','媒体查看器');
   el.innerHTML=`<div class="tak-lb-shade" data-close></div><div class="tak-lb-filters" role="group" aria-label="媒体筛选"><button data-filter="all">全部</button><button data-filter="image">图片</button><button data-filter="video">视频</button></div><a class="tak-lb-tool tak-lb-download" data-download target="_blank" rel="noopener" title="下载 / 打开原文件" aria-label="下载原文件">${icon('M12 3v12m0 0 4-4m-4 4-4-4M4 21h16')}</a><button class="tak-lb-close" data-close aria-label="关闭灯箱" title="关闭 (Esc)">${icon('M18 6 6 18M6 6l12 12')}</button><button class="tak-lb-arrow tak-lb-prev" data-prev aria-label="上一项" title="上一项 (←)">${icon('m15 18-6-6 6-6')}</button><div class="tak-lb-stage" data-stage><div class="tak-lb-content" data-content></div><div class="tak-lb-wait" data-wait aria-hidden="true"><span class="tak-lb-spinner"></span></div><div class="tak-lb-error" data-error hidden>媒体加载失败。可以尝试打开原文件。</div></div><button class="tak-lb-arrow tak-lb-next" data-next aria-label="下一项" title="下一项 (→)">${icon('m9 18 6-6-6-6')}</button><div class="tak-lb-counter"><span data-counter></span><button type="button" class="tak-lb-jump" data-jump hidden title="跳转到聊天中的原消息">定位消息 ↗</button><a data-source target="_blank" rel="noopener" title="在新标签页打开原文件">打开原文件 ↗</a></div>`;
@@ -20,6 +20,72 @@
   const filtered=()=>state.filter==='all'?state.items:state.items.filter(m=>m.type===state.filter);
   const current=()=>filtered()[state.index];
   const clearTimer=()=>{clearTimeout(state.timer);state.timer=0;wait.classList.remove('show')};
+  const clearCtrlTimer=()=>{clearTimeout(state.ctrlTimer);state.ctrlTimer=0};
+  // Cross-browser video controls: Chrome / Edge / Android Via flash native
+  // controls for ~1.5s whenever a <video controls> loads or switches source.
+  // Keep `controls` off initially on every video switch and only reveal on
+  // intentional PC mouse movement inside the video frame or a mobile tap.
+  function bindVideoControls(video,g){
+    clearCtrlTimer();
+    video.controls=false;
+    let lastX=-1,lastY=-1;
+    const hide=()=>{
+      clearCtrlTimer();
+      if(g!==state.generation||!video.isConnected)return;
+      if(!video.paused)video.controls=false;
+    };
+    const reveal=(delayMs)=>{
+      if(g!==state.generation||!video.isConnected)return;
+      if(!video.controls)video.controls=true;
+      clearCtrlTimer();
+      if(!video.paused)state.ctrlTimer=setTimeout(hide,delayMs);
+    };
+    video.addEventListener('pointermove',e=>{
+      if(e.pointerType==='touch')return;
+      if(lastX>=0&&Math.hypot(e.clientX-lastX,e.clientY-lastY)<2)return;
+      lastX=e.clientX;lastY=e.clientY;
+      reveal(2200);
+    });
+    video.addEventListener('pointerleave',e=>{
+      if(e.pointerType==='touch')return;
+      lastX=-1;lastY=-1;
+      hide();
+    });
+    video.addEventListener('pointerdown',e=>{
+      if(e.pointerType==='touch')return;
+      reveal(2400);
+    });
+    // Mobile touch tap toggles controls without fighting swipe or pinch-zoom.
+    let tapStart=null;
+    video.addEventListener('touchstart',e=>{
+      if(e.touches.length===1)tapStart={x:e.touches[0].clientX,y:e.touches[0].clientY,at:Date.now()};
+      else tapStart=null;
+    },{passive:true});
+    video.addEventListener('touchend',e=>{
+      if(!tapStart||content.dataset.dragged){tapStart=null;return}
+      const t=e.changedTouches[0];
+      const moved=t?Math.hypot(t.clientX-tapStart.x,t.clientY-tapStart.y):99;
+      const elapsed=Date.now()-tapStart.at;
+      tapStart=null;
+      if(moved>12||elapsed>380)return;
+      const r=video.getBoundingClientRect();
+      const inBottomBar=t&&t.clientY>r.bottom-68;
+      if(!video.controls){
+        reveal(3200);
+      }else if(inBottomBar){
+        // Keep controls alive while user interacts with play/seek/volume bar.
+        reveal(3600);
+      }else if(!video.paused){
+        hide();
+      }
+    },{passive:true});
+    video.addEventListener('play',()=>{
+      if(video.controls){clearCtrlTimer();state.ctrlTimer=setTimeout(hide,2200)}
+    });
+    video.addEventListener('pause',()=>{
+      clearCtrlTimer();
+    });
+  }
   const validURL=s=>{try{const u=new URL(s,location.href);return ['file:','https:','http:','blob:'].includes(u.protocol)?u.href:''}catch{return''}};
   function resetZoom(){state.zoom=1;state.x=0;state.y=0;state.drag=null;state.wasPlaying=null;if(state.box){state.box.style.transform='';state.box.style.transition='';state.box.classList.remove('zoomed')}content.classList.remove('zoomed')}
   function applyZoom(){if(!state.box)return;state.box.style.transform=`translate3d(${state.x}px,${state.y}px,0) scale(${state.zoom})`;state.box.classList.toggle('zoomed',state.zoom>1);content.classList.toggle('zoomed',state.zoom>1)}
@@ -84,8 +150,9 @@
         box.replaceChildren(img);preloadNeighbors();
       }).catch(()=>{if(g!==state.generation)return;clearTimer();error.hidden=false});
     }else{
-      const video=document.createElement('video');video.className='tak-lb-video';video.controls=true;
+      const video=document.createElement('video');video.className='tak-lb-video';
       video.autoplay=true;video.playsInline=true;video.preload='auto';video.setAttribute('aria-label','媒体视频');
+      bindVideoControls(video,g);
       if(m.thumb){video.poster=m.thumb;const preview=document.createElement('img');
         preview.className='tak-lb-image tak-lb-preview';preview.alt='视频预览';preview.src=m.thumb;
         preview.addEventListener('load',()=>previewRatio(preview,box,g),{once:true});preview.addEventListener('error',()=>preview.remove(),{once:true});box.appendChild(preview);if(preview.complete)previewRatio(preview,box,g)}
@@ -93,7 +160,7 @@
       let settled=false;
       const ready=()=>{if(settled||g!==state.generation||!state.visible)return;settled=true;clearTimer();
         box.querySelector('.tak-lb-preview')?.remove();video.style.visibility='visible';
-        video.play().catch(()=>{/* user gesture policy */})};
+        video.play().catch(()=>{/* Autoplay blocked by browser policy: reveal controls so user can press play. */if(g===state.generation&&video.isConnected)video.controls=true})};
       video.addEventListener('loadedmetadata',()=>{
         if(g!==state.generation)return;
         // When the thumbnail was stretched/cropped, video metadata is authoritative.
@@ -107,7 +174,7 @@
   }
   function open(items,index,options){const safe=(Array.isArray(items)?items:[]).slice(0,10000).map(m=>({type:m.type==='video'?'video':'image',src:validURL(m.src),thumb:validURL(m.thumb),page:Number(m.page)||0,msgId:m.msgId?String(m.msgId):''})).filter(m=>m.src);
     if(!safe.length)return;state.items=safe;state.filter='all';state.onJump=typeof options?.onJump==='function'?options.onJump:null;state.index=Math.min(Math.max(Number(index)||0,0),safe.length-1);state.focus=document.activeElement;state.visible=true;el.hidden=false;document.body.classList.add('tak-viewing-media');show();el.focus({preventScroll:true})}
-  function close(){if(!state.visible)return;state.generation++;state.visible=false;state.onJump=null;clearTimer();const v=$('video',content);if(v){v.pause();v.removeAttribute('src');v.load()}content.replaceChildren();state.box=null;state.ratio=0;el.hidden=true;document.body.classList.remove('tak-viewing-media');resetZoom();try{state.focus?.focus?.({preventScroll:true})}catch{}}
+  function close(){if(!state.visible)return;state.generation++;state.visible=false;state.onJump=null;clearTimer();clearCtrlTimer();const v=$('video',content);if(v){v.pause();v.removeAttribute('src');v.load()}content.replaceChildren();state.box=null;state.ratio=0;el.hidden=true;document.body.classList.remove('tak-viewing-media');resetZoom();try{state.focus?.focus?.({preventScroll:true})}catch{}}
   function step(d){const n=filtered().length;if(!n)return;state.index=(state.index+d+n)%n;show()}
   function changeFilter(mode){const was=current();state.filter=mode;const next=filtered();if(!next.length){state.filter='all';return}state.index=Math.max(0,next.findIndex(m=>m.src===was?.src));show()}
   jumpBtn?.addEventListener('click',()=>{const m=current(),fn=state.onJump;if(!m||!fn)return;close();fn(m)});

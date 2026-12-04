@@ -8,6 +8,8 @@ import {
   ArrowUpToLine,
   BarChart3,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Edit3,
   FileUp,
@@ -97,6 +99,31 @@ function strategyLabel(mode?: string): string {
       return "负载均衡";
     default:
       return "指定节点";
+  }
+}
+
+function proxyTypeBadge(
+  rawType?: string,
+  isGroup?: boolean
+): { label: string; isGroup: boolean; tone: "urltest" | "fallback" | "lb" | "select" | "node" } {
+  const norm = (rawType || "").trim().toLowerCase().replace(/[^a-z]/g, "");
+  switch (norm) {
+    case "urltest":
+      return { label: "自动最优", isGroup: true, tone: "urltest" };
+    case "fallback":
+      return { label: "故障转移", isGroup: true, tone: "fallback" };
+    case "loadbalance":
+      return { label: "负载均衡", isGroup: true, tone: "lb" };
+    case "selector":
+    case "select":
+      return { label: "指定节点", isGroup: true, tone: "select" };
+    case "relay":
+      return { label: "链式代理", isGroup: true, tone: "select" };
+    default:
+      if (isGroup) {
+        return { label: "代理分组", isGroup: true, tone: "select" };
+      }
+      return { label: rawType || "Proxy", isGroup: false, tone: "node" };
   }
 }
 
@@ -204,8 +231,18 @@ export function ProxyPage({
   const [cgSearch, setCgSearch] = useState("");
   const [cgRegion, setCgRegion] = useState("all");
   const [cgMult, setCgMult] = useState("all");
+  const [cgKindFilter, setCgKindFilter] = useState<"all" | "group" | "node">("all");
   const [cgDragIdx, setCgDragIdx] = useState<number | null>(null);
   const [cgDropIdx, setCgDropIdx] = useState<number | null>(null);
+  const cgLastClickIdxRef = useRef<number | null>(null);
+
+  // Proxy Group Tabs horizontal overflow scroll buttons
+  const groupTabsRef = useRef<HTMLDivElement | null>(null);
+  const [groupTabsScroll, setGroupTabsScroll] = useState({
+    overflow: false,
+    canLeft: false,
+    canRight: false,
+  });
 
   // Group Reorder Modal + Drag-and-drop state
   const [reorderOpen, setReorderOpen] = useState(false);
@@ -619,7 +656,8 @@ export function ProxyPage({
       stopGroupLatencyTest();
       return;
     }
-    const targets = (currentGroupObj?.nodes || []).map((n) => n.name);
+    // Test strictly the currently visible (filtered) nodes in the active group.
+    const targets = visibleNodes.map((n) => n.name);
     if (!targets.length) return;
 
     const controller = new AbortController();
@@ -701,6 +739,8 @@ export function ProxyPage({
     setCgSearch("");
     setCgRegion("all");
     setCgMult("all");
+    setCgKindFilter("all");
+    cgLastClickIdxRef.current = null;
     setCgModalOpen(true);
   };
 
@@ -715,6 +755,8 @@ export function ProxyPage({
     setCgSearch("");
     setCgRegion("all");
     setCgMult("all");
+    setCgKindFilter("all");
+    cgLastClickIdxRef.current = null;
     setCgModalOpen(true);
   };
 
@@ -848,7 +890,16 @@ export function ProxyPage({
     const list = currentGroupObj?.nodes || [];
     const q = nodeQuery.trim().toLowerCase();
     const filtered = list.filter((n) => {
-      if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
+      if (q) {
+        const typeLabel = proxyTypeBadge(n.type, n.isGroup).label.toLowerCase();
+        if (
+          !n.name.toLowerCase().includes(q) &&
+          !n.type.toLowerCase().includes(q) &&
+          !typeLabel.includes(q)
+        ) {
+          return false;
+        }
+      }
       if (onlyAvailable) {
         const d = delays[n.name] ?? n.delay;
         if (d <= 0) return false;
@@ -890,10 +941,54 @@ export function ProxyPage({
   }, [currentGroupObj, nodeQuery, onlyAvailable, regionFilter, multiplierFilter, nodeSort, delays]);
 
   const allCatalogNodes = useMemo(() => status?.allNodes || [], [status?.allNodes]);
+
+  const cgEditingOrigName = useMemo(() => {
+    if (!cgEditId) return "";
+    return status?.customGroups?.find((x) => x.id === cgEditId)?.name || "";
+  }, [cgEditId, status?.customGroups]);
+
+  // Candidates for Custom Group Builder: other proxy groups (keeping their own strategy) + all leaf nodes.
+  const cgCandidateItems = useMemo<ProxyNode[]>(() => {
+    const seen = new Set<string>();
+    const items: ProxyNode[] = [];
+    for (const g of status?.groups || []) {
+      if (!g.name) continue;
+      if (cgEditId && g.id === cgEditId) continue;
+      if (cgEditingOrigName && g.name === cgEditingOrigName) continue;
+      if (seen.has(g.name)) continue;
+      seen.add(g.name);
+      items.push({
+        name: g.name,
+        type: g.type || "Selector",
+        delay: 0,
+        isGroup: true,
+        resolvedNode: g.now || "",
+      });
+    }
+    for (const n of allCatalogNodes) {
+      if (!n.name || seen.has(n.name)) continue;
+      seen.add(n.name);
+      items.push(n);
+    }
+    return items;
+  }, [status?.groups, allCatalogNodes, cgEditId, cgEditingOrigName]);
+
+  const cgCandidateMap = useMemo(() => {
+    const map = new Map<string, ProxyNode>();
+    for (const item of cgCandidateItems) map.set(item.name, item);
+    return map;
+  }, [cgCandidateItems]);
+
+  const cgGroupCount = useMemo(
+    () => cgCandidateItems.filter((item) => item.isGroup).length,
+    [cgCandidateItems]
+  );
+
   const cgFacets = useMemo(() => {
     const rMap = new Map<string, number>();
     const mMap = new Map<string, { value: number; label: string; count: number }>();
-    for (const n of allCatalogNodes) {
+    for (const n of cgCandidateItems) {
+      if (n.isGroup) continue;
       const code = extractCountryCode(n.name) || "OTHER";
       rMap.set(code, (rMap.get(code) || 0) + 1);
       const mult = extractMultiplier(n.name);
@@ -907,22 +1002,39 @@ export function ProxyPage({
         .sort((a, b) => (a.code === "OTHER" ? 1 : b.code === "OTHER" ? -1 : b.count - a.count)),
       multipliers: [...mMap.values()].sort((a, b) => a.value - b.value),
     };
-  }, [allCatalogNodes]);
+  }, [cgCandidateItems]);
 
   const cgFilteredNodes = useMemo(() => {
     const q = cgSearch.trim().toLowerCase();
-    return allCatalogNodes.filter((n) => {
-      if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return false;
+    return cgCandidateItems.filter((n) => {
+      if (cgKindFilter === "group" && !n.isGroup) return false;
+      if (cgKindFilter === "node" && n.isGroup) return false;
+      if (q) {
+        const typeLabel = proxyTypeBadge(n.type, n.isGroup).label.toLowerCase();
+        if (
+          !n.name.toLowerCase().includes(q) &&
+          !n.type.toLowerCase().includes(q) &&
+          !typeLabel.includes(q)
+        ) {
+          return false;
+        }
+      }
       if (cgRegion !== "all") {
+        if (n.isGroup) return false;
         const code = extractCountryCode(n.name) || "OTHER";
         if (code !== cgRegion) return false;
       }
       if (cgMult !== "all") {
+        if (n.isGroup) return false;
         if (extractMultiplier(n.name).label !== cgMult) return false;
       }
       return true;
     });
-  }, [allCatalogNodes, cgSearch, cgRegion, cgMult]);
+  }, [cgCandidateItems, cgKindFilter, cgSearch, cgRegion, cgMult]);
+
+  useEffect(() => {
+    cgLastClickIdxRef.current = null;
+  }, [cgKindFilter, cgSearch, cgRegion, cgMult, cgModalOpen]);
 
   const cgSelectedSet = useMemo(() => new Set(cgSelectedNodes), [cgSelectedNodes]);
 
@@ -931,6 +1043,74 @@ export function ProxyPage({
       prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
     );
   };
+
+  const handleCgRowClick = (idx: number, name: string, e: React.MouseEvent) => {
+    if (
+      e.shiftKey &&
+      cgLastClickIdxRef.current !== null &&
+      cgLastClickIdxRef.current >= 0 &&
+      cgLastClickIdxRef.current < cgFilteredNodes.length
+    ) {
+      const start = Math.min(cgLastClickIdxRef.current, idx);
+      const end = Math.max(cgLastClickIdxRef.current, idx);
+      const rangeNames = cgFilteredNodes.slice(start, end + 1).map((item) => item.name);
+      const shouldSelect = !cgSelectedSet.has(name);
+      setCgSelectedNodes((prev) => {
+        if (shouldSelect) {
+          const set = new Set(prev);
+          const next = [...prev];
+          for (const itemName of rangeNames) {
+            if (!set.has(itemName)) {
+              set.add(itemName);
+              next.push(itemName);
+            }
+          }
+          return next;
+        }
+        const removeSet = new Set(rangeNames);
+        return prev.filter((x) => !removeSet.has(x));
+      });
+      cgLastClickIdxRef.current = idx;
+      return;
+    }
+    toggleCgNode(name);
+    cgLastClickIdxRef.current = idx;
+  };
+
+  const syncGroupTabsScroll = useCallback(() => {
+    const el = groupTabsRef.current;
+    if (!el) return;
+    const overflow = el.scrollWidth > el.clientWidth + 2;
+    const canLeft = overflow && el.scrollLeft > 2;
+    const canRight = overflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setGroupTabsScroll((prev) =>
+      prev.overflow === overflow && prev.canLeft === canLeft && prev.canRight === canRight
+        ? prev
+        : { overflow, canLeft, canRight }
+    );
+  }, []);
+
+  const scrollGroupTabs = useCallback((dir: -1 | 1) => {
+    const el = groupTabsRef.current;
+    if (!el) return;
+    const delta = Math.max(220, Math.round(el.clientWidth * 0.65)) * dir;
+    el.scrollBy({ left: delta, behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "nodes" || !status?.running) return;
+    const el = groupTabsRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(syncGroupTabsScroll);
+    const ro = new ResizeObserver(syncGroupTabsScroll);
+    ro.observe(el);
+    window.addEventListener("resize", syncGroupTabsScroll);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener("resize", syncGroupTabsScroll);
+    };
+  }, [tab, status?.running, status?.groups, syncGroupTabsScroll]);
 
   const addFilteredToCg = () => {
     setCgSelectedNodes((prev) => {
@@ -1303,8 +1483,8 @@ export function ProxyPage({
             <button
               className="btn sm ghost"
               onClick={openCreateCustomGroup}
-              disabled={Boolean(busy) || allCatalogNodes.length === 0}
-              data-tip="自由勾选节点创建自定义分组，支持故障转移与拖拽排序"
+              disabled={Boolean(busy) || cgCandidateItems.length === 0}
+              data-tip="自由勾选节点或已有分组创建自定义分组，支持故障转移与拖拽排序"
             >
               <FolderPlus size={13} /> 自建分组
             </button>
@@ -1569,51 +1749,87 @@ export function ProxyPage({
                   </div>
                 </div>
 
-                {/* Row 2: Full-width Proxy Groups */}
+                {/* Row 2: Full-width Proxy Groups with hidden scrollbar & conditional scroll controls */}
                 {status.groups && status.groups.length > 0 && (
                   <div className="proxy-ws-groups-row">
-                    <div className="proxy-group-tabs" role="tablist" aria-label="代理组">
-                      {status.groups.map((g) => {
-                        const isCur = currentGroupObj?.name === g.name;
-                        return (
-                          <div key={g.name} className={`proxy-group-tab-wrap ${isCur ? "active" : ""}`}>
-                            <button
-                              type="button"
-                              role="tab"
-                              aria-selected={isCur}
-                              className={`proxy-group-tab ${isCur ? "active" : ""}`}
-                              onClick={() => {
-                                stopGroupLatencyTest();
-                                setActiveGroup(g.name);
-                              }}
-                            >
-                              <NodeLabel name={g.name} flagSize="xs" />
-                              {g.custom && <span className="proxy-custom-badge">自建</span>}
-                              <small>{g.nodes.length}</small>
-                            </button>
-                            {g.custom && (
-                              <span className="proxy-group-tab-actions">
-                                <button
-                                  type="button"
-                                  aria-label={`编辑分组 ${g.name}`}
-                                  data-tip="编辑自建分组"
-                                  onClick={(e) => openEditCustomGroup(g, e)}
-                                >
-                                  <Edit3 size={11} />
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`删除分组 ${g.name}`}
-                                  data-tip="删除自建分组"
-                                  onClick={(e) => void deleteCustomGroup(g, e)}
-                                >
-                                  <Trash2 size={11} />
-                                </button>
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })}
+                    <div className={`proxy-group-tabs-shell ${groupTabsScroll.overflow ? "has-overflow" : ""}`}>
+                      <div
+                        ref={groupTabsRef}
+                        className="proxy-group-tabs"
+                        role="tablist"
+                        aria-label="代理组"
+                        onScroll={syncGroupTabsScroll}
+                        onWheel={(e) => {
+                          if (!groupTabsScroll.overflow) return;
+                          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                            e.preventDefault();
+                            e.currentTarget.scrollLeft += e.deltaY;
+                          }
+                        }}
+                      >
+                        {status.groups.map((g) => {
+                          const isCur = currentGroupObj?.name === g.name;
+                          return (
+                            <div key={g.name} className={`proxy-group-tab-wrap ${isCur ? "active" : ""}`}>
+                              <button
+                                type="button"
+                                role="tab"
+                                aria-selected={isCur}
+                                className={`proxy-group-tab ${isCur ? "active" : ""}`}
+                                onClick={() => {
+                                  stopGroupLatencyTest();
+                                  setActiveGroup(g.name);
+                                }}
+                              >
+                                <NodeLabel name={g.name} flagSize="xs" />
+                                <small>{g.nodes.length}</small>
+                              </button>
+                              {g.custom && (
+                                <span className="proxy-group-tab-actions">
+                                  <button
+                                    type="button"
+                                    aria-label={`编辑分组 ${g.name}`}
+                                    data-tip="编辑自建分组"
+                                    onClick={(e) => openEditCustomGroup(g, e)}
+                                  >
+                                    <Edit3 size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`删除分组 ${g.name}`}
+                                    data-tip="删除自建分组"
+                                    onClick={(e) => void deleteCustomGroup(g, e)}
+                                  >
+                                    <Trash2 size={11} />
+                                  </button>
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {groupTabsScroll.overflow && (
+                        <div className="proxy-group-tabs-nav" aria-label="滚动分组栏">
+                          <button
+                            type="button"
+                            className="proxy-tabs-scroll-btn"
+                            aria-label="向左滚动分组"
+                            disabled={!groupTabsScroll.canLeft}
+                            onClick={() => scrollGroupTabs(-1)}
+                          >
+                            <ChevronLeft size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="proxy-tabs-scroll-btn"
+                            aria-label="向右滚动分组"
+                            disabled={!groupTabsScroll.canRight}
+                            onClick={() => scrollGroupTabs(1)}
+                          >
+                            <ChevronRight size={14} />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1731,9 +1947,12 @@ export function ProxyPage({
               ) : (
                 <div className="proxy-node-grid">
                   {visibleNodes.map((n) => {
+                    const typeInfo = proxyTypeBadge(n.type, n.isGroup);
                     const isEffective = displayEffectiveNode === n.name;
                     const isPreferred = status.activeNode === n.name;
-                    const isSelected = isEffective || (status.strategyMode === "select" && currentGroupObj?.now === n.name);
+                    const isSelected =
+                      isEffective ||
+                      (status.strategyMode === "select" && currentGroupObj?.now === n.name);
                     const testing = testingNodes.has(n.name);
                     const delay = testing ? 0 : (delays[n.name] ?? n.delay ?? 0);
                     const tone = delayTone(delay);
@@ -1743,7 +1962,7 @@ export function ProxyPage({
                         key={n.name}
                         role="button"
                         tabIndex={0}
-                        className={`proxy-node-card ${isSelected ? "active" : ""}`}
+                        className={`proxy-node-card ${typeInfo.isGroup ? "is-group-card" : ""} ${isSelected ? "active" : ""}`}
                         onClick={() => void selectNode(currentGroupObj?.name || "", n.name)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -1753,7 +1972,14 @@ export function ProxyPage({
                         }}
                       >
                         <div className="proxy-node-title" title={n.name}>
-                          <NodeLabel name={n.name} flagSize="sm" />
+                          <div className="proxy-node-head-stack">
+                            <NodeLabel name={n.name} flagSize="sm" />
+                            {typeInfo.isGroup && n.resolvedNode && (
+                              <span className="proxy-group-resolved" title={`当前出站：${n.resolvedNode}`}>
+                                当前：{stripFlagEmoji(n.resolvedNode) || n.resolvedNode}
+                              </span>
+                            )}
+                          </div>
                           {isSelected ? (
                             <span className="proxy-node-check-badge" aria-label="当前选中">
                               <Check size={11} strokeWidth={2.6} />
@@ -1764,8 +1990,15 @@ export function ProxyPage({
                         </div>
                         <div className="proxy-node-foot">
                           <div className="proxy-node-tags">
-                            <span className="proxy-node-type">{n.type || "Proxy"}</span>
-                            {mult.value !== 1 && (
+                            {typeInfo.isGroup ? (
+                              <span className={`proxy-group-strategy-tag tone-${typeInfo.tone}`}>
+                                <Layers size={10} />
+                                {typeInfo.label}
+                              </span>
+                            ) : (
+                              <span className="proxy-node-type">{typeInfo.label}</span>
+                            )}
+                            {!typeInfo.isGroup && mult.value !== 1 && (
                               <span className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>
                                 {mult.label}
                               </span>
@@ -1800,8 +2033,21 @@ export function ProxyPage({
                 <button
                   type="button"
                   className={`proxy-latency-fab ${groupTestProgress ? "is-testing" : ""}`}
-                  aria-label={groupTestProgress ? `停止测试延迟（已完成 ${groupTestProgress.done}/${groupTestProgress.total}）` : "测试当前分组节点延迟"}
-                  data-tip={groupTestProgress ? `正在测试延迟（${groupTestProgress.done}/${groupTestProgress.total}）· 点击停止` : "测试当前分组节点延迟"}
+                  disabled={!groupTestProgress && visibleNodes.length === 0}
+                  aria-label={
+                    groupTestProgress
+                      ? `停止测试延迟（已完成 ${groupTestProgress.done}/${groupTestProgress.total}）`
+                      : visibleNodes.length !== currentGroupObj.nodes.length
+                      ? `测试当前筛选的 ${visibleNodes.length} 个节点延迟`
+                      : `测试当前分组 ${visibleNodes.length} 个节点延迟`
+                  }
+                  data-tip={
+                    groupTestProgress
+                      ? `正在测试延迟（${groupTestProgress.done}/${groupTestProgress.total}）· 点击停止`
+                      : visibleNodes.length !== currentGroupObj.nodes.length
+                      ? `测试当前筛选的 ${visibleNodes.length} 个节点延迟`
+                      : `测试当前分组 ${visibleNodes.length} 个节点延迟`
+                  }
                   onClick={() => void testCurrentGroupLatency()}
                 >
                   {groupTestProgress ? <Loader2 size={20} className="spin" /> : <Zap size={19} strokeWidth={2.15} />}
@@ -1898,7 +2144,7 @@ export function ProxyPage({
             <div className="modal-head">
               <div className="modal-head-copy">
                 <h2 id="proxy-cg-title">{cgEditId ? "编辑自建分组" : "新建自建分组"}</h2>
-                <p className="proxy-modal-sub">左侧勾选节点加入分组，右侧支持拖拽或按钮调整故障转移优先级。</p>
+                <p className="proxy-modal-sub">左侧勾选节点或已有分组加入（支持 Shift 范围多选），嵌套分组各自保留独立策略；右侧支持拖拽调整优先级。</p>
               </div>
               <button className="icon-btn" aria-label="关闭" onClick={() => setCgModalOpen(false)} disabled={Boolean(busy)}>
                 <X size={15} />
@@ -1943,10 +2189,10 @@ export function ProxyPage({
             </div>
 
             <div className="proxy-cg-panes">
-              {/* Left Pane: All Available Nodes (scrollable!) */}
+              {/* Left Pane: All Available Nodes & Proxy Groups (Shift range multi-select) */}
               <div className="proxy-cg-pane">
                 <div className="proxy-cg-pane-head">
-                  <strong>全部节点（{cgFilteredNodes.length}/{allCatalogNodes.length}）</strong>
+                  <strong>可选节点与分组（{cgFilteredNodes.length}/{cgCandidateItems.length}）</strong>
                   <button
                     type="button"
                     className="btn sm ghost"
@@ -1962,7 +2208,7 @@ export function ProxyPage({
                     <input
                       value={cgSearch}
                       onChange={(e) => setCgSearch(e.target.value)}
-                      placeholder="搜索节点…"
+                      placeholder="搜索节点、分组或策略…"
                     />
                     {cgSearch && (
                       <button className="media-search-clear" onClick={() => setCgSearch("")}>
@@ -1971,60 +2217,109 @@ export function ProxyPage({
                     )}
                   </div>
                   <div className="proxy-cg-chip-bar">
-                    <button
-                      type="button"
-                      className={`proxy-filter-chip ${cgRegion === "all" ? "active" : ""}`}
-                      onClick={() => setCgRegion("all")}
-                    >
-                      全部地区
-                    </button>
-                    {cgFacets.regions.slice(0, 8).map((r) => (
-                      <button
-                        key={r.code}
-                        type="button"
-                        className={`proxy-filter-chip ${cgRegion === r.code ? "active" : ""}`}
-                        onClick={() => setCgRegion((cur) => (cur === r.code ? "all" : r.code))}
-                      >
-                        {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
-                        <span>{r.label}</span>
-                      </button>
-                    ))}
-                    {cgFacets.multipliers.length > 1 &&
-                      cgFacets.multipliers.map((m) => (
+                    {cgGroupCount > 0 && (
+                      <>
                         <button
-                          key={m.label}
                           type="button"
-                          className={`proxy-filter-chip ${cgMult === m.label ? "active" : ""}`}
-                          onClick={() => setCgMult((cur) => (cur === m.label ? "all" : m.label))}
+                          className={`proxy-filter-chip ${cgKindFilter === "all" ? "active" : ""}`}
+                          onClick={() => setCgKindFilter("all")}
                         >
-                          {m.label}
+                          全部
                         </button>
-                      ))}
+                        <button
+                          type="button"
+                          className={`proxy-filter-chip ${cgKindFilter === "group" ? "active" : ""}`}
+                          onClick={() => {
+                            setCgKindFilter((cur) => (cur === "group" ? "all" : "group"));
+                            setCgRegion("all");
+                            setCgMult("all");
+                          }}
+                        >
+                          <Layers size={10} />
+                          <span>代理分组</span>
+                          <small>{cgGroupCount}</small>
+                        </button>
+                        <button
+                          type="button"
+                          className={`proxy-filter-chip ${cgKindFilter === "node" ? "active" : ""}`}
+                          onClick={() => setCgKindFilter((cur) => (cur === "node" ? "all" : "node"))}
+                        >
+                          <span>普通节点</span>
+                          <small>{allCatalogNodes.length}</small>
+                        </button>
+                      </>
+                    )}
+                    {cgKindFilter !== "group" && (
+                      <>
+                        <button
+                          type="button"
+                          className={`proxy-filter-chip ${cgRegion === "all" ? "active" : ""}`}
+                          onClick={() => setCgRegion("all")}
+                        >
+                          全部地区
+                        </button>
+                        {cgFacets.regions.slice(0, 8).map((r) => (
+                          <button
+                            key={r.code}
+                            type="button"
+                            className={`proxy-filter-chip ${cgRegion === r.code ? "active" : ""}`}
+                            onClick={() => setCgRegion((cur) => (cur === r.code ? "all" : r.code))}
+                          >
+                            {r.code !== "OTHER" && <CountryFlag code={r.code} size="xs" />}
+                            <span>{r.label}</span>
+                          </button>
+                        ))}
+                        {cgFacets.multipliers.length > 1 &&
+                          cgFacets.multipliers.map((m) => (
+                            <button
+                              key={m.label}
+                              type="button"
+                              className={`proxy-filter-chip ${cgMult === m.label ? "active" : ""}`}
+                              onClick={() => setCgMult((cur) => (cur === m.label ? "all" : m.label))}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                      </>
+                    )}
                   </div>
                 </div>
                 <div className="proxy-cg-list">
-                  {cgFilteredNodes.map((n) => {
+                  {cgFilteredNodes.map((n, idx) => {
                     const checked = cgSelectedSet.has(n.name);
+                    const typeInfo = proxyTypeBadge(n.type, n.isGroup);
                     const mult = extractMultiplier(n.name);
                     const d = delays[n.name] ?? n.delay ?? 0;
                     return (
                       <button
                         key={n.name}
                         type="button"
-                        className={`proxy-cg-row ${checked ? "selected" : ""}`}
-                        onClick={() => toggleCgNode(n.name)}
+                        className={`proxy-cg-row ${typeInfo.isGroup ? "is-group-row" : ""} ${checked ? "selected" : ""}`}
+                        onMouseDown={(e) => {
+                          if (e.shiftKey) e.preventDefault();
+                        }}
+                        onClick={(e) => handleCgRowClick(idx, n.name, e)}
                       >
                         <span className={`proxy-cg-check ${checked ? "on" : ""}`}>
                           {checked && <Check size={11} />}
                         </span>
                         <span className="proxy-cg-row-main" title={n.name}>
                           <NodeLabel name={n.name} flagSize="xs" />
-                          {mult.value !== 1 && (
-                            <em className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>{mult.label}</em>
+                          {typeInfo.isGroup ? (
+                            <span className={`proxy-group-strategy-tag compact tone-${typeInfo.tone}`}>
+                              <Layers size={10} />
+                              {typeInfo.label}
+                            </span>
+                          ) : (
+                            mult.value !== 1 && (
+                              <em className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>{mult.label}</em>
+                            )
                           )}
                         </span>
                         <span className="proxy-cg-row-delay">
-                          {d > 0 ? (
+                          {typeInfo.isGroup ? (
+                            <span className="tone-idle">分组</span>
+                          ) : d > 0 ? (
                             <b className={`tone-${delayTone(d)}`}>{d} ms</b>
                           ) : d < 0 ? (
                             <b className="tone-bad">超时</b>
@@ -2038,7 +2333,7 @@ export function ProxyPage({
                 </div>
               </div>
 
-              {/* Right Pane: Selected Nodes with Drag-and-Drop Reordering */}
+              {/* Right Pane: Selected Nodes & Nested Groups with Drag-and-Drop Reordering */}
               <div className="proxy-cg-pane">
                 <div className="proxy-cg-pane-head">
                   <strong>分组节点（{cgSelectedNodes.length}）· 可拖拽排序</strong>
@@ -2053,15 +2348,17 @@ export function ProxyPage({
                 </div>
                 <div className="proxy-cg-list">
                   {cgSelectedNodes.length === 0 ? (
-                    <div className="proxy-cg-empty">从左侧点击节点加入分组，加入后可直接上下拖拽调整顺序</div>
+                    <div className="proxy-cg-empty">从左侧点击节点或分组加入（按住 Shift 可连续多选），加入后可直接上下拖拽调整顺序</div>
                   ) : (
                     cgSelectedNodes.map((name, idx) => {
+                      const candidate = cgCandidateMap.get(name);
+                      const typeInfo = proxyTypeBadge(candidate?.type, candidate?.isGroup);
                       const mult = extractMultiplier(name);
                       return (
                         <div
                           key={name}
                           draggable
-                          className={`proxy-cg-selected-row draggable ${cgDragIdx === idx ? "dragging" : ""} ${cgDropIdx === idx && cgDragIdx !== idx ? "drop-target" : ""}`}
+                          className={`proxy-cg-selected-row draggable ${typeInfo.isGroup ? "is-group-row" : ""} ${cgDragIdx === idx ? "dragging" : ""} ${cgDropIdx === idx && cgDragIdx !== idx ? "drop-target" : ""}`}
                           onDragStart={(e) => {
                             setCgDragIdx(idx);
                             e.dataTransfer.effectAllowed = "move";
@@ -2091,8 +2388,15 @@ export function ProxyPage({
                           <span className="proxy-cg-rank">#{idx + 1}</span>
                           <span className="proxy-cg-row-main" title={name}>
                             <NodeLabel name={name} flagSize="xs" />
-                            {mult.value !== 1 && (
-                              <em className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>{mult.label}</em>
+                            {typeInfo.isGroup ? (
+                              <span className={`proxy-group-strategy-tag compact tone-${typeInfo.tone}`}>
+                                <Layers size={10} />
+                                {typeInfo.label}
+                              </span>
+                            ) : (
+                              mult.value !== 1 && (
+                                <em className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>{mult.label}</em>
+                              )
                             )}
                           </span>
                           <div className="proxy-cg-row-ops">

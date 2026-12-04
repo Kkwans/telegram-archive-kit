@@ -261,19 +261,54 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		}
 	}
 
+	// Build valid target set: all leaf nodes + all upstream group names + all custom group names.
+	// This allows custom groups to cleanly nest other proxy groups (e.g., a fallback group
+	// referencing url-test / select sub-groups) while each sub-group keeps its own independent strategy.
+	validTargetSet := make(map[string]bool, len(validLeafSet)+len(existingGroups)+len(opts.CustomGroups))
+	for k := range validLeafSet {
+		validTargetSet[k] = true
+	}
+	upstreamEdges := make(map[string][]string, len(existingGroups))
+	for _, g := range existingGroups {
+		if gName := yamlFieldString(g, "name"); gName != "" && gName != takStrategyGroupName && !strings.EqualFold(gName, "GLOBAL") {
+			validTargetSet[gName] = true
+			upstreamEdges[gName] = yamlStringSlice(g, "proxies")
+		}
+	}
+	for _, cg := range opts.CustomGroups {
+		if gName := strings.TrimSpace(cg.Name); gName != "" && gName != takStrategyGroupName && !strings.EqualFold(gName, "GLOBAL") {
+			validTargetSet[gName] = true
+		}
+	}
+
 	// Inject user-defined custom groups into proxy-groups (replacing any upstream
-	// group with the exact same name).
+	// group with the exact same name) with cycle protection across group references.
 	customNames := map[string]bool{}
+	activeEdges := make(map[string][]string, len(upstreamEdges)+len(opts.CustomGroups))
+	for k, v := range upstreamEdges {
+		activeEdges[k] = v
+	}
 	var injectedGroups []any
 	for _, cg := range opts.CustomGroups {
 		gName := strings.TrimSpace(cg.Name)
 		if gName == "" || gName == takStrategyGroupName || strings.EqualFold(gName, "GLOBAL") {
 			continue
 		}
-		nodes := filterValidProxyNodes(cg.Nodes, validLeafSet)
+		rawCandidates := filterValidProxyNodes(cg.Nodes, validTargetSet)
+		nodes := make([]string, 0, len(rawCandidates))
+		for _, target := range rawCandidates {
+			if target == gName {
+				continue
+			}
+			if !validLeafSet[target] && groupReaches(target, gName, activeEdges) {
+				continue
+			}
+			nodes = append(nodes, target)
+		}
 		if len(nodes) == 0 {
 			continue
 		}
+		activeEdges[gName] = nodes
 		gType := normalizeProxyStrategy(cg.Type)
 		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval)
 		injectedGroups = append(injectedGroups, gm)
@@ -425,6 +460,28 @@ func yamlStringSlice(v any, key string) []string {
 	return nil
 }
 
+func groupReaches(start, goal string, edges map[string][]string) bool {
+	if start == goal {
+		return true
+	}
+	visited := map[string]bool{start: true}
+	queue := []string{start}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range edges[cur] {
+			if next == goal {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
 func resolveStrategyCandidates(groups []any, targetGroup string, allLeafNodes []string, validLeafSet map[string]bool) []string {
 	groupMap := map[string][]string{}
 	for _, g := range groups {
@@ -433,32 +490,25 @@ func resolveStrategyCandidates(groups []any, targetGroup string, allLeafNodes []
 			groupMap[name] = yamlStringSlice(g, "proxies")
 		}
 	}
-	var collect func(name string, visited map[string]bool, out *[]string, seen map[string]bool)
-	collect = func(name string, visited map[string]bool, out *[]string, seen map[string]bool) {
-		if visited[name] {
-			return
-		}
-		visited[name] = true
-		for _, item := range groupMap[name] {
-			if isBuiltInPseudoNode(item) {
-				continue
-			}
-			if validLeafSet[item] {
-				if !seen[item] {
-					seen[item] = true
-					*out = append(*out, item)
-				}
-			} else if _, isSubGroup := groupMap[item]; isSubGroup {
-				collect(item, visited, out, seen)
-			}
-		}
-	}
-
+	// Preserve direct child entries (including nested sub-groups!) so every
+	// referenced sub-group keeps its own independent strategy (e.g., url-test
+	// or select) instead of being flattened into raw leaf nodes.
 	var out []string
 	seen := map[string]bool{}
 	if targetGroup != "" {
-		if _, ok := groupMap[targetGroup]; ok {
-			collect(targetGroup, map[string]bool{}, &out, seen)
+		if items, ok := groupMap[targetGroup]; ok {
+			for _, item := range items {
+				if isBuiltInPseudoNode(item) || item == targetGroup || item == takStrategyGroupName || seen[item] {
+					continue
+				}
+				if validLeafSet[item] {
+					seen[item] = true
+					out = append(out, item)
+				} else if _, isSubGroup := groupMap[item]; isSubGroup {
+					seen[item] = true
+					out = append(out, item)
+				}
+			}
 		}
 	}
 	if len(out) == 0 && len(allLeafNodes) > 0 {

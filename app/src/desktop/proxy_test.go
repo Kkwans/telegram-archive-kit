@@ -201,6 +201,90 @@ proxy-groups:
 	}
 }
 
+func TestBuildMihomoRuntimeConfigSupportsNestedCustomGroupsWithIndependentStrategies(t *testing.T) {
+	raw := []byte(`
+proxies:
+  - name: "JP-01"
+    type: vless
+    server: jp1.example.com
+    port: 443
+  - name: "JP-02"
+    type: vless
+    server: jp2.example.com
+    port: 443
+  - name: "SG-01"
+    type: ss
+    server: sg1.example.com
+    port: 443
+proxy-groups:
+  - name: "日本节点"
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    proxies:
+      - "JP-01"
+      - "JP-02"
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "日本节点"
+      - "SG-01"
+`)
+	out, err := buildMihomoRuntimeConfig(raw, mihomoRuntimeOptions{
+		MixedPort:      23456,
+		ControllerPort: 23457,
+		Secret:         "secret",
+		CustomGroups: []ProxyCustomGroup{
+			{
+				ID:       "cg-nested",
+				Name:     "嵌套故障转移",
+				Type:     "fallback",
+				Interval: 60,
+				Nodes:    []string{"日本节点", "SG-01", "嵌套故障转移"},
+			},
+		},
+		StrategyMode:     "fallback",
+		StrategyGroup:    "嵌套故障转移",
+		FailoverInterval: 60,
+	})
+	if err != nil {
+		t.Fatalf("buildMihomoRuntimeConfig failed: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("invalid yaml: %v", err)
+	}
+	groups, _ := doc["proxy-groups"].([]any)
+	var customGrp, strategyGrp, jpGrp map[any]any
+	for _, g := range groups {
+		m, _ := g.(map[any]any)
+		switch yamlFieldString(m, "name") {
+		case "嵌套故障转移":
+			customGrp = m
+		case takStrategyGroupName:
+			strategyGrp = m
+		case "日本节点":
+			jpGrp = m
+		}
+	}
+	if customGrp == nil || strategyGrp == nil || jpGrp == nil {
+		t.Fatalf("missing expected groups: custom=%v strategy=%v jp=%v", customGrp != nil, strategyGrp != nil, jpGrp != nil)
+	}
+	// Custom group keeps nested group "日本节点" and strips self-reference "嵌套故障转移".
+	gotCustom := yamlStringSlice(customGrp, "proxies")
+	if len(gotCustom) != 2 || gotCustom[0] != "日本节点" || gotCustom[1] != "SG-01" {
+		t.Fatalf("unexpected nested custom group proxies: %#v", gotCustom)
+	}
+	// Strategy group preserves direct sub-group reference so 日本节点 retains independent url-test strategy!
+	gotStrat := yamlStringSlice(strategyGrp, "proxies")
+	if len(gotStrat) != 2 || gotStrat[0] != "日本节点" || gotStrat[1] != "SG-01" {
+		t.Fatalf("strategy group flattened nested sub-group instead of preserving independent strategy: %#v", gotStrat)
+	}
+	if yamlFieldString(jpGrp, "type") != "url-test" {
+		t.Fatalf("expected 日本节点 to retain url-test strategy, got %q", yamlFieldString(jpGrp, "type"))
+	}
+}
+
 func TestExtractNodeMultiplierAndTrafficSummary(t *testing.T) {
 	cases := map[string]float64{
 		"🇸🇬新加坡01-0.1倍 | 电信联通推荐": 0.1,

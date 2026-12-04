@@ -407,30 +407,14 @@
  .home-sort-menu button{font-size:11px!important;padding:9px 5px!important}
 }
 
-/* TAK 5.0.0: Web Media Gallery Modal & 60fps GPU Performance Pass */
-.sidebar{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(250,251,254,.98)!important}
-.topbar{background:rgba(249,251,255,.94)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border-bottom:1px solid rgba(44,52,72,.08)!important;box-shadow:0 2px 14px rgba(31,40,70,.05)!important;contain:layout style}
-.iconbtn,.collapse-btn,.home-sort-picker,.home-sort-direction{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+/* TAK 5.0.0: Web Media Gallery Modal & Glass Material */
 .home-card,.chat{content-visibility:auto;contain-intrinsic-size:auto 150px}
 .chat{contain-intrinsic-size:auto 54px}
-.merge-options.tak-merge-portal,.home-sort-menu{
-  background:rgba(249,251,255,.94)!important;
-  -webkit-backdrop-filter:blur(12px) saturate(140%)!important;
-  backdrop-filter:blur(12px) saturate(140%)!important;
-}
-.modal-card{
-  background:linear-gradient(145deg,rgba(250,252,255,.90),rgba(242,246,255,.86))!important;
-  -webkit-backdrop-filter:blur(12px) saturate(140%)!important;
-  backdrop-filter:blur(12px) saturate(140%)!important;
-  animation:modalFade .12s ease-out!important;
-  contain:layout paint;
-}
-@keyframes modalFade{from{opacity:0}to{opacity:1}}
 
 [data-media-modal]{
-  background:rgba(24,31,48,.24)!important;
-  -webkit-backdrop-filter:none!important;
-  backdrop-filter:none!important;
+  background:rgba(24,31,48,.22)!important;
+  -webkit-backdrop-filter:blur(10px)!important;
+  backdrop-filter:blur(10px)!important;
 }
 .modal-card.media-modal-card{
   width:min(1120px,calc(100vw - 32px))!important;
@@ -440,12 +424,10 @@
   display:flex!important;
   flex-direction:column!important;
   overflow:hidden!important;
-  background:linear-gradient(145deg,rgba(250,252,255,.90),rgba(242,246,255,.86))!important;
-  border:1px solid rgba(255,255,255,.78)!important;
-  -webkit-backdrop-filter:blur(12px) saturate(140%)!important;
-  backdrop-filter:blur(12px) saturate(140%)!important;
-  animation:modalFade .12s ease-out!important;
-  contain:layout paint;
+  background:var(--tak-glass)!important;
+  border:1px solid var(--tak-glass-outline)!important;
+  -webkit-backdrop-filter:blur(32px) saturate(170%)!important;
+  backdrop-filter:blur(32px) saturate(170%)!important;
 }
 [data-media-modal] .modal-head{
   flex:none;

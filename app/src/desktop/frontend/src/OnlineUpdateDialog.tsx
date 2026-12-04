@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { call } from "./rpc";
+import { avatarBackground } from "./ChatAvatar";
 import { chatDisplayName } from "./chatDisplay";
 import { bytes } from "./format";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -54,9 +55,8 @@ function initials(name: string): string {
 }
 
 function avatarStyle(peer: string): CSSProperties {
-  const seed = Array.from(peer).reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 360, 7);
   return {
-    background: `linear-gradient(135deg, hsl(${seed} 54% 52%), hsl(${(seed + 38) % 360} 58% 38%))`,
+    background: avatarBackground(peer),
   };
 }
 

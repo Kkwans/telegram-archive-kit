@@ -49,9 +49,11 @@ type proxyDiskState struct {
 }
 
 type ProxyNodeDTO struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Delay int    `json:"delay"` // 0 = untested, -1 = timeout/failed, >0 = ms
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Delay        int    `json:"delay"` // 0 = untested, -1 = timeout/failed, >0 = ms
+	IsGroup      bool   `json:"isGroup,omitempty"`
+	ResolvedNode string `json:"resolvedNode,omitempty"`
 }
 
 type ProxyGroupDTO struct {
@@ -583,10 +585,20 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, []Prox
 			if d == 0 && len(np.History) > 0 {
 				d = np.History[len(np.History)-1].Delay
 			}
+			isGrp := len(np.All) > 0
+			resolved := ""
+			if isGrp {
+				resolved = resolveLeafNow(&parsed, nodeName)
+				if resolved == nodeName {
+					resolved = ""
+				}
+			}
 			nodes = append(nodes, ProxyNodeDTO{
-				Name:  nodeName,
-				Type:  np.Type,
-				Delay: d,
+				Name:         nodeName,
+				Type:         np.Type,
+				Delay:        d,
+				IsGroup:      isGrp,
+				ResolvedNode: resolved,
 			})
 		}
 		if len(nodes) == 0 {
@@ -1409,6 +1421,14 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 					prof.SelectedGroup = gName
 				}
 			}
+			// Keep outer active strategy synchronized when editing the active custom group.
+			if prof.SelectedGroup == gName {
+				prof.StrategyMode = gType
+				prof.FailoverInterval = gInterval
+				if gType != "select" {
+					prof.SelectedNode = ""
+				}
+			}
 		} else {
 			newGroup := ProxyCustomGroup{
 				ID:       "cg-" + randomHexToken(5),
@@ -1420,6 +1440,14 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 			prof.CustomGroups = append(prof.CustomGroups, newGroup)
 			if !slices.Contains(prof.GroupOrder, gName) {
 				prof.GroupOrder = append([]string{gName}, prof.GroupOrder...)
+			}
+			// Activate the newly created custom group with its own independent strategy
+			// so choosing fallback / url-test / load-balance takes effect immediately.
+			prof.SelectedGroup = gName
+			prof.StrategyMode = gType
+			prof.FailoverInterval = gInterval
+			if gType != "select" {
+				prof.SelectedNode = ""
 			}
 		}
 		enabled := s.state.Enabled

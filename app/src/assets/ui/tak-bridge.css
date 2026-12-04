@@ -392,27 +392,8 @@ body:has(#date-navigation.active) .tak-search-trigger{z-index:9990!important}
 .tak-play-overlay span{background:rgba(24,31,52,.56);-webkit-backdrop-filter:none!important;backdrop-filter:none!important;border-color:rgba(255,255,255,.68)}
 .video_file_wrap:hover .tak-play-overlay span{background:rgba(79,101,184,.72)}
 
-/* TAK 5.0.0: Deep 60fps scroll & GPU compositor optimization inside chat iframe */
-html,body{scroll-behavior:auto!important}
+/* TAK 5.0.0: Off-screen message virtualization without sacrificing glass blur or animations */
 .history .message{content-visibility:auto;contain-intrinsic-size:auto 220px}
-.history .message.default{will-change:auto!important;contain:layout style paint!important;box-shadow:0 2px 10px rgba(24,34,62,.055)!important;transition:border-color .16s ease!important}
-.history .message.default::before{display:none!important}
-.history .message.service .body{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(255,255,255,.94)!important;transition:border-color .16s ease,color .16s ease!important}
-.tak-video-name{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(15,20,32,.72)!important}
-.tak-pagination{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background:rgba(250,252,255,.94)!important}
-.tak-scroll-glass,.tak-search-trigger,body.tak-embedded .tak-search-trigger,.scroll-buttons .scroll-btn,body.tak-embedded .date-navigation .date-nav-toggle,body.tak-embedded .category-navigation .category-nav-toggle{
- -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
- background-color:rgba(250,252,255,.92)!important;
- border-color:rgba(102,126,234,.18)!important;
- box-shadow:0 6px 20px rgba(45,58,104,.13),inset 0 1px 0 rgba(255,255,255,.92)!important;
-}
-.tak-search-panel,#date-navigation .date-nav-content,.tak-page-options.tak-page-portal{
- -webkit-backdrop-filter:blur(12px) saturate(145%)!important;
- backdrop-filter:blur(12px) saturate(145%)!important;
- background:rgba(250,252,255,.92)!important;
-}
-.tak-search-panel{animation:takSearchFade .12s ease-out!important}
-@keyframes takSearchFade{from{opacity:0}to{opacity:1}}
 
 /* RC-3: preserve the mobile search affordance without clipping its hint. */
 @media(max-width:760px){

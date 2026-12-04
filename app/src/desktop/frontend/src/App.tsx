@@ -11,7 +11,6 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
-  FolderTree,
   ChevronRight,
   Globe,
   House,
@@ -1001,12 +1000,9 @@ export default function App() {
                 <div className="side-title-row">
                   <MessageSquareText size={16} className="side-title-icon" aria-hidden="true" />
                   <span className="side-title">本地聊天</span>
-                  <span className="side-count">{chats.length}</span>
                 </div>
                 <span className="spacer" />
-                <button className="side-manage" disabled={!boot?.libraryKey} onClick={() => setOrganizerOpen(true)} data-tip="管理分组与聊天名称" aria-label="管理聊天分组">
-                  <FolderTree size={13} />
-                </button>
+                <span className="side-count">{chats.length}</span>
               </>
             )}
           </div>

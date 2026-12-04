@@ -439,6 +439,8 @@ export interface ProxyNode {
   name: string;
   type: string;
   delay: number;
+  isGroup?: boolean;
+  resolvedNode?: string;
 }
 
 export interface ProxyGroup {

@@ -65,7 +65,7 @@ html[data-theme="dark"] .chat-organizer-groups { background: linear-gradient(135
 .local-chat-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 2px; }
 .local-chat-group-head {
   display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px;
-  padding: 4px 4px 4px 12px; border: 1px solid transparent; border-radius: 9px;
+  padding: 4px 4px 4px 11px; border: 1px solid transparent; border-radius: 9px;
   background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 560;
   text-align: left; cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease;
 }
@@ -76,9 +76,8 @@ html[data-theme="dark"] .chat-organizer-groups { background: linear-gradient(135
   font-weight: 620;
 }
 .local-chat-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Optical centering: collapsed '>' visually leans left inside its 24x24 box, so nudge +1.5px right;
-   expanded 'v' is horizontally symmetric so rotate cleanly without horizontal shift. */
-.local-chat-group-chevron { flex: none; color: var(--faint); transform: translateX(1.5px); transition: transform .15s ease, color .15s ease; }
+/* Centered on the 26.5px sidebar icon axis (8px list pad + 11px pad + 1px border + 6.5px half-chevron = 26.5px). */
+.local-chat-group-chevron { flex: none; color: var(--faint); transition: transform .15s ease, color .15s ease; }
 .local-chat-group-chevron.expanded { transform: rotate(90deg); color: var(--accent); }
 .local-chat-group-icon {
   flex: none; display: inline-flex; align-items: center; justify-content: center;

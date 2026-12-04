@@ -338,11 +338,6 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
 
   return (
     <div className="speed-chart">
-      <div className="speed-chart-legend">
-        <span><i className="now" /> 实时速度</span>
-        <span><i className="avg" /> 累计平均</span>
-        <span className="speed-chart-samples">已采样 {samples.length} 点</span>
-      </div>
       <div className="speed-chart-body">
         <div className="speed-y-axis" aria-hidden="true">
           {ticks.map((f) => (
@@ -1012,7 +1007,11 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
       {showTransfer && !preparing && <section className="panel">
         <div className="panel-head">
           <h3><Activity size={14} /> 速度曲线</h3>
-          <span className="chart-legend"><i className="now" /> 实时 <i className="avg" /> 平均</span>
+          <span className="chart-legend">
+            <i className="now" /> 实时
+            <i className="avg" /> 平均
+            {(task.series?.length ?? 0) >= 2 && <em className="chart-legend-samples">· 已采样 {task.series!.length} 点</em>}
+          </span>
         </div>
         <TaskSpeedChart task={task} />
       </section>}

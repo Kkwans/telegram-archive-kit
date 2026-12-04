@@ -192,34 +192,43 @@ export function ProxySpeedtestTab({
 
   return (
     <div className="proxy-speed-wrap">
-      {/* Control & Target Bar */}
+      {/* Control & Target Bar — Structured balanced header */}
       <section className="panel proxy-speed-head">
         <div className="proxy-speed-target">
-          <div className="proxy-speed-target-row">
-            <span className="proxy-speed-eyebrow">当前测速节点</span>
-            <strong className="proxy-speed-node">
-              {nodeCode && <CountryFlag code={nodeCode} size="sm" />}
-              <span>{stripFlagEmoji(activeNode) || "未选择节点"}</span>
+          <div className="proxy-speed-icon-badge" aria-hidden="true">
+            <Gauge size={18} />
+          </div>
+          <div className="proxy-speed-target-copy">
+            <div className="proxy-speed-target-row">
+              <strong className="proxy-speed-node" title={activeNode}>
+                {nodeCode && <CountryFlag code={nodeCode} size="sm" />}
+                <span>{stripFlagEmoji(activeNode) || "未选择节点"}</span>
+              </strong>
               {mult.value !== 1 && (
                 <span className={`proxy-mult-badge ${mult.value < 1 ? "low" : "high"}`}>{mult.label}</span>
               )}
-            </strong>
-          </div>
-          <div className="proxy-speed-sub">
-            <span>订阅：{status.activeProfileName || "—"}</span>
-            {egress?.ok && (
-              <>
-                <span className="proxy-sep">·</span>
-                <span className="proxy-real-egress-inline">
-                  真实出口：
-                  {egress.countryCode && <CountryFlag code={egress.countryCode} size="xs" />}
-                  {regionDisplayName(egress.countryCode || "") || egress.country || "未知"}
-                  {egress.city ? ` · ${egress.city}` : ""}
+              <span className="proxy-speed-eyebrow">当前出站测速</span>
+            </div>
+            <div className="proxy-speed-meta-pills">
+              <span className="proxy-speed-meta-pill">
+                <small>订阅</small>
+                <b>{status.activeProfileName || "—"}</b>
+              </span>
+              {egress?.ok && (
+                <span className="proxy-speed-meta-pill">
+                  <small>出口</small>
+                  <b className="proxy-real-egress-inline">
+                    {egress.countryCode && <CountryFlag code={egress.countryCode} size="xs" />}
+                    {regionDisplayName(egress.countryCode || "") || egress.country || "未知"}
+                    {egress.city ? ` · ${egress.city}` : ""}
+                  </b>
                 </span>
-              </>
-            )}
-            <span className="proxy-sep">·</span>
-            <span>仅测试当前出站节点（经物理网卡 {status.resolvedInterface || "系统"} 直出）</span>
+              )}
+              <span className="proxy-speed-meta-pill">
+                <small>通道</small>
+                <b>物理网卡 {status.resolvedInterface || "系统"} 直出</b>
+              </span>
+            </div>
           </div>
         </div>
 
