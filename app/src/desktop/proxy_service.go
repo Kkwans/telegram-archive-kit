@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -796,10 +797,13 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 		}
 	}
 
+	// Prefer IPv4-only geoip first so dual-stack nodes report clean IPv4
+	// addresses rather than long IPv6 strings.
 	endpoints := []string{
-		"https://api.ip.sb/geoip",
+		"https://api-ipv4.ip.sb/geoip",
 		"https://ipwho.is/",
 		"https://ipinfo.io/json",
+		"https://api.ip.sb/geoip",
 	}
 	var lastErr error
 	for _, ep := range endpoints {
@@ -825,8 +829,16 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 			continue
 		}
 		ip, _ := m["ip"].(string)
+		ip = strings.TrimSpace(ip)
 		if ip == "" {
 			continue
+		}
+		// If a fallback geoip endpoint returned IPv6, try quick IPv4-only
+		// endpoints over the same proxy so the UI shows IPv4 whenever available.
+		if strings.Contains(ip, ":") {
+			if v4 := resolveProxyIPv4(ctx, proxyURL); v4 != "" {
+				ip = v4
+			}
 		}
 		country, _ := m["country"].(string)
 		countryCode, _ := m["country_code"].(string)
@@ -887,6 +899,40 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 		NodeName:      nodeName,
 		Error:         errMsg,
 	}
+}
+
+func resolveProxyIPv4(ctx context.Context, proxyURL string) string {
+	client := proxyAwareHTTPClient(proxyURL, 4*time.Second)
+	eps := []string{
+		"https://api4.ipify.org",
+		"https://api-ipv4.ip.sb/ip",
+		"https://ipv4.icanhazip.com",
+	}
+	for _, ep := range eps {
+		tctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		req, err := http.NewRequestWithContext(tctx, http.MethodGet, ep, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+		candidate := strings.TrimSpace(string(body))
+		if parsed := net.ParseIP(candidate); parsed != nil && parsed.To4() != nil {
+			return parsed.To4().String()
+		}
+	}
+	return ""
 }
 
 func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessage) (any, error) {

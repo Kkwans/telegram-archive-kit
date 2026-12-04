@@ -104,13 +104,14 @@ func main() {
 		GetLaunchOnLogin: getArchiveLaunchOnLogin,
 		SetLaunchOnLogin: setArchiveLaunchOnLogin,
 	})
+	bounds := loadWindowBounds(facade.ConfigDir())
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:           "main",
 		Title:          "TelegramArchiveKit",
-		Width:          1280,
-		Height:         820,
-		MinWidth:       1040,
-		MinHeight:      680,
+		Width:          bounds.Width,
+		Height:         bounds.Height,
+		MinWidth:       minWindowWidth,
+		MinHeight:      minWindowHeight,
 		Hidden:         archiveStartupInTray(os.Args[1:]),
 		Frameless:      true,
 		EnableFileDrop: true,
@@ -127,6 +128,9 @@ func main() {
 	bridge.Attach(win)
 	if !archiveStartupInTray(os.Args[1:]) {
 		win.Show()
+		if bounds.Maximized {
+			win.Maximise()
+		}
 	}
 
 	win.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {

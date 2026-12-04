@@ -2101,8 +2101,19 @@ html[data-theme="dark"] .palette {
   .task-result-meta span { width: 100%; }
 }
 
-/* archive table */
+/* archive table — fixed column layout prevents width jumping on group expand/collapse */
+.chats-table { table-layout: fixed; width: 100%; }
+.chats-table col.col-check { width: 44px; }
+.chats-table col.col-chat { width: auto; }
+.chats-table col.col-num { width: 84px; }
+.chats-table col.col-miss { width: 68px; }
+.chats-table col.col-small { width: 64px; }
+.chats-table col.col-date { width: 148px; }
+.chats-table col.col-action { width: 274px; }
 .chats-table th, .chats-table td { text-align: left; vertical-align: middle; }
+.chats-table .chat-cell { max-width: 100%; overflow: hidden; }
+.chats-table .chat-cell > span:last-child { min-width: 0; overflow: hidden; }
+.chats-table .chat-cell b, .chats-table .chat-cell em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chats-table th:nth-child(n+3):nth-child(-n+8),
 .chats-table td:nth-child(n+3):nth-child(-n+8) { text-align: center; }
 .chats-table .chat-sort { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; cursor: pointer; white-space: nowrap; }
@@ -2110,7 +2121,7 @@ html[data-theme="dark"] .palette {
 .chats-table .chat-sort:hover { color: var(--text); }
 .chats-table .chat-sort-idle { opacity: .45; }
 .chats-table .chat-sort-icon { position: absolute; left: calc(100% + 4px); top: 50%; transform: translateY(-50%); flex: 0 0 auto; pointer-events: none; }
-.chats-table .row-action { text-align: center; width: 300px; }
+.chats-table .row-action { text-align: center; }
 .chats-table .row-actions { justify-content: center; gap: 5px; }
 .chats-table .check-col { text-align: center; }
 .chats-table .check-col input { width: 16px; height: 16px; }
@@ -2208,8 +2219,8 @@ html[data-theme="dark"] .palette {
   justify-content: center;
   gap: 5px;
   height: 27px;
-  min-width: 88px;
-  padding: 0 10px;
+  min-width: 86px;
+  padding: 0 11px 0 9px;
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--surface);
@@ -2219,6 +2230,7 @@ html[data-theme="dark"] .palette {
   flex: none;
   transition: color .14s ease, background .14s ease, border-color .14s ease;
 }
+.chat-group-toggle svg { flex: none; opacity: .82; }
 .chat-group-toggle.is-open {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
@@ -3600,8 +3612,8 @@ html[data-theme="dark"] .country-flag {
   flex: none;
 }
 .proxy-egress-ip-pill {
-  font-family: "Cascadia Mono", Consolas, monospace;
-  font-size: 11px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   background: var(--surface-2);
   color: var(--text);
   border-color: var(--line);
@@ -4118,10 +4130,10 @@ html[data-theme="dark"] .country-flag {
 }
 .proxy-node-title {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-  font-size: 13px; font-weight: 620; line-height: 1.38;
+  font-size: 13px; font-weight: 620; line-height: 1.4;
 }
 .proxy-node-title .proxy-name-inline { align-items: flex-start; }
-.proxy-node-title .country-flag { margin-top: 4px; }
+.proxy-node-title .country-flag { margin-top: 3px; }
 .proxy-node-title .proxy-name-text {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal;
 }
@@ -4364,11 +4376,13 @@ html[data-theme="dark"] .country-flag {
 .proxy-kpi-denom { font-size: 12.5px; font-weight: 500; color: var(--muted); }
 .proxy-kpi-card > small { margin-top: auto; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 
-/* Adaptive Speedtest KPI Cards — tight rhythm, zero dead bottom void */
+/* Adaptive Speedtest KPI Cards — locked 3-row grid so bottom progress bars & metrics share exact vertical alignment */
 .proxy-kpi-card.speed-kpi {
+  display: grid;
+  grid-template-rows: 20px 32px 22px;
+  align-content: space-between;
   padding: 13px 16px 14px;
-  gap: 8px;
-  justify-content: space-between;
+  gap: 7px;
 }
 .proxy-kpi-card.speed-kpi.is-primary {
   border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
@@ -4380,13 +4394,14 @@ html[data-theme="dark"] .country-flag {
 }
 .proxy-kpi-main {
   display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0;
+  align-self: center;
 }
 .proxy-kpi-mbps {
   font-size: 11.5px; font-weight: 550; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .proxy-kpi-meta {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 20px;
+  font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; height: 22px; line-height: 1;
 }
 .proxy-kpi-meta b { color: var(--text); font-weight: 620; }
 .proxy-kpi-tag {
@@ -4398,9 +4413,9 @@ html[data-theme="dark"] .country-flag {
 .proxy-kpi-live.dl { background: var(--accent-soft); color: var(--accent); }
 .proxy-kpi-live.ul { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
 .proxy-kpi-bar-wrap {
-  display: flex; align-items: center; min-height: 20px;
+  display: flex; align-items: center; height: 22px;
 }
-.proxy-kpi-bar-wrap .proxy-usage-bar { width: 100%; }
+.proxy-kpi-bar-wrap .proxy-usage-bar { width: 100%; transform: translateY(1px); }
 .proxy-usage-bar.ok span {
   background: linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--ok) 72%, #34d399));
 }

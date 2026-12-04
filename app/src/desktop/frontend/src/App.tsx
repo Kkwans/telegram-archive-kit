@@ -17,7 +17,7 @@ import {
   House,
   Info,
   ListTodo,
-  Menu,
+  MessageSquareText,
   MessagesSquare,
   Minus,
   Moon,
@@ -853,8 +853,8 @@ export default function App() {
       const dy = ev.clientY - start.y;
       let width = start.w + (edge.includes("e") ? dx : 0) - (edge.includes("w") ? dx : 0);
       let height = start.h + (edge.includes("s") ? dy : 0) - (edge.includes("n") ? dy : 0);
-      width = Math.max(1040, width);
-      height = Math.max(680, height);
+      width = Math.max(1120, width);
+      height = Math.max(700, height);
       const x = edge.includes("w") ? start.px + (start.w - width) : start.px;
       const y = edge.includes("n") ? start.py + (start.h - height) : start.py;
       pending = { width: Math.round(width), height: Math.round(height), x, y };
@@ -999,7 +999,7 @@ export default function App() {
             {!sideCollapsed && (
               <>
                 <div className="side-title-row">
-                  <Menu size={16} className="side-title-icon" aria-hidden="true" />
+                  <MessageSquareText size={16} className="side-title-icon" aria-hidden="true" />
                   <span className="side-title">本地聊天</span>
                   <span className="side-count">{chats.length}</span>
                 </div>

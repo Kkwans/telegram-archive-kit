@@ -22,6 +22,8 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   ArrowUpDown,
   Copy,
   ExternalLink,
@@ -4207,6 +4209,17 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
           </div>
         ) : (
           <table className="table chats-table">
+            <colgroup>
+              <col className="col-check" />
+              <col className="col-chat" />
+              <col className="col-num" />
+              <col className="col-num" />
+              <col className="col-miss" />
+              <col className="col-small" />
+              <col className="col-small hide-sm" />
+              <col className="col-date" />
+              <col className="col-action" />
+            </colgroup>
             <thead>
               <tr>
                 <th className="check-col">
@@ -4379,8 +4392,8 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         <td className="row-action">
                           <div className="chat-group-toggle-wrap">
                             <span className={`chat-group-toggle ${collapsed ? "" : "is-open"}`} aria-hidden="true">
+                              {collapsed ? <ChevronsUpDown size={12} /> : <ChevronsDownUp size={12} />}
                               <span>{collapsed ? "展开分组" : "收起分组"}</span>
-                              <ChevronDown size={13} className={collapsed ? "collapsed" : ""} />
                             </span>
                           </div>
                         </td>

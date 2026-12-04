@@ -1496,7 +1496,6 @@ export function ProxyPage({
                 {/* Row 1: Strategy Control (left) + Compact Search & Sort (right) */}
                 <div className="proxy-ws-command-row">
                   <div className="proxy-ws-strategy-group">
-                    <span className="proxy-ws-section-label">出站策略</span>
                     <div className="proxy-seg" role="radiogroup" aria-label="出站代理策略">
                       {STRATEGY_OPTIONS.map((opt) => {
                         const on = (status.strategyMode || "select") === opt.value;

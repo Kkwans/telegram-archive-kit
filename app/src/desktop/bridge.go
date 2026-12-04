@@ -659,10 +659,13 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "windowResize":
 		if b.window != nil {
 			if p.Width > 0 && p.Height > 0 {
+				w := max(minWindowWidth, p.Width)
+				h := max(minWindowHeight, p.Height)
 				if p.X >= 0 && p.Y >= 0 {
 					b.window.SetPosition(p.X, p.Y)
 				}
-				b.window.SetSize(p.Width, p.Height)
+				b.window.SetSize(w, h)
+				b.scheduleSaveWindowBounds()
 			}
 		}
 		return nil, nil
@@ -674,6 +677,7 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "windowToggleMaximize":
 		if b.window != nil {
 			b.window.ToggleMaximise()
+			b.scheduleSaveWindowBounds()
 		}
 		return nil, nil
 	case "windowClose":
@@ -895,6 +899,7 @@ func (b *Bridge) closeWindow() {
 	if b.window == nil || b.shuttingDown.Load() {
 		return
 	}
+	b.captureWindowBounds()
 	running := b.facade.Running()
 	login := b.facade.LoginActive()
 	if !running && !login {
@@ -946,6 +951,7 @@ func (b *Bridge) shutdownResources() {
 
 func (b *Bridge) quit() {
 	b.quitOnce.Do(func() {
+		b.captureWindowBounds()
 		b.shuttingDown.Store(true)
 		if b.window != nil {
 			b.window.Hide()
