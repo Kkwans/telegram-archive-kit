@@ -310,7 +310,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		}
 		activeEdges[gName] = nodes
 		gType := normalizeProxyStrategy(cg.Type)
-		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval)
+		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval, true)
 		injectedGroups = append(injectedGroups, gm)
 		customNames[gName] = true
 	}
@@ -322,6 +322,9 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		if gName == "" || gName == takStrategyGroupName || customNames[gName] {
 			continue
 		}
+		// Keep upstream auto-probe groups lazy so unused groups do not fire
+		// continuous background health-check storms across all subscription nodes.
+		markUpstreamAutoGroupLazy(g)
 		mergedGroups = append(mergedGroups, g)
 	}
 
@@ -351,6 +354,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 				strategyMode,
 				candidates,
 				opts.FailoverInterval,
+				false,
 			))
 		}
 	}
@@ -367,6 +371,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 	doc["ipv6"] = false
 	doc["external-controller"] = fmt.Sprintf("127.0.0.1:%d", opts.ControllerPort)
 	doc["secret"] = opts.Secret
+	doc["find-process-mode"] = "off"
 	doc["unified-delay"] = true
 	doc["tcp-concurrent"] = true
 	doc["tun"] = map[string]any{
@@ -416,7 +421,7 @@ func filterValidProxyNodes(nodes []string, validLeafSet map[string]bool) []strin
 	return out
 }
 
-func buildMihomoGroupMap(name, gType string, nodes []string, interval int) map[string]any {
+func buildMihomoGroupMap(name, gType string, nodes []string, interval int, lazy bool) map[string]any {
 	gm := map[string]any{
 		"name":    name,
 		"type":    gType,
@@ -426,7 +431,7 @@ func buildMihomoGroupMap(name, gType string, nodes []string, interval int) map[s
 		gm["url"] = defaultProxyHealthURL
 		gm["interval"] = normalizeFailoverInterval(interval, gType)
 		gm["timeout"] = 5000
-		gm["lazy"] = false
+		gm["lazy"] = lazy
 	}
 	if gType == "url-test" {
 		gm["tolerance"] = 50
@@ -435,6 +440,19 @@ func buildMihomoGroupMap(name, gType string, nodes []string, interval int) map[s
 		gm["strategy"] = "consistent-hashing"
 	}
 	return gm
+}
+
+func markUpstreamAutoGroupLazy(g any) {
+	typ := strings.ToLower(strings.TrimSpace(yamlFieldString(g, "type")))
+	if typ != "url-test" && typ != "fallback" && typ != "load-balance" {
+		return
+	}
+	switch m := g.(type) {
+	case map[any]any:
+		m["lazy"] = true
+	case map[string]any:
+		m["lazy"] = true
+	}
 }
 
 func yamlStringSlice(v any, key string) []string {

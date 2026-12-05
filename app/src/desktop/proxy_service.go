@@ -728,10 +728,17 @@ func (s *ProxyService) downloadSubscription(ctx context.Context, subURL string, 
 			rawProxy = s.fallbackURL()
 		}
 	}
-	client := proxyAwareHTTPClient(rawProxy, 25*time.Second)
-	if !useProxy {
-		client.Transport = &http.Transport{Proxy: nil}
+	var client *http.Client
+	if useProxy {
+		client = proxyAwareHTTPClient(rawProxy, 25*time.Second)
+	} else {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.Proxy = nil
+		tr.DisableKeepAlives = true
+		tr.IdleConnTimeout = 15 * time.Second
+		client = &http.Client{Timeout: 25 * time.Second, Transport: tr}
 	}
+	defer closeHTTPClient(client)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 	if err != nil {
 		return nil, ProxySubscriptionUsage{}, err
@@ -791,6 +798,7 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 	}
 	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", port)
 	client := proxyAwareHTTPClient(proxyURL, 10*time.Second)
+	defer closeHTTPClient(client)
 
 	// Probe Telegram DC2 reachability through the active SOCKS5 proxy.
 	tgMs := 0
@@ -915,6 +923,7 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 
 func resolveProxyIPv4(ctx context.Context, proxyURL string) string {
 	client := proxyAwareHTTPClient(proxyURL, 4*time.Second)
+	defer closeHTTPClient(client)
 	eps := []string{
 		"https://api4.ipify.org",
 		"https://api-ipv4.ip.sb/ip",

@@ -27,6 +27,41 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newTailBuffer(max int) *tailBuffer {
+	return &tailBuffer{max: max}
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf = append(b.buf[:0], p[len(p)-b.max:]...)
+		return len(p), nil
+	}
+	if len(b.buf)+len(p) > b.max {
+		drop := len(b.buf) + len(p) - b.max
+		copy(b.buf, b.buf[drop:])
+		b.buf = b.buf[:len(b.buf)-drop]
+	}
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
 type mihomoRunner struct {
 	mu             sync.Mutex
 	cmd            *exec.Cmd
@@ -37,6 +72,27 @@ type mihomoRunner struct {
 	secret         string
 	workDir        string
 	lastErr        string
+	apiTransport   *http.Transport
+	apiClient      *http.Client
+}
+
+func (r *mihomoRunner) ensureAPIClientLocked() *http.Client {
+	if r.apiClient == nil {
+		// Reuse one pooled loopback transport with finite IdleConnTimeout.
+		// Creating a fresh &http.Transport{Proxy: nil} per call leaks TCP
+		// sockets forever because zero IdleConnTimeout disables idle expiry.
+		r.apiTransport = &http.Transport{
+			Proxy:               nil,
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     30 * time.Second,
+		}
+		r.apiClient = &http.Client{
+			Timeout:   10 * time.Second,
+			Transport: r.apiTransport,
+		}
+	}
+	return r.apiClient
 }
 
 type mihomoRelease struct {
@@ -147,6 +203,7 @@ func importLocalMihomoCore(srcPath string) (string, string, error) {
 
 func installLatestMihomoCore(ctx context.Context, rawProxy string) (string, string, error) {
 	client := proxyAwareHTTPClient(rawProxy, 3*time.Minute)
+	defer closeHTTPClient(client)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest", nil)
 	if err != nil {
 		return "", "", err
@@ -347,10 +404,10 @@ func (r *mihomoRunner) Start(ctx context.Context, exePath, workDir string, rawYA
 		return 0, err
 	}
 
-	var stderrBuf bytes.Buffer
+	stderrBuf := newTailBuffer(16 * 1024)
 	cmd := hiddenCommand(exePath, "-d", workDir, "-f", cfgPath)
-	cmd.Stderr = &stderrBuf
-	cmd.Stdout = &stderrBuf
+	cmd.Stderr = stderrBuf
+	cmd.Stdout = stderrBuf
 	job, err := startManagedChildProcess(cmd)
 	if err != nil {
 		return 0, fmt.Errorf("启动 Mihomo 核心失败：%w", err)
@@ -404,6 +461,7 @@ func (r *mihomoRunner) Stop() {
 	r.mu.Lock()
 	job := r.job
 	done := r.done
+	apiTransport := r.apiTransport
 	r.job = 0
 	r.cmd = nil
 	r.done = nil
@@ -412,6 +470,9 @@ func (r *mihomoRunner) Stop() {
 	r.secret = ""
 	r.mu.Unlock()
 
+	if apiTransport != nil {
+		apiTransport.CloseIdleConnections()
+	}
 	if job != 0 {
 		_ = windows.CloseHandle(job)
 	}
@@ -443,6 +504,7 @@ func (r *mihomoRunner) apiRequest(ctx context.Context, method, path string, body
 	r.mu.Lock()
 	ctrlPort := r.controllerPort
 	secret := r.secret
+	client := r.ensureAPIClientLocked()
 	r.mu.Unlock()
 	if ctrlPort <= 0 {
 		return nil, errors.New("内置代理未运行")
@@ -462,10 +524,6 @@ func (r *mihomoRunner) apiRequest(ctx context.Context, method, path string, body
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: &http.Transport{Proxy: nil},
-	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -483,6 +541,9 @@ func (r *mihomoRunner) apiRequest(ctx context.Context, method, path string, body
 
 func proxyAwareHTTPClient(rawProxy string, timeout time.Duration) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns = 16
+	transport.MaxIdleConnsPerHost = 8
+	transport.IdleConnTimeout = 30 * time.Second
 	rawProxy = strings.TrimSpace(rawProxy)
 	if rawProxy != "" {
 		if !strings.Contains(rawProxy, "://") {
@@ -493,4 +554,13 @@ func proxyAwareHTTPClient(rawProxy string, timeout time.Duration) *http.Client {
 		}
 	}
 	return &http.Client{Timeout: timeout, Transport: transport}
+}
+
+func closeHTTPClient(client *http.Client) {
+	if client == nil {
+		return
+	}
+	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		tr.CloseIdleConnections()
+	}
 }

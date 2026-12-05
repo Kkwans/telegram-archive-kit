@@ -172,6 +172,7 @@ func (m *proxySpeedtestManager) run(
 	defer cancel()
 
 	client := proxyAwareHTTPClient(proxyURL, 0)
+	defer closeHTTPClient(client)
 	if tr, ok := client.Transport.(*http.Transport); ok {
 		tr.WriteBufferSize = 32 * 1024
 		tr.ReadBufferSize = 64 * 1024

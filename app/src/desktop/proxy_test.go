@@ -3,8 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -328,5 +334,88 @@ func TestExtractNodeMultiplierAndTrafficSummary(t *testing.T) {
 	}
 	if sum.ByNode[0].NodeName != "🇯🇵日本东京02-0.1倍" || sum.ByNode[0].Multiplier != 0.1 {
 		t.Fatalf("unexpected top node: %+v", sum.ByNode[0])
+	}
+}
+
+func TestMihomoRunnerAPIClientReusesConnections(t *testing.T) {
+	var mu sync.Mutex
+	remotes := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		remotes[r.RemoteAddr]++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	_, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &mihomoRunner{controllerPort: port, secret: "test-secret"}
+	defer runner.Stop()
+
+	for i := 0; i < 25; i++ {
+		if _, err := runner.apiRequest(context.Background(), http.MethodGet, "/connections", nil); err != nil {
+			t.Fatalf("apiRequest #%d failed: %v", i, err)
+		}
+	}
+	mu.Lock()
+	distinct := len(remotes)
+	mu.Unlock()
+	if distinct > 2 {
+		t.Fatalf("expected pooled keep-alive connection reuse (<=2 TCP sockets), got %d distinct connections", distinct)
+	}
+}
+
+func TestBuildMihomoRuntimeConfigDisablesProcessScanAndMarksIdleGroupsLazy(t *testing.T) {
+	raw := []byte(`
+proxies:
+  - name: "JP-01"
+    type: vless
+    server: jp1.example.com
+    port: 443
+proxy-groups:
+  - name: "自动选择"
+    type: url-test
+    url: http://cp.cloudflare.com/generate_204
+    interval: 300
+    proxies:
+      - "JP-01"
+`)
+	out, err := buildMihomoRuntimeConfig(raw, mihomoRuntimeOptions{
+		MixedPort:      23456,
+		ControllerPort: 23457,
+		Secret:         "secret",
+		CustomGroups: []ProxyCustomGroup{
+			{ID: "cg-1", Name: "自定义故障转移", Type: "fallback", Interval: 60, Nodes: []string{"JP-01"}},
+		},
+		StrategyMode: "select",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["find-process-mode"] != "off" {
+		t.Fatalf("expected find-process-mode=off, got %v", doc["find-process-mode"])
+	}
+	groups, _ := doc["proxy-groups"].([]any)
+	for _, g := range groups {
+		m, _ := g.(map[any]any)
+		name := yamlFieldString(m, "name")
+		if name == "自定义故障转移" || name == "自动选择" {
+			if lazy, _ := m["lazy"].(bool); !lazy {
+				t.Fatalf("expected group %q to be lazy=true, got %#v", name, m["lazy"])
+			}
+		}
 	}
 }
