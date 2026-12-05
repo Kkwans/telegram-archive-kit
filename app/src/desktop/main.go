@@ -198,6 +198,22 @@ func main() {
 	}
 }
 
+// resilientLogWriter always writes to primary (desktop.log) first and ignores
+// secondary (os.Stderr) write errors, because Windows -H windowsgui binaries
+// have an invalid stderr handle that causes io.MultiWriter to drop every line.
+type resilientLogWriter struct {
+	primary   io.Writer
+	secondary io.Writer
+}
+
+func (w resilientLogWriter) Write(p []byte) (int, error) {
+	n, err := w.primary.Write(p)
+	if w.secondary != nil {
+		_, _ = w.secondary.Write(p)
+	}
+	return n, err
+}
+
 func setupDesktopLog() {
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
@@ -211,7 +227,7 @@ func setupDesktopLog() {
 	if err != nil {
 		return
 	}
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(resilientLogWriter{primary: f, secondary: os.Stderr})
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.Printf("desktop start: %s", filepath.Join(dir, "desktop.log"))
 }

@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
@@ -19,60 +21,131 @@ import (
 
 type stubCloseInvoker struct {
 	label  string
+	mu     sync.Mutex
 	closed bool
 }
 
 func (s *stubCloseInvoker) Invoke(context.Context, bin.Encoder, bin.Decoder) error { return nil }
-func (s *stubCloseInvoker) Close() error                                           { s.closed = true; return nil }
+func (s *stubCloseInvoker) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+func (s *stubCloseInvoker) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
 
 type stubDCBackend struct {
-	homeDC       int
-	homeCalls    int
-	foreignCalls map[int]int
+	homeDC            int
+	homeAPICalls      int
+	foreignCalls      map[int]int
+	foreignHadTimeout map[int]bool
+	foreignInvokers   []*stubCloseInvoker
+	homeAPI           *tg.Client
 }
 
 func (b *stubDCBackend) HomeDC() int { return b.homeDC }
-func (b *stubDCBackend) HomePool(int64) (telegram.CloseInvoker, error) {
-	b.homeCalls++
-	return &stubCloseInvoker{label: "home"}, nil
+func (b *stubDCBackend) HomeAPI() *tg.Client {
+	b.homeAPICalls++
+	if b.homeAPI == nil {
+		b.homeAPI = tg.NewClient(&stubCloseInvoker{label: "home-api"})
+	}
+	return b.homeAPI
 }
-func (b *stubDCBackend) ForeignDC(_ context.Context, dcID int, _ int64) (telegram.CloseInvoker, error) {
+func (b *stubDCBackend) ForeignDC(ctx context.Context, dcID int, _ int64) (telegram.CloseInvoker, error) {
 	if b.foreignCalls == nil {
 		b.foreignCalls = map[int]int{}
 	}
+	if b.foreignHadTimeout == nil {
+		b.foreignHadTimeout = map[int]bool{}
+	}
+	_, hasDeadline := ctx.Deadline()
+	b.foreignHadTimeout[dcID] = hasDeadline
 	b.foreignCalls[dcID]++
-	return &stubCloseInvoker{label: "foreign"}, nil
+	inv := &stubCloseInvoker{label: "foreign"}
+	b.foreignInvokers = append(b.foreignInvokers, inv)
+	return inv, nil
 }
-func (b *stubDCBackend) FallbackAPI() *tg.Client { return tg.NewClient(&stubCloseInvoker{label: "fallback"}) }
 
-func TestNativeDCPoolUsesHomePoolNotForeignExportForHomeDC(t *testing.T) {
-	backend := &stubDCBackend{homeDC: 5, foreignCalls: map[int]int{}}
-	pool := newNativeDCPoolWithBackend(backend, 4)
+func TestNativeDCPoolUsesHomeAPIAndRecyclesStalledForeignDC(t *testing.T) {
+	backend := &stubDCBackend{homeDC: 5}
+	pool := newNativeDCPoolWithBackend(backend, 8)
 	defer pool.Close()
 
-	// Requesting home DC (5) and dc=0 must use HomePool once, NEVER ForeignDC(5).
-	if _, err := pool.API(context.Background(), 5); err != nil {
-		t.Fatal(err)
+	// Home DC (5) and dc=0 must go directly to the multiplexed primary HomeAPI (gen=0),
+	// NEVER calling ForeignDC(5) (which causes 400 DC_ID_INVALID) and NEVER opening pool.DC.
+	if _, gen, err := pool.API(context.Background(), 5); err != nil || gen != 0 {
+		t.Fatalf("home DC 5: gen=%d err=%v", gen, err)
 	}
-	if _, err := pool.API(context.Background(), 0); err != nil {
-		t.Fatal(err)
+	if _, gen, err := pool.API(context.Background(), 0); err != nil || gen != 0 {
+		t.Fatalf("dc=0: gen=%d err=%v", gen, err)
 	}
-	if backend.homeCalls != 1 {
-		t.Fatalf("expected HomePool called exactly once for home DC, got %d", backend.homeCalls)
+	if backend.homeAPICalls != 2 {
+		t.Fatalf("expected HomeAPI used for home DC calls, got %d", backend.homeAPICalls)
 	}
 	if backend.foreignCalls[5] != 0 {
-		t.Fatalf("ForeignDC must NEVER be called for home DC 5 (causes 400 DC_ID_INVALID), got %d", backend.foreignCalls[5])
+		t.Fatalf("ForeignDC must NEVER be called for home DC 5, got %d", backend.foreignCalls[5])
 	}
 
-	// Requesting foreign DC (2) must use ForeignDC(2) once and cache it.
-	if _, err := pool.API(context.Background(), 2); err != nil {
-		t.Fatal(err)
+	// Foreign DC (2) must open with a bounded deadline context and cache its generation.
+	_, gen1, err := pool.API(context.Background(), 2)
+	if err != nil || gen1 == 0 {
+		t.Fatalf("foreign DC 2 open: gen=%d err=%v", gen1, err)
 	}
-	if _, err := pool.API(context.Background(), 2); err != nil {
-		t.Fatal(err)
+	if !backend.foreignHadTimeout[2] {
+		t.Fatal("ForeignDC must receive a bounded timeout context")
+	}
+	_, gen1Again, err := pool.API(context.Background(), 2)
+	if err != nil || gen1Again != gen1 {
+		t.Fatalf("foreign DC 2 cache miss: got gen %d want %d (err=%v)", gen1Again, gen1, err)
 	}
 	if backend.foreignCalls[2] != 1 {
-		t.Fatalf("expected ForeignDC(2) called exactly once, got %d", backend.foreignCalls[2])
+		t.Fatalf("expected ForeignDC(2) called once, got %d", backend.foreignCalls[2])
+	}
+
+	// One timeout followed by a success resets the consecutive timeout counter.
+	pool.ReportTimeout(2, gen1)
+	pool.ReportSuccess(2, gen1)
+	pool.ReportTimeout(2, gen1)
+	if _, g, _ := pool.API(context.Background(), 2); g != gen1 {
+		t.Fatalf("expected single timeout not to recycle pool, got gen %d want %d", g, gen1)
+	}
+
+	// A second consecutive timeout must evict and close the stalled pool, opening gen2.
+	pool.ReportTimeout(2, gen1)
+	_, gen2, err := pool.API(context.Background(), 2)
+	if err != nil || gen2 == gen1 {
+		t.Fatalf("expected recycled pool generation != %d, got %d (err=%v)", gen1, gen2, err)
+	}
+	if backend.foreignCalls[2] != 2 {
+		t.Fatalf("expected ForeignDC(2) reopened after recycle, got %d", backend.foreignCalls[2])
+	}
+	deadline := time.Now().Add(time.Second)
+	for !backend.foreignInvokers[0].isClosed() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !backend.foreignInvokers[0].isClosed() {
+		t.Fatal("expected recycled foreign DC invoker to be closed")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("invalid handle") }
+
+func TestResilientLogWriterIgnoresBrokenStderr(t *testing.T) {
+	var fileBuf bytes.Buffer
+	w := resilientLogWriter{primary: &fileBuf, secondary: failingWriter{}}
+	msg := []byte("native-dl: test log line\n")
+	n, err := w.Write(msg)
+	if err != nil || n != len(msg) {
+		t.Fatalf("resilientLogWriter.Write = (%d, %v), want (%d, nil)", n, err, len(msg))
+	}
+	if fileBuf.String() != string(msg) {
+		t.Fatalf("primary log buffer = %q, want %q", fileBuf.String(), string(msg))
 	}
 }
 
