@@ -991,12 +991,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 /* ======================== Design system pass ======================== */
 .libchip { max-width: 300px; min-width: 0; flex-shrink: 1; }
 .libchip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-head { gap: 8px; padding: 8px 17px 6px 19px; }
-.side-title-row { display: inline-flex; align-items: center; gap: 9px; min-width: 0; min-height: 28px; color: var(--muted); }
-.side-title-icon { flex: none; color: var(--faint); }
-.side-title { font-size: 11.5px; font-weight: 680; letter-spacing: .04em; color: var(--muted); }
+.side-head { gap: 8px; padding: 11px 18px 4px 19px; }
+.side-title { font-size: 11px; font-weight: 620; letter-spacing: .04em; color: var(--faint); line-height: 18px; }
 .side-manage:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.side .chat-list { padding: 2px 6px 10px 8px; gap: 3px; scrollbar-gutter: stable; }
+.side .chat-list { padding: 2px 6px 10px 8px; gap: 2px; scrollbar-gutter: stable; }
 .side .chat-list::-webkit-scrollbar { width: 6px; }
 .side .chat-list::-webkit-scrollbar-thumb { border: 1.5px solid transparent; border-radius: 99px; background: rgba(110, 122, 145, .24); background-clip: padding-box; }
 .side .chat-list::-webkit-scrollbar-thumb:hover { background: rgba(110, 122, 145, .42); background-clip: padding-box; }
@@ -1006,16 +1004,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .online-avatar.detail-chat-avatar { width: 44px; height: 44px; border-radius: 13px; font-size: 17px; flex: none; }
 .side-count {
   flex: none;
-  min-width: 26px;
-  height: 20px;
+  min-width: 24px;
+  height: 19px;
   padding: 0 6px;
   border-radius: 99px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--muted);
+  background: color-mix(in srgb, var(--surface-3) 72%, transparent);
+  color: var(--faint);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
@@ -1556,7 +1553,28 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 }
 
 .speed-chart { padding: 14px 18px 10px; }
-.speed-pause-gap { fill: color-mix(in srgb, var(--muted) 9%, transparent); }
+.speed-pause-band {
+  position: absolute; top: 0; bottom: 0; z-index: 0; pointer-events: none;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 6%, transparent) 0px,
+    color-mix(in srgb, var(--warn) 6%, transparent) 4px,
+    transparent 4px,
+    transparent 10px
+  );
+  border-left: 1px dashed color-mix(in srgb, var(--warn) 32%, var(--line));
+  border-right: 1px dashed color-mix(in srgb, var(--warn) 32%, var(--line));
+}
+.speed-pause-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 99px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, var(--line));
+  color: var(--warn); font-size: 10.5px; font-weight: 580; line-height: 1.3;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 4px rgba(15, 22, 40, .06);
+}
 .speed-tip-muted { font-size: 10.5px; color: var(--muted); }
 .speed-chart-legend {
   display: flex; align-items: center; gap: 14px; margin-bottom: 10px;
@@ -1579,7 +1597,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   position: relative; height: 196px; margin-bottom: 26px; cursor: crosshair;
   border-left: 1px solid var(--line); border-bottom: 1px solid var(--line);
 }
-.speed-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.speed-plot svg { position: relative; z-index: 1; display: block; width: 100%; height: 100%; overflow: visible; }
 .speed-plot .grid { stroke: var(--line); stroke-dasharray: 3 3; stroke-width: 1; }
 .speed-plot .now { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
 .speed-plot .avg { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .82; }

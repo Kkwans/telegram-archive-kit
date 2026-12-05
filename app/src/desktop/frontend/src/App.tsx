@@ -11,12 +11,10 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
-  ChevronRight,
   Globe,
   House,
   Info,
   ListTodo,
-  MessageSquareText,
   MessagesSquare,
   Minus,
   Moon,
@@ -997,10 +995,7 @@ export default function App() {
           <div className="side-head">
             {!sideCollapsed && (
               <>
-                <div className="side-title-row">
-                  <MessageSquareText size={16} className="side-title-icon" aria-hidden="true" />
-                  <span className="side-title">本地聊天</span>
-                </div>
+                <span className="side-title">本地聊天</span>
                 <span className="spacer" />
                 <span className="side-count">{chats.length}</span>
               </>
@@ -1031,9 +1026,8 @@ export default function App() {
                       return next;
                     })}
                   >
-                    <ChevronRight size={12} className={`local-chat-group-chevron ${expanded ? "expanded" : ""}`} />
                     <span className={`local-chat-group-icon ${isUngrouped ? "muted" : ""}`} aria-hidden="true">
-                      {expanded ? <FolderOpen size={13} /> : <Folder size={13} />}
+                      {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
                     </span>
                     <span className="local-chat-group-name">{group.name}</span>
                     <small className="local-chat-group-count">{group.chats.length}</small>

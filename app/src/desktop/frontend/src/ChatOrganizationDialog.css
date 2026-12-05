@@ -61,57 +61,58 @@ html[data-theme="dark"] .chat-organizer-groups { background: linear-gradient(135
 .chat-organizer-empty { padding: 30px 12px; color: var(--faint); text-align: center; }
 .chat-organizer-error { color: var(--danger); font-size: 11.5px; }
 .chat-organizer-foot { border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
-/* Refactored Sidebar Local Chat Groups — pixel-exact left (27px center) and right (locked with scrollbar-gutter) alignment */
-.local-chat-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 2px; }
+/* Unified Sidebar Local Chat Groups — 2-column Swiss rail:
+   Col 1 (X=19..35px, center 27px): Nav icons + 16px Folder/FolderOpen icons + vertical tree guide
+   Col 2 (X=44px): Nav labels + Folder names + expanded child chat avatar left edges */
+.local-chat-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .local-chat-group-head {
-  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 32px;
-  padding: 4px 4px 4px 11px; border: 1px solid transparent; border-radius: 9px;
-  background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 560;
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 32px;
+  padding: 0 5px 0 10px; border: 1px solid transparent; border-radius: 9px;
+  background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; font-weight: 550;
   text-align: left; cursor: pointer; transition: background .14s ease, color .14s ease, border-color .14s ease;
 }
 .local-chat-group-head:hover { background: var(--surface-2); color: var(--text); }
 .local-chat-group-head.expanded {
-  background: color-mix(in srgb, var(--surface-2) 75%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
   color: var(--text);
   font-weight: 620;
 }
 .local-chat-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-/* Centered on the 26.5px sidebar icon axis (8px list pad + 11px pad + 1px border + 6.5px half-chevron = 26.5px). */
-.local-chat-group-chevron { flex: none; color: var(--faint); transition: transform .15s ease, color .15s ease; }
-.local-chat-group-chevron.expanded { transform: rotate(90deg); color: var(--accent); }
 .local-chat-group-icon {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; border-radius: 6px;
-  background: color-mix(in srgb, var(--surface-3) 72%, transparent);
-  color: var(--muted); transition: background .14s ease, color .14s ease;
+  width: 16px; height: 16px;
+  color: var(--faint); transition: color .14s ease, transform .14s ease;
 }
-.local-chat-group-icon.muted { opacity: .75; }
+.local-chat-group-head:hover .local-chat-group-icon { color: var(--muted); }
+.local-chat-group-icon.muted { opacity: .82; }
 .local-chat-group-head.expanded .local-chat-group-icon {
-  background: var(--accent-soft);
   color: var(--accent);
+  opacity: 1;
 }
 .local-chat-group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .local-chat-group-count {
-  flex: none; min-width: 26px; height: 20px; padding: 0 6px; border-radius: 99px;
+  flex: none; min-width: 24px; height: 19px; padding: 0 6px; border-radius: 99px;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--surface-2); border: 1px solid var(--line); color: var(--muted);
-  font-size: 10.5px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+  background: transparent; border: 1px solid transparent; color: var(--faint);
+  font-size: 11px; font-weight: 580; line-height: 1; font-variant-numeric: tabular-nums;
   transition: background .14s ease, color .14s ease, border-color .14s ease;
 }
 .local-chat-group-head:hover .local-chat-group-count {
-  background: var(--surface); border-color: var(--line-strong); color: var(--text);
+  background: var(--surface); border-color: var(--line); color: var(--muted);
 }
 .local-chat-group-head.expanded .local-chat-group-count {
-  background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--accent);
+  background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 24%, transparent); color: var(--accent);
+  font-weight: 640;
 }
 .local-chat-group-items {
   position: relative; display: flex; flex-direction: column; gap: 1px; min-width: 0;
-  /* Exact 31px avatar left edge = 23px pad + 1px .chat-item border + 7px .chat-item pad, matching parent .local-chat-group-icon left edge. */
-  padding: 2px 0 4px 23px;
+  /* Child avatar left edge = 8px chat-list pad + 28px pad + 1px border + 7px pad = 44px (exact text rail). */
+  padding: 2px 0 6px 28px;
 }
-/* Align tree guide line strictly with the 27px sidebar icon centerline (8px chat-list pad + 18.5px + 0.5px half-stroke = 27px). */
+/* Vertical tree stem aligned strictly with the 27px nav/folder icon centerline (8px + 18.5px + 0.5px = 27px). */
 .local-chat-group-items::before {
-  content: ""; position: absolute; top: 4px; bottom: 8px; left: 18.5px; width: 1px; background: var(--line);
+  content: ""; position: absolute; top: 3px; bottom: 10px; left: 18.5px; width: 1px;
+  background: color-mix(in srgb, var(--line-strong) 78%, transparent);
 }
 .local-chat-group-items .chat-item { width: 100%; min-height: 36px; grid-template-columns: 26px minmax(0, 1fr); gap: 8px; padding: 5px 7px; border-radius: 8px; }
 .local-chat-group-items .chat-item .online-avatar.sidebar-chat-avatar { width: 26px; height: 26px; border-radius: 8px; font-size: 10px; }
