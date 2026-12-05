@@ -260,10 +260,26 @@ function allocateBytes(total: number, weights: number[]): number[] {
 }
 
 
-function TaskSpeedChart({ task }: { task: TaskDetail }) {
-  const samples = task.series ?? [];
+const SPEED_WINDOW_PRESETS = [
+  { value: 300, label: "5 分钟" },
+  { value: 900, label: "15 分钟" },
+  { value: 1800, label: "30 分钟" },
+  { value: 3600, label: "1 小时" },
+  { value: 7200, label: "2 小时" },
+];
+
+function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: number }) {
+  const allSamples = task.series ?? [];
+  const samples = useMemo(() => {
+    if (allSamples.length < 2) return allSamples;
+    const lastTs = allSamples[allSamples.length - 1].at || 0;
+    if (lastTs <= 0 || windowSec <= 0) return allSamples;
+    const cutoff = lastTs - windowSec * 1000;
+    const filtered = allSamples.filter((s) => !s.at || s.at >= cutoff);
+    return filtered.length >= 2 ? filtered : allSamples.slice(-2);
+  }, [allSamples, windowSec]);
   const [hover, setHover] = useState<{ kind: "sample"; index: number } | { kind: "pause"; x: number; at: number; startAt: number; endAt: number } | null>(null);
-  const ceilingRef = useRef<{ taskId: string; value: number }>({ taskId: task.id, value: 0 });
+  const ceilingRef = useRef<{ taskId: string; windowSec: number; value: number }>({ taskId: task.id, windowSec, value: 0 });
   const gradId = useMemo(() => `taskSpeedGrad-${task.id.replace(/[^a-zA-Z0-9_-]/g, "") || "cur"}`, [task.id]);
 
   const geometry = useMemo(() => {
@@ -273,11 +289,11 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
       if (s.now > peakVal) peakVal = s.now;
       if (s.avg > peakVal) peakVal = s.avg;
     }
-    const prevCeiling = ceilingRef.current.taskId === task.id && ceilingRef.current.value > 0
+    const prevCeiling = ceilingRef.current.taskId === task.id && ceilingRef.current.windowSec === windowSec && ceilingRef.current.value > 0
       ? ceilingRef.current.value
       : undefined;
     const max = pickSteppedRateCeiling(peakVal, 256 * 1024, task.state === "running" ? prevCeiling : undefined);
-    ceilingRef.current = { taskId: task.id, value: max };
+    ceilingRef.current = { taskId: task.id, windowSec, value: max };
 
     const first = samples[0].at || task.startedAt;
     const last = samples[samples.length - 1].at || task.finishedAt || Date.now();
@@ -360,7 +376,7 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
       segments,
       gaps,
     };
-  }, [samples, task.id, task.startedAt, task.finishedAt, task.state]);
+  }, [samples, task.id, task.startedAt, task.finishedAt, task.state, windowSec]);
 
   if (!geometry) {
     return <div className="chart-empty">这个任务没有保留速度采样。</div>;
@@ -417,16 +433,6 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
                 <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
               </linearGradient>
             </defs>
-            {geometry.gaps.map((g, idx) => (
-              <rect
-                key={`gap-${idx}`}
-                className="speed-pause-gap"
-                x={g.x1}
-                y="0"
-                width={Math.max(0.2, g.x2 - g.x1)}
-                height="100"
-              />
-            ))}
             {ticks.map((f) => (
               <line key={f} className="grid" x1="0" x2="100" y1={(1 - f) * 100} y2={(1 - f) * 100} vectorEffect="non-scaling-stroke" />
             ))}
@@ -510,6 +516,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
 }) {
   const [showAll, setShowAll] = useState(false);
   const [recordPage, setRecordPage] = useState(1);
+  const [speedWindowSec, setSpeedWindowSec] = useState(1800);
   const [busyAction, setBusyAction] = useState<"" | "resume" | "rebuild" | "pause" | "stop" | "config" | "pause-batch" | "resume-batch">("");
   const [pauseRequested, setPauseRequested] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -1053,11 +1060,15 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </section>
       )}
 
-      {running && showTransfer && !preparing && (
-        <section className="panel download-active-panel">
+      {(running || (paused && active.length > 0)) && showTransfer && !preparing && (
+        <section className={`panel download-active-panel ${paused ? "is-paused" : ""}`}>
           <div className="panel-head">
-            <h3><Download size={14} /> 正在下载</h3>
-            <span className="meta">{active.length} 个进行中 · {concurrent} 个并发位</span>
+            <h3>{paused ? <Pause size={14} /> : <Download size={14} />} {paused ? "已暂停的下载" : "正在下载"}</h3>
+            <span className="meta">
+              {paused
+                ? `${active.length} 个已保留断点进度 · 继续后直接续传`
+                : `${active.length} 个进行中 · ${concurrent} 个并发位`}
+            </span>
           </div>
           <table className="table task-files-table download-table download-slot-table">
             <thead>
@@ -1071,20 +1082,31 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
               </tr>
             </thead>
             <tbody>
-              {Array.from({ length: Math.max(active.length, concurrent) }, (_, index) => active[index] ?? null).map((file, index) => (
+              {Array.from({ length: paused ? active.length : Math.max(active.length, concurrent) }, (_, index) => active[index] ?? null).map((file, index) => (
                 file ? (
                   <tr key={`${file.id || file.name}-${index}`}>
                     <td className="col-file" data-tip={file.name}>{file.name}</td>
                     <td className="col-kind center"><span className={`kind-chip ${mediaGroup(file.kind)}`}>{fileKindLabel(file.kind)}</span></td>
                     <td className="col-progress">
                       <div className="progress-inline">
-                        <div className="mini"><i style={{ width: `${Math.max(0, Math.min(100, file.percent))}%` }} /></div>
-                        <span className={file.stalled ? "stalled" : ""}>{file.stalled ? "停滞" : file.percent >= 0 ? `${file.percent.toFixed(0)}%` : "—"}</span>
+                        <div className="mini">
+                          <i
+                            className={paused ? "paused" : ""}
+                            style={{ width: `${Math.max(0, Math.min(100, file.percent))}%` }}
+                          />
+                        </div>
+                        <span className={paused ? "paused-pct" : file.stalled ? "stalled" : ""}>
+                          {paused
+                            ? (file.percent >= 0 ? `${file.percent.toFixed(0)}%` : "已暂停")
+                            : file.stalled
+                              ? "停滞"
+                              : file.percent >= 0 ? `${file.percent.toFixed(0)}%` : "—"}
+                        </span>
                       </div>
                     </td>
                     <td className="col-transfer">{bytes(file.transferred)}{file.expected > 0 ? ` / ${bytes(file.expected)}` : ""}</td>
-                    <td className="col-speed">{rate(file.speed)}</td>
-                    <td className="col-eta">{file.etaMs > 0 ? fmtDuration(file.etaMs) : "--"}</td>
+                    <td className="col-speed">{paused ? "已暂停" : rate(file.speed)}</td>
+                    <td className="col-eta">{!paused && file.etaMs > 0 ? fmtDuration(file.etaMs) : "--"}</td>
                   </tr>
                 ) : (
                   <tr key={`empty-slot-${index}`} className="download-slot-empty">
@@ -1103,15 +1125,30 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
       )}
 
       {showTransfer && !preparing && <section className="panel">
-        <div className="panel-head">
+        <div className="panel-head task-speed-head">
           <h3><Activity size={14} /> 速度曲线</h3>
-          <span className="chart-legend">
-            <i className="now" /> 实时
-            <i className="avg" /> 平均
-            {(task.series?.length ?? 0) >= 2 && <em className="chart-legend-samples">· 已采样 {task.series!.length} 点</em>}
-          </span>
+          <div className="task-speed-head-right">
+            <span className="chart-legend">
+              <i className="now" /> 实时
+              <i className="avg" /> 平均
+            </span>
+            <div className="proxy-seg task-speed-window" role="radiogroup" aria-label="速度曲线时间窗口">
+              {SPEED_WINDOW_PRESETS.map((w) => (
+                <button
+                  key={w.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={speedWindowSec === w.value}
+                  className={speedWindowSec === w.value ? "on" : ""}
+                  onClick={() => setSpeedWindowSec(w.value)}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
-        <TaskSpeedChart task={task} />
+        <TaskSpeedChart task={task} windowSec={speedWindowSec} />
       </section>}
 
       {showTransfer && !preparing && <section className="panel">
