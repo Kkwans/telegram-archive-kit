@@ -70,6 +70,7 @@ function taskTitle(task: TaskInfo): string {
 
 function statusLabel(state: string): string {
   if (state === "running") return "进行中";
+  if (state === "retrying") return "等待重试";
   if (state === "done") return "完成";
   if (state === "partial") return "部分完成";
   if (state === "paused") return "已暂停";
@@ -172,6 +173,12 @@ function taskInfoCards(task: TaskDetail): TaskInfoCard[] {
     add("归档结果", content);
     const downloaded = task.bytes ?? 0;
     if (downloaded > 0) add("已下载", bytes(downloaded));
+    if (task.retryCount && task.retryCount > 0) {
+      add("自动重试", task.maxRetries ? `第 ${task.retryCount} / ${task.maxRetries} 次` : `第 ${task.retryCount} 次`);
+    }
+    if (task.state === "retrying" && task.nextRetryAt) {
+      add("下次重试", dateTime(task.nextRetryAt));
+    }
   } else if (task.kind === "online-update-batch") {
     if (task.totalBytes) add("预计下载", bytes(task.totalBytes));
     add("内容", content);
@@ -1333,7 +1340,13 @@ export function TasksPage({
   const visible = useMemo(
     () =>
       tasks.filter((t) => {
-        if (filter !== "all" && t.state !== filter) return false;
+        if (filter !== "all") {
+          if (filter === "running") {
+            if (t.state !== "running" && t.state !== "retrying") return false;
+          } else if (t.state !== filter) {
+            return false;
+          }
+        }
         if (kind !== "all" && t.kind !== kind) return false;
         const q = query.trim().toLowerCase();
         if (q && !`${taskTitle(t)} ${t.chat ?? ""} ${t.chatId ?? ""} ${t.detail ?? ""} ${t.error ?? ""}`.toLowerCase().includes(q)) return false;
@@ -1341,7 +1354,7 @@ export function TasksPage({
       }),
     [tasks, filter, kind, query]
   );
-  const running = tasks.filter((t) => t.state === "running").length;
+  const running = tasks.filter((t) => t.state === "running" || t.state === "retrying").length;
   const failed = tasks.filter((t) => t.state === "failed").length;
   const done = tasks.filter((t) => t.state === "done").length;
 
@@ -1494,7 +1507,7 @@ export function TasksPage({
         </div>
         <div className="task-info-sub">
           <span className={`task-state ${modalTask.state}`}>
-            {modalTask.state === "running" ? <Loader2 size={12} className="spin" /> : modalTask.state === "done" ? <CheckCircle2 size={12} /> : modalTask.state === "partial" ? <AlertTriangle size={12} /> : modalTask.state === "paused" ? <Pause size={12} /> : modalTask.state === "stopped" ? <Square size={12} /> : <XCircle size={12} />}
+            {modalTask.state === "running" ? <Loader2 size={12} className="spin" /> : modalTask.state === "retrying" ? <RefreshCw size={12} /> : modalTask.state === "done" ? <CheckCircle2 size={12} /> : modalTask.state === "partial" ? <AlertTriangle size={12} /> : modalTask.state === "paused" ? <Pause size={12} /> : modalTask.state === "stopped" ? <Square size={12} /> : <XCircle size={12} />}
             {statusLabel(modalTask.state)}
           </span>
           {modalChatLabel && <span className="mono">{modalChatLabel}</span>}
@@ -1660,8 +1673,8 @@ export function TasksPage({
                   >
                     <td className="task-col-state">
                       <span className={`task-state ${t.state}`}>
-                        {t.state === "running" ? <Loader2 size={12} className="spin" /> : t.state === "done" ? <CheckCircle2 size={12} /> : t.state === "partial" ? <AlertTriangle size={12} /> : t.state === "paused" ? <Pause size={12} /> : t.state === "stopped" ? <Square size={12} /> : <XCircle size={12} />}
-                        {statusLabel(t.state)}
+                        {t.state === "running" ? <Loader2 size={12} className="spin" /> : t.state === "retrying" ? <RefreshCw size={12} /> : t.state === "done" ? <CheckCircle2 size={12} /> : t.state === "partial" ? <AlertTriangle size={12} /> : t.state === "paused" ? <Pause size={12} /> : t.state === "stopped" ? <Square size={12} /> : <XCircle size={12} />}
+                        {t.state === "retrying" && t.retryCount ? `重试 ${t.retryCount}${t.maxRetries ? `/${t.maxRetries}` : ""}` : statusLabel(t.state)}
                       </span>
                     </td>
                     <td className="task-col-kind">
@@ -1675,6 +1688,11 @@ export function TasksPage({
                           </button>
                         </b>
                         {t.state === "done" && noNewMedia(t) && <span className="task-note">无新增</span>}
+                        {t.retryCount && t.retryCount > 0 && t.state !== "retrying" && (
+                          <span className="task-note" data-tip="本次任务内部自动重试次数">
+                            重试 {t.retryCount}{t.maxRetries ? `/${t.maxRetries}` : ""}
+                          </span>
+                        )}
                       </div>
                       {(t.error || t.detail) && <span className={t.error && (t.state === "failed" || t.state === "partial") ? "err" : ""} data-tip={t.error || t.detail}>{t.error || t.detail}</span>}
                     </td>
@@ -1690,9 +1708,9 @@ export function TasksPage({
                     <td className="task-col-actions">
                       <button
                         className="icon-btn danger"
-                        data-tip={t.state === "running" ? "进行中的任务不能删除记录" : "删除任务记录（不删除下载文件）"}
+                        data-tip={t.state === "running" || t.state === "retrying" ? "进行中或等待重试的任务不能删除记录" : "删除任务记录（不删除下载文件）"}
                         aria-label={`删除任务记录 ${t.title}`}
-                        disabled={t.state === "running"}
+                        disabled={t.state === "running" || t.state === "retrying"}
                         onClick={(e) => { e.stopPropagation(); removeRecord(t); }}
                       >
                         <Trash2 size={13} />

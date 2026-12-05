@@ -27,12 +27,18 @@ func (b *Bridge) publicationRPC(method string, raw json.RawMessage) (any, error)
 			return nil, errors.New("网页部署设置无效")
 		}
 		if config.KeepOnExit || config.Auto {
-			drive := strings.TrimSuffix(strings.ToUpper(filepath.VolumeName(b.facade.PublicationRoot())), ":")
+			root := b.facade.PublicationRoot()
+			drive := strings.TrimSuffix(strings.ToUpper(filepath.VolumeName(root)), ":")
 			b.mountMu.Lock()
-			temporary := b.mounts[drive] != nil
+			mount := b.mounts[drive]
 			b.mountMu.Unlock()
-			if temporary {
-				return nil, errors.New("此档案库使用客户端的临时挂载。请改用 UNC 路径或 Windows 管理的网络驱动器，再启用退出后部署或登录自动部署")
+			if mount != nil {
+				if mount.endpoint.Kind != "ssh" {
+					return nil, errors.New("此档案库使用客户端的临时挂载。请改用 SSH 持久挂载、UNC 路径或 Windows 管理的网络驱动器，再启用退出后部署或登录自动部署")
+				}
+				if config.Auto && !b.canAutoMountSSHOnLogin(root, mount.endpoint) {
+					return nil, errors.New("当前 SSH 挂载需要登录密码且尚未保存。请先在「远程连接」中保存连接与密码（或改用 SSH 密钥/别名），再启用登录 Windows 后自动部署")
+				}
 			}
 		}
 		if err := b.publication.Save(config, method == "webPublishStart"); err != nil {

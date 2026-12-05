@@ -331,7 +331,7 @@ export interface TaskInfo {
   filesDone?: number;
   filesTotal?: number;
   detail?: string;
-  state: "running" | "done" | "failed" | "partial" | "paused" | "stopped";
+  state: "running" | "retrying" | "done" | "failed" | "partial" | "paused" | "stopped";
   percent: number;
   avgSpeed?: number;
   speedNow?: number;
@@ -350,6 +350,9 @@ export interface TaskInfo {
   startedAt: number;
   finishedAt?: number;
   error?: string;
+  retryCount?: number;
+  maxRetries?: number;
+  nextRetryAt?: number;
   recordsComplete?: boolean;
   batch?: TaskBatchItem[];
 }

@@ -125,6 +125,7 @@ type SyncPlanHooks struct {
 	Check            func(context.Context, SyncPlan) error
 	Execute          func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint, func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error)
 	Pause            func(planID, runID, taskID string) bool
+	TaskOutcome      func(planID, runID, taskID, state string, retryCount, maxRetries int, retryAt time.Time, message string)
 	GetLaunchOnLogin func() (bool, error)
 	SetLaunchOnLogin func(bool) error
 	DiscardWork      func(SyncPlan, SyncPlanTarget, SyncPlanCheckpoint)
@@ -209,6 +210,7 @@ type syncPlanDraft struct {
 
 type syncPlanActive struct {
 	id     string
+	peer   string
 	cancel context.CancelFunc
 }
 
@@ -280,7 +282,7 @@ func NewSyncPlanService(configDir string, hooks SyncPlanHooks) (*SyncPlanService
 
 func syncPending(state string) bool {
 	switch state {
-	case "queued", "running", "retrying", "blocked", "stopping", "pausing", "paused":
+	case "queued", "running", "retrying", "blocked", "stopping", "pausing", "paused", "skipping":
 		return true
 	default:
 		return false
@@ -401,9 +403,14 @@ func (s *SyncPlanService) recoverInterrupted() error {
 		case "running":
 			run.State, run.Message = "queued", "上次执行中断，等待从断点恢复"
 			for j := range run.Targets {
-				if run.Targets[j].State == "running" {
+				if run.Targets[j].State == "skipping" {
+					run.Targets[j].State, run.Targets[j].Message, run.Targets[j].BlockedReason = "skipped", "已手动跳过", ""
+				} else if run.Targets[j].State == "running" {
 					run.Targets[j].State = "queued"
 				}
+			}
+			if !slices.ContainsFunc(run.Targets, func(t SyncPlanRunTarget) bool { return syncPending(t.State) }) {
+				advanceSyncRunTarget(run, now)
 			}
 		case "stopping":
 			finishSyncRun(run, "stopped", "执行已停止", now)

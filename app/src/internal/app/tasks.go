@@ -118,6 +118,9 @@ type TaskDTO struct {
 	StartedAt           int64              `json:"startedAt"`
 	FinishedAt          int64              `json:"finishedAt,omitempty"`
 	Error               string             `json:"error,omitempty"`
+	RetryCount          int                `json:"retryCount,omitempty"`
+	MaxRetries          int                `json:"maxRetries,omitempty"`
+	NextRetryAt         int64              `json:"nextRetryAt,omitempty"`
 	RecordsComplete     bool               `json:"recordsComplete,omitempty"`
 	Batch               []TaskBatchItemDTO `json:"batch,omitempty"`
 }
@@ -513,13 +516,76 @@ func (t *backgroundTask) pause() {
 
 func (t *backgroundTask) stop() {
 	t.mu.Lock()
-	if t.dto.State != "running" && t.dto.State != "paused" && t.dto.State != "partial" {
+	if t.dto.State != "running" && t.dto.State != "paused" && t.dto.State != "partial" && t.dto.State != "retrying" {
 		t.mu.Unlock()
 		return
 	}
 	t.closeRunning()
 	t.dto.State = "stopped"
+	t.dto.NextRetryAt = 0
 	t.dto.Error = "任务已终止，进度已保留"
+	cancel := t.cancel
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (t *backgroundTask) setRetrying(retryCount, maxRetries int, nextRetryAt int64, detail string) {
+	t.mu.Lock()
+	if t.dto.State == "running" {
+		t.closeRunning()
+	}
+	t.dto.State = "retrying"
+	t.dto.RetryCount = retryCount
+	t.dto.MaxRetries = maxRetries
+	t.dto.NextRetryAt = nextRetryAt
+	t.dto.FinishedAt = 0
+	if detail != "" {
+		t.dto.Detail = detail
+		t.dto.Error = detail
+	}
+	cancel := t.cancel
+	t.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (t *backgroundTask) setRetryAttempt(retryCount, maxRetries int) {
+	t.mu.Lock()
+	t.dto.RetryCount = retryCount
+	t.dto.MaxRetries = maxRetries
+	t.dto.NextRetryAt = 0
+	if retryCount > 0 {
+		if maxRetries > 0 {
+			t.dto.Detail = fmt.Sprintf("正在进行第 %d/%d 次重试…", retryCount, maxRetries)
+		} else {
+			t.dto.Detail = fmt.Sprintf("正在进行第 %d 次重试…", retryCount)
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *backgroundTask) setFinalPlanOutcome(state, detail string, retryCount, maxRetries int) {
+	t.mu.Lock()
+	if t.dto.State == "running" {
+		t.closeRunning()
+	} else if t.dto.FinishedAt == 0 {
+		t.dto.FinishedAt = time.Now().UnixMilli()
+	}
+	t.dto.State = state
+	t.dto.NextRetryAt = 0
+	if retryCount > 0 {
+		t.dto.RetryCount = retryCount
+	}
+	if maxRetries > 0 {
+		t.dto.MaxRetries = maxRetries
+	}
+	if detail != "" {
+		t.dto.Detail = detail
+		t.dto.Error = detail
+	}
 	cancel := t.cancel
 	t.mu.Unlock()
 	if cancel != nil {
@@ -561,7 +627,7 @@ func (t *backgroundTask) resume() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch t.dto.State {
-	case "paused", "failed", "partial":
+	case "paused", "retrying", "failed", "partial":
 	default:
 		return false
 	}
@@ -571,6 +637,7 @@ func (t *backgroundTask) resume() bool {
 	t.dto.State = "running"
 	t.dto.Error = ""
 	t.dto.FinishedAt = 0
+	t.dto.NextRetryAt = 0
 	t.dto.ETAMs = 0
 	t.active = nil
 	if t.activeSince.IsZero() {
@@ -639,7 +706,7 @@ func retainTaskRecords(tasks []*backgroundTask) []*backgroundTask {
 		dto := task.snapshot()
 		if dto.PlanID == "" || dto.PlanRunID == "" {
 			regular++
-			if regular > 50 && dto.State != "running" && dto.State != "paused" {
+			if regular > 50 && dto.State != "running" && dto.State != "paused" && dto.State != "retrying" {
 				continue
 			}
 		} else {
@@ -648,7 +715,7 @@ func retainTaskRecords(tasks []*backgroundTask) []*backgroundTask {
 				seen = make(map[string]bool)
 				runs[dto.PlanID] = seen
 			}
-			if !seen[dto.PlanRunID] && len(seen) >= 30 && dto.State != "running" {
+			if !seen[dto.PlanRunID] && len(seen) >= 30 && dto.State != "running" && dto.State != "retrying" {
 				continue
 			}
 			seen[dto.PlanRunID] = true
@@ -659,7 +726,7 @@ func retainTaskRecords(tasks []*backgroundTask) []*backgroundTask {
 	return out
 }
 
-func (f *Facade) pausedPlanTask(id string) *backgroundTask {
+func (f *Facade) reusablePlanTask(id, planID, runID string) *backgroundTask {
 	if id == "" {
 		return nil
 	}
@@ -667,11 +734,73 @@ func (f *Facade) pausedPlanTask(id string) *backgroundTask {
 	defer f.taskMu.Unlock()
 	for _, task := range f.tasks {
 		dto := task.snapshot()
-		if dto.ID == id && dto.State == "paused" {
+		if dto.ID != id {
+			continue
+		}
+		if planID != "" && dto.PlanID != "" && dto.PlanID != planID {
+			continue
+		}
+		if runID != "" && dto.PlanRunID != "" && dto.PlanRunID != runID {
+			continue
+		}
+		switch dto.State {
+		case "paused", "retrying", "failed", "partial":
 			return task
 		}
 	}
 	return nil
+}
+
+// UpdatePlanTaskOutcome synchronizes a sync-plan target's retry/final state back
+// onto its single logical task record so retries never spawn duplicate tasks.
+func (f *Facade) UpdatePlanTaskOutcome(planID, runID, taskID, state string, retryCount, maxRetries int, retryAt time.Time, message string) {
+	if taskID == "" {
+		return
+	}
+	f.taskMu.Lock()
+	var target *backgroundTask
+	for _, task := range f.tasks {
+		dto := task.snapshot()
+		if dto.ID == taskID && (planID == "" || dto.PlanID == planID) && (runID == "" || dto.PlanRunID == runID) {
+			target = task
+			break
+		}
+	}
+	f.taskMu.Unlock()
+	if target == nil {
+		return
+	}
+	switch state {
+	case "running":
+		target.setRetryAttempt(retryCount, maxRetries)
+	case "retrying", "blocked":
+		var nextMs int64
+		if !retryAt.IsZero() {
+			nextMs = retryAt.UnixMilli()
+		}
+		detail := strings.TrimSpace(message)
+		if retryCount > 0 {
+			prefix := fmt.Sprintf("第 %d/%d 次重试等待中", retryCount, maxRetries)
+			if maxRetries <= 0 {
+				prefix = fmt.Sprintf("第 %d 次重试等待中", retryCount)
+			}
+			if detail != "" {
+				detail = prefix + " · " + detail
+			} else {
+				detail = prefix
+			}
+		}
+		target.setRetrying(retryCount, maxRetries, nextMs, detail)
+	case "failed":
+		target.setFinalPlanOutcome("failed", message, retryCount, maxRetries)
+	case "skipped":
+		msg := strings.TrimSpace(message)
+		if msg == "" {
+			msg = "已手动跳过"
+		}
+		target.setFinalPlanOutcome("stopped", msg, retryCount, maxRetries)
+	}
+	f.saveTasks()
 }
 
 func (f *Facade) pausedTaskForSlug(slug string) *backgroundTask {

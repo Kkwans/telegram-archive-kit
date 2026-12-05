@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video } from "lucide-react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
@@ -39,7 +39,7 @@ const MEDIA = [
 type MediaKind = typeof MEDIA[number]["kind"];
 type FirstScope = "30d" | "now" | "all";
 type Schedule = { frequency: "daily" | "weekly"; time: string; weekday?: number; weekdays?: number[] };
-type PlanState = "idle" | "paused" | "queued" | "running" | "pausing" | "retrying" | "blocked" | "failed" | "stopping" | "stopped" | "succeeded";
+type PlanState = "idle" | "paused" | "queued" | "running" | "pausing" | "retrying" | "blocked" | "failed" | "stopping" | "stopped" | "succeeded" | "skipping" | "skipped";
 
 interface Target {
   peer: string;
@@ -53,6 +53,7 @@ interface Target {
   missing?: number;
   taskId?: string;
   message?: string;
+  retryCount?: number;
 }
 
 interface Draft {
@@ -109,6 +110,7 @@ const STATES: Record<PlanState, { label: string; tone: string }> = {
   retrying: { label: "等待重试", tone: "partial" }, blocked: { label: "需要处理", tone: "partial" },
   failed: { label: "失败", tone: "failed" }, stopping: { label: "正在停止", tone: "running" }, stopped: { label: "已停止", tone: "stopped" },
   succeeded: { label: "完成", tone: "done" },
+  skipping: { label: "正在跳过", tone: "paused" }, skipped: { label: "已跳过", tone: "stopped" },
 };
 
 const REASONS: Record<string, string> = {
@@ -159,7 +161,7 @@ function mediaText(kinds: MediaKind[]) {
 
 function Status({ state, label }: { state: PlanState; label?: string }) {
   const entry = STATES[state] ?? { label: state, tone: "" };
-  return <span className={`task-state plan-status ${entry.tone}`}>{state === "running" || state === "stopping" || state === "pausing" ? <Loader2 size={12} className="spin" /> : <span className="plan-status-dot" />}{label ?? entry.label}</span>;
+  return <span className={`task-state plan-status ${entry.tone}`}>{state === "running" || state === "stopping" || state === "pausing" || state === "skipping" ? <Loader2 size={12} className="spin" /> : <span className="plan-status-dot" />}{label ?? entry.label}</span>;
 }
 
 export interface SyncPlanLocation {
@@ -316,6 +318,16 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
     }
   };
 
+  const skipTarget = async (plan: Plan, target: Target) => {
+    try {
+      if (!await mutate(`${plan.id}:skip:${target.peer}`, "syncPlanSkipTarget", { id: plan.id, peer: target.peer })) return;
+      const label = target.name || target.peer;
+      toast(target.state === "running" ? `正在跳过「${label}」，将自动继续下一个聊天` : `已跳过「${label}」`);
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+
   const closeEditor = () => {
     setEditor(null);
     requestAnimationFrame(() => {
@@ -368,6 +380,7 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
     {errorNotice}
     {selectedPlan ? <PlanDetails plan={selectedPlan} runs={runsByPlan.get(selectedPlan.id) ?? []} tasks={tasks} location={location} busy={!!busy}
       onNavigate={onNavigate} onBack={closePlan} onEdit={() => setEditor(selectedPlan)} onAct={(action) => void act(selectedPlan, action)}
+      onSkipTarget={(target) => void skipTarget(selectedPlan, target)}
       onDelete={() => setConfirmDelete(selectedPlan)} onAccount={onAccount} onLibrary={onLibrary} onRemote={onRemote} onOpenTask={onOpenTask} /> : <>
       <header className="plan-detail-title-line"><button type="button" className="icon-btn plan-page-back" onClick={closePlan} aria-label="返回同步计划" data-tip="返回同步计划"><ArrowLeft size={17} /></button><h1 id="sync-plan-heading" tabIndex={-1}>同步计划</h1></header>
       {data ? <div className="panel task-empty"><p>该同步计划已不存在。</p></div> :
@@ -420,7 +433,7 @@ function runDate(run: PlanRun) {
   return when(run.startedAt || run.scheduledAt, "等待开始");
 }
 
-function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, onEdit, onAct, onDelete, onAccount, onLibrary, onRemote, onOpenTask }: {
+function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, onEdit, onAct, onSkipTarget, onDelete, onAccount, onLibrary, onRemote, onOpenTask }: {
   plan: Plan;
   runs: PlanRun[];
   tasks: TaskInfo[];
@@ -430,6 +443,7 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
   onBack: () => void;
   onEdit: () => void;
   onAct: (action: PlanAction) => void;
+  onSkipTarget: (target: Target) => void;
   onDelete: () => void;
   onAccount: () => void;
   onLibrary: () => void;
@@ -561,7 +575,15 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
         </>}
         {targets.length ? <>
           <div className="plan-results-heading"><h4>聊天结果</h4><span>{targets.length.toLocaleString()} 个聊天</span></div>
-          <TargetTable targets={targets} tasks={taskById} onOpenTask={(id) => { selectRun(run.id); onOpenTask(id); }} />
+          <TargetTable
+            targets={targets}
+            tasks={taskById}
+            maxRetries={plan.maxRetries ?? 3}
+            canSkipRun={Boolean(run && run.id === plan.activeRunId && run.state !== "stopping" && run.state !== "stopped" && run.state !== "succeeded" && run.state !== "failed")}
+            busy={busy}
+            onSkipTarget={onSkipTarget}
+            onOpenTask={(id) => { selectRun(run.id); onOpenTask(id); }}
+          />
         </> : <p className="plan-run-empty muted">本轮还没有逐聊天结果。</p>}
       </section> : <div className="panel plan-run-empty task-empty"><p>没有失败的运行记录</p><button type="button" className="btn sm" onClick={() => filterRuns(false)}>查看全部结果</button></div>}
     </div> : <>
@@ -571,29 +593,81 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
   </>;
 }
 
-function TargetTable({ targets, tasks, onOpenTask }: { targets: Target[]; tasks: Map<string, TaskInfo>; onOpenTask: (id: string) => void }) {
+function isSkippableTargetState(state?: PlanState): boolean {
+  return state === "queued" || state === "running" || state === "retrying" || state === "blocked" || state === "paused";
+}
+
+function TargetTable({
+  targets,
+  tasks,
+  maxRetries = 3,
+  canSkipRun = false,
+  busy = false,
+  onSkipTarget,
+  onOpenTask,
+}: {
+  targets: Target[];
+  tasks: Map<string, TaskInfo>;
+  maxRetries?: number;
+  canSkipRun?: boolean;
+  busy?: boolean;
+  onSkipTarget?: (target: Target) => void;
+  onOpenTask: (id: string) => void;
+}) {
   if (!targets.length) return null;
+  const showActions = canSkipRun && Boolean(onSkipTarget);
   return <div className="plan-targets" tabIndex={0} aria-label="逐聊天归档结果"><table className="table">
-    <colgroup><col className="plan-target-chat-col" /><col className="plan-target-count-col" /><col className="plan-target-media-col" /><col className="plan-target-size-col" /><col className="plan-target-count-col" /><col className="plan-target-duration-col" /><col className="plan-target-time-col" /><col className="plan-target-status-col" /></colgroup>
-    <thead><tr><th scope="col">聊天</th><th scope="col" className="num">新增媒体</th><th scope="col">媒体构成</th><th scope="col" className="num">计划大小</th><th scope="col" className="num">缺失</th><th scope="col" className="num">耗时</th><th scope="col">完成时间</th><th scope="col">状态</th></tr></thead>
+    <colgroup>
+      <col className="plan-target-chat-col" />
+      <col className="plan-target-count-col" />
+      <col className="plan-target-media-col" />
+      <col className="plan-target-size-col" />
+      <col className="plan-target-count-col" />
+      <col className="plan-target-duration-col" />
+      <col className="plan-target-time-col" />
+      <col className="plan-target-status-col" />
+      {showActions && <col className="plan-target-action-col" />}
+    </colgroup>
+    <thead><tr><th scope="col">聊天</th><th scope="col" className="num">新增媒体</th><th scope="col">媒体构成</th><th scope="col" className="num">计划大小</th><th scope="col" className="num">缺失</th><th scope="col" className="num">耗时</th><th scope="col">完成时间</th><th scope="col">状态</th>{showActions && <th scope="col">操作</th>}</tr></thead>
     <tbody>{targets.map((target) => {
       const task = target.taskId ? tasks.get(target.taskId) : undefined;
       const taskBytes = task?.planBytes || task?.totalBytes || 0;
       const canOpen = !!task && !!target.taskId;
       const open = () => { if (canOpen && target.taskId) onOpenTask(target.taskId); };
       const counts = [task?.images ?? 0, task?.videos ?? 0, task?.audio ?? 0, task?.files ?? 0];
+      const canSkipThis = showActions && isSkippableTargetState(target.state);
+      const statusText = target.state === "retrying" && target.retryCount
+        ? `重试 ${target.retryCount}/${maxRetries}`
+        : undefined;
       return <tr key={target.peer} className={canOpen ? "plan-target-open" : ""} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
         if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); open();
       }} data-tip={canOpen ? "查看该聊天的任务详情" : undefined}>
-        <td><div className="plan-target-name"><b data-tip={target.state === "failed" || target.state === "blocked" || target.state === "retrying" ? target.message : undefined}>{target.name || target.peer}</b></div></td>
+        <td><div className="plan-target-name"><b data-tip={target.state === "failed" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped" ? target.message : undefined}>{target.name || target.peer}</b></div></td>
         <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
         <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>
         <td className="num">{taskBytes > 0 ? bytes(taskBytes) : "—"}</td>
         <td className={`num ${target.missing ? "warn" : ""}`}>{target.missing?.toLocaleString() ?? "—"}</td>
         <td className="num">{task?.elapsedMs ? duration(task.elapsedMs) : "—"}</td>
         <td>{when(target.lastSuccessAt, "—")}</td>
-        <td>{target.state ? <Status state={target.state} /> : "—"}</td>
+        <td>{target.state ? <Status state={target.state} label={statusText} /> : "—"}</td>
+        {showActions && (
+          <td className="plan-target-action-cell" onClick={(e) => e.stopPropagation()}>
+            {canSkipThis ? (
+              <button
+                type="button"
+                className="btn sm ghost plan-skip-btn"
+                disabled={busy}
+                data-tip={target.state === "running" ? "中止当前聊天同步并继续下一个聊天" : "本轮跳过此聊天"}
+                onClick={(e) => { e.stopPropagation(); onSkipTarget?.(target); }}
+              >
+                <SkipForward size={12} /> 跳过
+              </button>
+            ) : (
+              <span className="muted">—</span>
+            )}
+          </td>
+        )}
       </tr>;
     })}</tbody>
   </table></div>;

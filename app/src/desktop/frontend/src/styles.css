@@ -1046,6 +1046,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .task-table td { vertical-align: middle; }
 .task-state { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
 .task-state.running { color: var(--accent); }
+.task-state.retrying { color: var(--warn); }
 .task-state.done { color: var(--ok); }
 .task-state.failed { color: var(--danger); }
 .task-title { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

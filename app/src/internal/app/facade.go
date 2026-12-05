@@ -681,7 +681,7 @@ func (f *Facade) StopTask(id string) (bool, error) {
 		if dto.ID != id {
 			continue
 		}
-		if dto.State != "running" && dto.State != "paused" && dto.State != "partial" {
+		if dto.State != "running" && dto.State != "paused" && dto.State != "partial" && dto.State != "retrying" {
 			f.taskMu.Unlock()
 			return false, errors.New("该任务当前不可终止")
 		}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -726,4 +727,79 @@ func TestSyncPlanCloseTimeoutRollsBackClosingAndMigratesLegacyRevision(t *testin
 	if err := s.Close(finalCtx); err != nil {
 		t.Fatalf("final Close failed: %v", err)
 	}
+}
+
+func TestSyncPlanSkipRunningAndQueuedTargets(t *testing.T) {
+	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	enteredFirst := make(chan struct{})
+	var executed []string
+	var outcomes []string
+	hooks := SyncPlanHooks{
+		Execute: func(ctx context.Context, _ SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint, save func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+			executed = append(executed, target.Peer)
+			cp.TaskID = "task-" + target.Peer
+			_ = save(cp)
+			if target.Peer == "channel:10" {
+				close(enteredFirst)
+				<-ctx.Done()
+				return SyncPlanTargetResult{TaskID: cp.TaskID}, ctx.Err()
+			}
+			return SyncPlanTargetResult{Cursor: 42, AddedMessages: 5, TaskID: cp.TaskID}, nil
+		},
+		TaskOutcome: func(_, _, taskID, state string, _, _ int, _ time.Time, _ string) {
+			outcomes = append(outcomes, taskID+":"+state)
+		},
+	}
+	s := syncTestService(t, dir, &now, hooks)
+	draft := syncTestDraft()
+	draft.Targets = []SyncPlanTargetInput{
+		{Peer: "channel:10", Name: "一号群"},
+		{Peer: "channel:20", Name: "二号群"},
+		{Peer: "channel:30", Name: "三号群"},
+	}
+	if err := s.save(t.Context(), draft, true); err != nil {
+		t.Fatal(err)
+	}
+	planID := s.snapshot().Plans[0].ID
+	s.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Close(ctx)
+	}()
+
+	select {
+	case <-enteredFirst:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first target to start")
+	}
+
+	// Skip queued second chat BEFORE skipping the currently running first chat.
+	if err := s.skipTarget(planID, "channel:20"); err != nil {
+		t.Fatalf("skip queued target failed: %v", err)
+	}
+	// Now skip the currently running first chat; execution should advance to third chat.
+	if err := s.skipTarget(planID, "channel:10"); err != nil {
+		t.Fatalf("skip running target failed: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		run := s.snapshot().Runs[0]
+		if run.State == "succeeded" {
+			if run.Targets[0].State != "skipped" || run.Targets[1].State != "skipped" || run.Targets[2].State != "succeeded" {
+				t.Fatalf("unexpected target states after skips: %+v", run.Targets)
+			}
+			if !strings.Contains(run.Message, "已跳过 2 个聊天") {
+				t.Fatalf("expected skipped summary in run message, got %q", run.Message)
+			}
+			if !slices.Contains(outcomes, "task-channel:10:skipped") {
+				t.Fatalf("expected task outcome callback for skipped running target, got %v", outcomes)
+			}
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("sync plan run did not finish after skipping targets: %+v", s.snapshot().Runs[0])
 }

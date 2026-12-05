@@ -56,7 +56,17 @@ func advanceSyncRunTarget(run *syncRunRecord, now time.Time) {
 		finishSyncRun(run, "failed", message, now)
 		return
 	}
-	finishSyncRun(run, "succeeded", "同步完成", now)
+	skipped := 0
+	for _, t := range run.Targets {
+		if t.State == "skipped" {
+			skipped++
+		}
+	}
+	msg := "同步完成"
+	if skipped > 0 {
+		msg = fmt.Sprintf("同步完成（已跳过 %d 个聊天）", skipped)
+	}
+	finishSyncRun(run, "succeeded", msg, now)
 }
 
 func (s *SyncPlanService) loop() {
@@ -177,7 +187,7 @@ func (s *SyncPlanService) advance() (*syncPlanJob, context.Context, bool) {
 			}
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		s.active = &syncPlanActive{id: run.ID, cancel: cancel}
+		s.active = &syncPlanActive{id: run.ID, peer: target.Peer, cancel: cancel}
 		jobPlan := cloneSyncPlan(plan.SyncPlan)
 		jobPlan.ActiveRunID = run.ID
 		job := &syncPlanJob{jobPlan, target, cloneSyncCheckpoint(checkpoint), run.ID}
@@ -271,12 +281,40 @@ func (s *SyncPlanService) checkpoint(job syncPlanJob, checkpoint SyncPlanCheckpo
 	plan.Work[job.target.Peer] = cloneSyncCheckpoint(checkpoint)
 	index := slices.IndexFunc(run.Targets, func(t SyncPlanRunTarget) bool { return t.Peer == job.target.Peer })
 	run.Targets[index].updateCheckpoint(checkpoint)
-	return s.commitLocked(state)
+	retryCount := run.Targets[index].RetryCount
+	maxRetries := syncPlanMaxRetries(plan.SyncPlan)
+	taskID := checkpoint.TaskID
+	if err := s.commitLocked(state); err != nil {
+		return err
+	}
+	if s.hooks.TaskOutcome != nil && taskID != "" {
+		s.hooks.TaskOutcome(plan.ID, run.ID, taskID, "running", retryCount, maxRetries, time.Time{}, "")
+	}
+	return nil
+}
+
+func syncPlanMaxRetries(plan SyncPlan) int {
+	if plan.MaxRetries != nil {
+		return *plan.MaxRetries
+	}
+	return 3
 }
 
 func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, runErr error) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var discardPlan SyncPlan
+	var discardTarget SyncPlanTarget
+	var discardWork SyncPlanCheckpoint
+	var outcomeFn func()
+	defer func() {
+		s.mu.Unlock()
+		if discardWork.WorkID != "" && s.hooks.DiscardWork != nil {
+			s.hooks.DiscardWork(discardPlan, discardTarget, discardWork)
+		}
+		if outcomeFn != nil {
+			outcomeFn()
+		}
+	}()
 	s.active.cancel()
 	s.active = nil
 	now := s.now()
@@ -288,7 +326,8 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 	entry := &run.Targets[index]
 	stopped := run.State == "stopping"
 	pausing := run.State == "pausing"
-	if runErr == nil && !pausing {
+	skipping := entry.State == "skipping"
+	if runErr == nil && !pausing && !skipping {
 		at := slices.IndexFunc(plan.Targets, func(t SyncPlanTarget) bool { return t.Peer == job.target.Peer })
 		target := &plan.Targets[at]
 		target.Cursor = max(target.Cursor, result.Cursor)
@@ -309,7 +348,24 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 		}
 		run.RetryCount = 0
 	}
-	if pausing {
+	if skipping {
+		if work, ok := plan.Work[job.target.Peer]; ok {
+			discardPlan, discardTarget, discardWork = cloneSyncPlan(plan.SyncPlan), job.target, cloneSyncCheckpoint(work)
+			delete(plan.Work, job.target.Peer)
+		}
+		taskID := entry.TaskID
+		if taskID == "" {
+			taskID = result.TaskID
+		}
+		entry.State, entry.Message, entry.BlockedReason = "skipped", "已手动跳过", ""
+		advanceSyncRunTarget(run, now)
+		if s.hooks.TaskOutcome != nil && taskID != "" {
+			pID, rID, rc, mr := plan.ID, run.ID, entry.RetryCount, syncPlanMaxRetries(plan.SyncPlan)
+			outcomeFn = func() {
+				s.hooks.TaskOutcome(pID, rID, taskID, "skipped", rc, mr, time.Time{}, "已手动跳过")
+			}
+		}
+	} else if pausing {
 		run.State, run.Message, run.BlockedReason, run.RetryAt = "paused", "本轮已暂停", "", time.Time{}
 		entry.State, entry.Message, entry.BlockedReason = "paused", "等待继续", ""
 	} else {
@@ -327,10 +383,21 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 			return false
 		default:
 			applySyncRunError(&state, run, entry, plan.SyncPlan, now, runErr)
+			taskID := entry.TaskID
+			if taskID == "" {
+				taskID = result.TaskID
+			}
+			if s.hooks.TaskOutcome != nil && taskID != "" {
+				pID, rID, st, rc, mr, retryAt, msg := plan.ID, run.ID, entry.State, entry.RetryCount, syncPlanMaxRetries(plan.SyncPlan), run.RetryAt, entry.Message
+				outcomeFn = func() {
+					s.hooks.TaskOutcome(pID, rID, taskID, st, rc, mr, retryAt, msg)
+				}
+			}
 		}
 	}
 	if err := s.commitLocked(state); err != nil {
 		s.deferred = &state
+		outcomeFn = nil
 		return false
 	}
 	return true

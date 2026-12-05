@@ -507,3 +507,42 @@ func TestCompletedRecordsSurviveSamePassAndEmptyFrames(t *testing.T) {
 		t.Fatalf("same-pass retry lost completed records: %#v", got)
 	}
 }
+
+func TestReusablePlanTaskTracksRetriesUntilExhausted(t *testing.T) {
+	f := &Facade{}
+	task := f.createTaskRecord(TaskDTO{Kind: "sync-plan", PlanID: "plan-1", PlanRunID: "run-1", Title: "定时计划 · 聊天A", Chat: "聊天A"})
+	id := task.snapshot().ID
+
+	// Attempt 1 fails with retryable error -> task stays in retrying state (NOT failed).
+	nextRetry := time.Now().Add(time.Minute)
+	f.UpdatePlanTaskOutcome("plan-1", "run-1", id, "retrying", 1, 3, nextRetry, "网络连接暂时不可用")
+	snap := task.snapshot()
+	if snap.State != "retrying" || snap.RetryCount != 1 || snap.MaxRetries != 3 || snap.FinishedAt != 0 {
+		t.Fatalf("expected retrying task with retryCount=1/3, got %+v", snap)
+	}
+	if f.hasRunningTasks() {
+		t.Fatal("retrying task waiting between attempts must not block hasRunningTasks")
+	}
+
+	// Next retry reuses the exact same task record instead of creating a new one.
+	reused := f.reusablePlanTask(id, "plan-1", "run-1")
+	if reused != task {
+		t.Fatalf("expected reusablePlanTask to return the existing task, got %v", reused)
+	}
+	if !reused.resume() {
+		t.Fatal("expected retrying task to resume cleanly")
+	}
+	f.UpdatePlanTaskOutcome("plan-1", "run-1", id, "running", 1, 3, time.Time{}, "")
+	if snap = task.snapshot(); snap.State != "running" || snap.RetryCount != 1 {
+		t.Fatalf("unexpected resumed task snapshot: %+v", snap)
+	}
+
+	// Once all 3 retries are exhausted, task transitions to final failed state.
+	f.UpdatePlanTaskOutcome("plan-1", "run-1", id, "failed", 3, 3, time.Time{}, "网络连接暂时不可用（已重试 3 次）")
+	if snap = task.snapshot(); snap.State != "failed" || snap.RetryCount != 3 || snap.MaxRetries != 3 || snap.FinishedAt == 0 {
+		t.Fatalf("expected final failed task with retryCount=3/3, got %+v", snap)
+	}
+	if len(f.Tasks()) != 1 {
+		t.Fatalf("expected 1 single logical task record across all retries, got %d", len(f.Tasks()))
+	}
+}

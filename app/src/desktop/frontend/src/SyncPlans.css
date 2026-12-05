@@ -146,13 +146,16 @@
 #task-plans .plan-run-notice { background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 20%, var(--line)); }
 #task-plans .plan-targets { border-radius: 8px; overflow-x: auto; }
 #task-plans .plan-targets table { width: 100%; min-width: 760px; table-layout: fixed; }
-.plan-target-chat-col { width: 16%; }
-.plan-target-status-col { width: 12%; }
-.plan-target-time-col { width: 15%; }
+.plan-target-chat-col { width: 15%; }
+.plan-target-status-col { width: 11%; }
+.plan-target-action-col { width: 82px; }
+.plan-target-time-col { width: 14%; }
 .plan-target-count-col { width: 8%; }
-.plan-target-media-col { width: 20%; }
-.plan-target-size-col { width: 11%; }
-.plan-target-duration-col { width: 10%; }
+.plan-target-media-col { width: 19%; }
+.plan-target-size-col { width: 10%; }
+.plan-target-duration-col { width: 9%; }
+.plan-target-action-cell { text-align: center; }
+.plan-skip-btn { height: 24px; padding: 0 8px; font-size: 11px; gap: 4px; }
 #task-plans .plan-targets :is(th, td) { padding: 8px 6px; font-size: 11.5px; }
 #task-plans .plan-targets th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
 #task-plans .plan-targets :is(th, td):not(:first-child) { text-align: center; }

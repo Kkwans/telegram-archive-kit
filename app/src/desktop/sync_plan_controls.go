@@ -22,6 +22,7 @@ func (s *SyncPlanService) RPC(ctx context.Context, method string, raw json.RawMe
 	}
 	var p struct {
 		ID       string           `json:"id"`
+		Peer     string           `json:"peer"`
 		Plan     syncPlanDraft    `json:"plan"`
 		RunNow   bool             `json:"runNow"`
 		Enabled  *bool            `json:"enabled"`
@@ -48,6 +49,8 @@ func (s *SyncPlanService) RPC(ctx context.Context, method string, raw json.RawMe
 		err = s.save(ctx, p.Plan, p.RunNow)
 	case "syncPlanRunNow", "syncPlanPause", "syncPlanResume", "syncPlanStop", "syncPlanPauseRun", "syncPlanResumeRun", "syncPlanRetry", "syncPlanDelete":
 		err = s.control(method, p.ID)
+	case "syncPlanSkipTarget":
+		err = s.skipTarget(p.ID, p.Peer)
 	case "syncPlanSetLaunchOnLogin":
 		if s.hooks.SetLaunchOnLogin == nil {
 			return nil, errors.New("当前客户端不支持开机启动")
@@ -528,6 +531,97 @@ func (s *SyncPlanService) control(method, id string) error {
 	}
 	if cancel != nil {
 		cancel()
+	}
+	s.notify()
+	return nil
+}
+
+func (s *SyncPlanService) skipTarget(id, peer string) error {
+	peer = strings.TrimSpace(peer)
+	if peer == "" {
+		return errors.New("缺少要跳过的聊天标识")
+	}
+	s.mu.Lock()
+	var discardPlan SyncPlan
+	var discardTarget SyncPlanTarget
+	var discardWork SyncPlanCheckpoint
+	var outcomeFn func()
+	var cancel context.CancelFunc
+	defer func() {
+		s.mu.Unlock()
+		if discardWork.WorkID != "" && s.hooks.DiscardWork != nil {
+			s.hooks.DiscardWork(discardPlan, discardTarget, discardWork)
+		}
+		if outcomeFn != nil {
+			outcomeFn()
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}()
+	if s.closing {
+		return errors.New("客户端正在退出")
+	}
+	if err := s.flushLocked(); err != nil {
+		return err
+	}
+	state := s.state.clone()
+	planIdx := state.planIndex(id)
+	if planIdx < 0 {
+		return errors.New("同步计划不存在")
+	}
+	pending := state.pendingIndex(id)
+	if pending < 0 {
+		return errors.New("当前没有正在进行的同步执行")
+	}
+	record := &state.Plans[planIdx]
+	run := &state.Runs[pending]
+	if run.State == "stopping" {
+		return errors.New("本次执行正在停止")
+	}
+	targetIdx := slices.IndexFunc(run.Targets, func(t SyncPlanRunTarget) bool { return t.Peer == peer })
+	if targetIdx < 0 {
+		return errors.New("在当前执行中找不到该聊天")
+	}
+	entry := &run.Targets[targetIdx]
+	if entry.State == "skipping" {
+		return nil
+	}
+	if !syncPending(entry.State) {
+		return errors.New("该聊天已完成或已跳过")
+	}
+	now := s.now()
+	if s.active != nil && s.active.id == run.ID && s.active.peer == peer {
+		entry.State, entry.Message, entry.BlockedReason = "skipping", "正在跳过…", ""
+		cancel = s.active.cancel
+	} else {
+		if work, ok := record.Work[peer]; ok {
+			if planTargetIdx := slices.IndexFunc(record.Targets, func(t SyncPlanTarget) bool { return t.Peer == peer }); planTargetIdx >= 0 {
+				discardPlan, discardTarget, discardWork = cloneSyncPlan(record.SyncPlan), record.Targets[planTargetIdx], cloneSyncCheckpoint(work)
+			}
+			delete(record.Work, peer)
+		}
+		taskID := entry.TaskID
+		entry.State, entry.Message, entry.BlockedReason = "skipped", "已手动跳过", ""
+		if run.State == "paused" {
+			if !slices.ContainsFunc(run.Targets, func(t SyncPlanRunTarget) bool { return syncPending(t.State) }) {
+				advanceSyncRunTarget(run, now)
+			}
+		} else {
+			advanceSyncRunTarget(run, now)
+		}
+		if s.hooks.TaskOutcome != nil && taskID != "" {
+			pID, rID, rc, mr := record.ID, run.ID, entry.RetryCount, syncPlanMaxRetries(record.SyncPlan)
+			outcomeFn = func() {
+				s.hooks.TaskOutcome(pID, rID, taskID, "skipped", rc, mr, time.Time{}, "已手动跳过")
+			}
+		}
+	}
+	if err := s.commitLocked(state); err != nil {
+		discardWork = SyncPlanCheckpoint{}
+		outcomeFn = nil
+		cancel = nil
+		return err
 	}
 	s.notify()
 	return nil

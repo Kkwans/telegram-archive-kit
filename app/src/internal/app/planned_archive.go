@@ -66,7 +66,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	prepare func(context.Context, func(string)) (PlannedArchiveInput, error),
 	committed func(PlannedArchiveResult) error,
 ) (result PlannedArchiveResult, err error) {
-	resumedTask := f.pausedPlanTask(resumeTaskID)
+	resumedTask := f.reusablePlanTask(resumeTaskID, planID, runID)
 	f.mu.Lock()
 	if f.op != nil {
 		f.mu.Unlock()

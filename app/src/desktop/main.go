@@ -100,6 +100,7 @@ func main() {
 		Check:            bridge.checkSyncPlan,
 		Execute:          bridge.executeSyncPlan,
 		Pause:            facade.PausePlanTask,
+		TaskOutcome:      facade.UpdatePlanTaskOutcome,
 		DiscardWork:      bridge.discardPlanStage,
 		GetLaunchOnLogin: getArchiveLaunchOnLogin,
 		SetLaunchOnLogin: setArchiveLaunchOnLogin,
@@ -248,6 +249,7 @@ func handleHeadlessCLI(args []string) bool {
 		if !filepath.IsAbs(dir) {
 			os.Exit(1)
 		}
+		restoreSSHMountForWebPublication(dir)
 		if err := webpublish.ResumeAfterLogin(dir); err != nil {
 			log.Printf("web publication login recovery: %v", err)
 			os.Exit(1)

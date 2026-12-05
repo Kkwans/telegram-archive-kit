@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
+	takapp "telegramarchivekit/internal/app"
 	"telegramarchivekit/internal/platform"
 )
 
@@ -134,4 +138,134 @@ func (b *Bridge) reusableSSHMount(endpoint remoteEndpoint) string {
 		}
 	}
 	return root
+}
+
+// canAutoMountSSHOnLogin reports whether an SSH mount can be restored
+// non-interactively after Windows sign-in (via OpenSSH key/alias or a saved
+// password in Windows Credential Manager).
+func (b *Bridge) canAutoMountSSHOnLogin(root string, endpoint remoteEndpoint) bool {
+	if endpoint.Kind != "ssh" {
+		return false
+	}
+	if endpoint.SSHHost == "" || endpoint.SSHKey != "" {
+		return true
+	}
+	if b.remoteConnections == nil {
+		return false
+	}
+	_, err := b.remoteConnections.passwordForEndpoint(endpoint)
+	return err == nil
+}
+
+// restoreSSHMountForWebPublication attempts to remount a persistent SSH/rclone
+// drive during Windows sign-in (`--restore-web-publication`) before the
+// detached web publication worker starts serving the archive.
+func restoreSSHMountForWebPublication(configDir string) {
+	raw, err := os.ReadFile(filepath.Join(configDir, "web-publication.json"))
+	if err != nil {
+		return
+	}
+	var saved struct {
+		Auto    bool   `json:"auto"`
+		Resume  bool   `json:"resume"`
+		Library string `json:"library"`
+	}
+	if json.Unmarshal(raw, &saved) != nil || !saved.Auto || !saved.Resume || strings.TrimSpace(saved.Library) == "" {
+		return
+	}
+	library := filepath.Clean(saved.Library)
+	if st, statErr := os.Stat(library); statErr == nil && st.IsDir() {
+		return
+	}
+	drive := normalizeMountDrive(strings.TrimSuffix(filepath.VolumeName(library), ":"))
+	if drive == "" {
+		return
+	}
+
+	// Locate matching saved SSH connection (preferred) or last ssh-mounts record.
+	var record savedRemoteConnection
+	var found bool
+	connFile := filepath.Join(configDir, "remote-connections.json")
+	if records, readErr := readRemoteConnections(connFile); readErr == nil {
+		for _, c := range records {
+			if c.Kind != "ssh" {
+				continue
+			}
+			if c.matchesRoot(library) || (c.Drive != "" && strings.EqualFold(c.Drive, drive)) {
+				record = c
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		if recRaw, recErr := os.ReadFile(filepath.Join(configDir, "ssh-mounts", drive+".json")); recErr == nil {
+			var rec sshMountRecord
+			if json.Unmarshal(recRaw, &rec) == nil && rec.Endpoint.Kind == "ssh" {
+				ep := rec.Endpoint
+				if ep.Drive == "" {
+					ep.Drive = drive
+				}
+				record = savedRemoteConnection{remoteEndpoint: ep, Root: rec.Root}
+				found = true
+			}
+		}
+	}
+	if !found {
+		return
+	}
+	if record.Drive == "" {
+		record.Drive = drive
+	}
+
+	facade, err := takapp.OpenFacade()
+	if err != nil {
+		log.Printf("web publication ssh mount restore: open facade: %v", err)
+		return
+	}
+	bridge := NewBridge(facade)
+	bridge.adoptSSHMounts()
+	if st, statErr := os.Stat(library); statErr == nil && st.IsDir() {
+		return
+	}
+	bridge.remoteConnections = newRemoteConnections(bridge)
+
+	// Network interfaces / Tailscale / NAS routes may take several seconds to
+	// come up right after Windows login. Retry with bounded backoff.
+	backoffs := []time.Duration{0, 3 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second, 20 * time.Second}
+	for attempt, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		if st, statErr := os.Stat(library); statErr == nil && st.IsDir() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		var mountErr error
+		if record.SSHHost == "" {
+			_, _, mountErr = bridge.mountSSH(ctx, record.remoteEndpoint, record.ID, false)
+		} else if record.SSHKey != "" && !record.HasSavedPassword {
+			_, _, mountErr = bridge.startRemoteMount(ctx, record.remoteEndpoint, ":sftp:", record.ID, false, sshPasswordOptions(record.remoteEndpoint), nil, nil)
+		} else {
+			password, pwErr := readSSHPassword(bridge.remoteConnections.credentialTarget(record))
+			if pwErr != nil {
+				cancel()
+				log.Printf("web publication ssh mount restore: no saved password for %s: %v", drive, pwErr)
+				return
+			}
+			env, envErr := passwordMountEnv(ctx, record.remoteEndpoint, password)
+			if envErr != nil {
+				cancel()
+				log.Printf("web publication ssh mount restore: build env: %v", envErr)
+				return
+			}
+			_, _, mountErr = bridge.startRemoteMount(ctx, record.remoteEndpoint, ":sftp:", record.ID, false, sshPasswordOptions(record.remoteEndpoint), env, nil)
+		}
+		cancel()
+		if mountErr == nil {
+			log.Printf("web publication ssh mount restored on %s: (attempt %d)", drive, attempt+1)
+			return
+		}
+		log.Printf("web publication ssh mount restore attempt %d failed: %v", attempt+1, mountErr)
+	}
 }
