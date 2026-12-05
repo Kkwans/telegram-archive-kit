@@ -17,6 +17,7 @@ export interface SavedRemoteConnection {
   drive?: string;
   root: string;
   autoReconnect: boolean;
+  mountOnLogin?: boolean;
   hasSavedPassword?: boolean;
   sshHost?: string;
   sshUser?: string;
@@ -63,7 +64,7 @@ export function RemoteConnections({ onAdd, onConnected, onBusy, onPasswordConnec
   onAdd: () => void;
   onConnected: () => void;
   onBusy: (busy: boolean) => void;
-  onPasswordConnection: (item: SavedRemoteConnection, enableAuto?: boolean) => void;
+  onPasswordConnection: (item: SavedRemoteConnection, enableAuto?: boolean, enableMountOnLogin?: boolean) => void;
   toast: (message: string, error?: boolean) => void;
 }) {
   const [items, setItems] = useState<SavedRemoteConnection[] | null>(null);
@@ -213,7 +214,7 @@ export function RemoteConnections({ onAdd, onConnected, onBusy, onPasswordConnec
     {!items && !readError && <div className="panel plan-loading" role="status" aria-label="正在读取已保存的连接">{[0, 1].map((i) => <div key={i}><span className="skeleton-line w-160" /><span className="skeleton-line w-80" /></div>)}</div>}
     {items && !items.length && !mounts.length && <div className="saved-connections-empty"><Network size={24} /><b>还没有保存的连接</b><span>连接档案库时勾选「保存此连接」，即可在这里快速打开。</span></div>}
     {!!items?.length && <div className="panel saved-connection-list">
-      <div className="saved-connection-columns" aria-hidden="true"><span>连接 / 位置</span><span>状态</span><span>自动重连</span><span>操作</span></div>
+      <div className="saved-connection-columns" aria-hidden="true"><span>连接 / 位置</span><span>状态</span><span>自动重连</span><span>开机挂载</span><span>操作</span></div>
       {items.map((item) => {
         const entry = CONNECTION_STATES[item.status] ?? CONNECTION_STATES.error;
         const { label: kind, icon: Icon } = KINDS[item.kind] ?? KINDS.unc;
@@ -223,6 +224,7 @@ export function RemoteConnections({ onAdd, onConnected, onBusy, onPasswordConnec
         const ready = item.active && item.status === "connected";
         const needsPassword = !!item.sshHost && (!item.hasSavedPassword || item.status === "authentication_required");
         const autoTip = "此库为当前库时，TAK 启动或连接中断后会尝试重连";
+        const bootTip = item.kind === "ssh" ? "登录 Windows 后自动在后台挂载此 SSH 盘符，不依赖 TAK 窗口" : "仅 SSH / SFTP 连接支持开机自动挂载盘符";
         const message = actionError?.id === item.id ? actionError.message : item.message || ((item.active || item.status !== "offline") ? entry.hint : "");
         return <article className={`saved-connection${ready ? " is-current" : ""}`} key={item.id} aria-busy={pending === item.id || inProgress}>
           <div className="saved-connection-row">
@@ -236,6 +238,19 @@ export function RemoteConnections({ onAdd, onConnected, onBusy, onPasswordConnec
                 else void perform(item.id, "remoteConnectionSetAuto", { id: item.id, autoReconnect }, () => undefined);
               }} /><i />
             </span></label>
+            {item.kind === "ssh" ? (
+              <label className="saved-auto saved-boot" data-tip={bootTip}><span>开机挂载</span><span className={`switch ${item.mountOnLogin ? "on" : ""}`}>
+                <input type="checkbox" role="switch" aria-label={`${item.label || location} 开机自动挂载`} checked={!!item.mountOnLogin} disabled={busy || inProgress} onChange={(event) => {
+                  const mountOnLogin = event.target.checked;
+                  if (mountOnLogin && needsPassword) onPasswordConnection(item, undefined, true);
+                  else void perform(item.id, "remoteConnectionSetMountOnLogin", { id: item.id, mountOnLogin }, () => {
+                    toast(mountOnLogin ? "已开启开机自动挂载此 SSH 盘符" : "已关闭开机自动挂载");
+                  });
+                }} /><i />
+              </span></label>
+            ) : (
+              <span className="saved-boot-na" data-tip={bootTip} aria-label="不支持开机挂载">—</span>
+            )}
             <div className="saved-connection-actions">
               {!ready && <button type="button" className="btn sm saved-connection-connect" disabled={busy || inProgress} onClick={() => needsPassword ? onPasswordConnection(item) : reconnect(item.id)}>
                 {inProgress ? <Loader2 size={13} className="spin" /> : item.active ? <RefreshCw size={13} /> : <FolderOpen size={13} />}

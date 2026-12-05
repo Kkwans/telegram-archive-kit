@@ -107,6 +107,14 @@ func (f *Facade) SetProxyResolver(fn func() string) {
 	})
 }
 
+// SetNativeDownloader injects the built-in gotd chunk-resumable media
+// downloader implemented in the desktop module.
+func (f *Facade) SetNativeDownloader(fn NativeDownloaderFunc) {
+	f.mu.Lock()
+	f.a.nativeDownloader = fn
+	f.mu.Unlock()
+}
+
 // EffectiveProxy returns the active proxy URL for all TAK traffic: built-in
 // independent proxy first, then manual Settings.Proxy, else empty (direct/TUN).
 func (f *Facade) EffectiveProxy() string {

@@ -631,12 +631,8 @@ func (a *App) downloadMissingWithin(ctx context.Context, slug, jsonPath string, 
 	if err := a.guardWritable(); err != nil {
 		return err
 	}
-	exe, err := a.ensureTdlInstalled(nil)
-	if err != nil {
-		return err
-	}
-	// The dashboard always uses the complete chat media plan, while tdl receives
-	// only the current missing subset. That makes a resumed run display e.g.
+	// The dashboard always uses the complete chat media plan, while the downloader
+	// receives only the current missing subset. That makes a resumed run display e.g.
 	// 52/4666 instead of misleadingly starting at 1/4615.
 	basePlan, err := loadDownloadPlan(a.sourcePath(slug))
 	if err != nil {
@@ -652,13 +648,31 @@ func (a *App) downloadMissingWithin(ctx context.Context, slug, jsonPath string, 
 	if only != nil {
 		basePlan = pendingPlan
 	}
-	generateMissing := func() (int, string, error) {
-		return a.generateMissingWithin(slug, only)
-	}
 	meta, _ := a.readWorkspaceMeta(slug)
 	chatName := meta.Chat.Name
 	if chatName == "" {
 		chatName = slug
+	}
+
+	// Prefer the built-in gotd chunk-resumable downloader unless the user
+	// explicitly chose legacy external tdl.exe. Falls back cleanly to tdl.exe
+	// if the chat has no resolvable Telegram peer (ErrNativeDownloadFallback).
+	if a.Settings.DownloadEngine != "tdl" && a.nativeDownloader != nil {
+		nativeErr := a.runNativeDownload(ctx, slug, chatName, meta, pass, basePlan, pendingPlan, ui)
+		if nativeErr == nil {
+			return nil
+		}
+		if !errors.Is(nativeErr, ErrNativeDownloadFallback) {
+			return nativeErr
+		}
+	}
+
+	exe, err := a.ensureTdlInstalled(nil)
+	if err != nil {
+		return err
+	}
+	generateMissing := func() (int, string, error) {
+		return a.generateMissingWithin(slug, only)
 	}
 
 	currentJSON := jsonPath

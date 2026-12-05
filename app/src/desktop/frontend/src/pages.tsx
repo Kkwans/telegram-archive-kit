@@ -3472,6 +3472,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const [remoteLabel, setRemoteLabel] = useState("");
   const [remoteSaveAuto, setRemoteSaveAuto] = useState(false);
   const [sshAutoReconnect, setSSHAutoReconnect] = useState(true);
+  const [sshMountOnLogin, setSSHMountOnLogin] = useState(false);
   const [remoteError, setRemoteError] = useState("");
   const [connectionBusy, setConnectionBusy] = useState(false);
   const remoteDialog = useRef<HTMLDivElement>(null);
@@ -3603,6 +3604,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     setSSHOpenSSH(false);
     setSSHUseRoot(false);
     setSSHAutoReconnect(true);
+    setSSHMountOnLogin(false);
     setSSHDrive("");
     clearSSHPassword();
     setSSHError("");
@@ -3638,7 +3640,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     });
   };
 
-  const switchRemote = (root: string, newRemoteMount = false, onError = setRemoteError, sshPassword?: string, autoReconnect = remoteSaveAuto) => switchTo(root, false, {
+  const switchRemote = (root: string, newRemoteMount = false, onError = setRemoteError, sshPassword?: string, autoReconnect = remoteSaveAuto, mountOnLogin?: boolean) => switchTo(root, false, {
     newRemoteMount,
     onError,
     afterSwitch: async () => {
@@ -3647,7 +3649,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         return;
       }
       try {
-        await call<SavedRemoteConnection>("remoteConnectionSave", { root, label: remoteLabel.trim(), autoReconnect, sshPassword });
+        await call<SavedRemoteConnection>("remoteConnectionSave", { root, label: remoteLabel.trim(), autoReconnect, sshPassword, ...(mountOnLogin !== undefined ? { mountOnLogin } : {}) });
         toast("已保存网络连接", "success");
         setRemoteMode("saved");
       } catch (e) {
@@ -3717,7 +3719,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       }, controller.signal);
       sshRequest.current = null;
       setSSHAction("switch");
-      const result = await switchRemote(root, true, setSSHError, remoteSave && !sshOpenSSH ? sshPassword : undefined, sshAutoReconnect);
+      const result = await switchRemote(root, true, setSSHError, remoteSave && !sshOpenSSH ? sshPassword : undefined, sshAutoReconnect, sshMountOnLogin);
       if (result === "switched") clearSSHPassword();
       if (result === "failed") {
         setStagedMountRoot(root);
@@ -4509,7 +4511,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
 
               {remoteMode === "saved" ? (
                 <RemoteConnections onAdd={() => showRemoteMode("add")} onConnected={remoteConnected} onBusy={setConnectionBusy}
-                  onPasswordConnection={(item, enableAuto) => {
+                  onPasswordConnection={(item, enableAuto, enableMountOnLogin) => {
                     setSSHAlias(item.sshHost ? "" : item.name); setSSHTarget(item.sshHost ?? ""); setSSHUser(item.sshUser ?? ""); setSSHPort(String(item.sshPort ?? 22));
                     setSSHOpenSSH(!item.sshHost);
                     setSSHUseRoot(!!item.sshUseSudo);
@@ -4517,6 +4519,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                     setSSHDrive(item.drive ?? "");
                     setRemoteLabel(item.label); setRemoteSave(true); setRemoteSaveAuto(enableAuto ?? item.autoReconnect);
                     setSSHAutoReconnect(enableAuto ?? item.autoReconnect);
+                    setSSHMountOnLogin(enableMountOnLogin ?? !!item.mountOnLogin);
                     setSSHOpen(true); setRcloneOpen(false); showRemoteMode("add");
                   }} toast={toast} />
               ) : <>
@@ -4648,6 +4651,13 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         setSSHAutoReconnect(event.target.checked); if (event.target.checked) setRemoteSave(true);
                       }} /><i /></span>
                     </label>
+                    <label className="ssh-root-option">
+                      <b>登录 Windows 后自动挂载此 SSH 盘符</b>
+                      <span className={`switch ${sshMountOnLogin ? "on" : ""}`}><input type="checkbox" role="switch" aria-label="登录 Windows 后自动挂载此 SSH 盘符" checked={sshMountOnLogin} disabled={remoteFormBusy} onChange={(event) => {
+                        setSSHMountOnLogin(event.target.checked); if (event.target.checked) setRemoteSave(true);
+                      }} /><i /></span>
+                    </label>
+                    <p className="ssh-root-hint">独立于 TAK 主界面与网页部署，系统登录后自动在后台挂载此 SSH 盘符，不自动启动 TAK 窗口。</p>
                     <div className="remote-ssh-mount">
                       <div className="field"><span>Windows 盘符</span><Select ariaLabel="Windows 盘符" value={sshDrive} disabled={remoteFormBusy}
                         options={[
@@ -4714,7 +4724,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                   <label className="plan-check"><input type="checkbox" checked={remoteSaveAuto} disabled={remoteFormBusy} onChange={(e) => setRemoteSaveAuto(e.target.checked)} /> 此库为当前库时自动重连</label>
                 </div>}
                 <div className="remote-connect-footer">
-                  <button type="button" className="btn remote-save-toggle" aria-pressed={remoteSave} disabled={remoteFormBusy || sshOpen && !!sshError} onClick={() => { if (sshOpen && remoteSave) setSSHAutoReconnect(false); setRemoteSave((value) => !value); }}><Bookmark size={14} /> 保存此连接</button>
+                  <button type="button" className="btn remote-save-toggle" aria-pressed={remoteSave} disabled={remoteFormBusy || sshOpen && !!sshError} onClick={() => { if (sshOpen && remoteSave) { setSSHAutoReconnect(false); setSSHMountOnLogin(false); } setRemoteSave((value) => !value); }}><Bookmark size={14} /> 保存此连接</button>
                   <div className="remote-form-actions">
                     {!sshOpen && !rcloneOpen && <>
                       <button type="button" className="btn" disabled={remoteFormBusy || !remotePath.trim()} onClick={() => void testRemote()}>
@@ -4988,6 +4998,7 @@ interface SettingsForm {
   maxRepairPasses: number;
   openAfterBuild: boolean;
   tdlNamespace: string;
+  downloadEngine?: string;
   videoSeekSeconds: number;
   videoLongPressRate: number;
   videoLongPressDelayMs: number;
@@ -5169,6 +5180,17 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
           <span className="settings-badge">并发 × 线程</span>
         </header>
         <div className="settings-grid">
+          <SettingsField label="下载引擎" hint="内置分块续传引擎会在本地缓存分片位图，大文件暂停/断网/重启后可无缝续传；如遇特殊外部导入库可切回 tdl.exe 兼容模式。" wide>
+            <Select
+              ariaLabel="下载引擎"
+              value={form.downloadEngine || "builtin"}
+              onChange={(v) => set("downloadEngine", v)}
+              options={[
+                { value: "builtin", label: "内置分块续传引擎（推荐 · 暂停不丢进度）" },
+                { value: "tdl", label: "外部 tdl.exe 引擎（传统兼容模式）" },
+              ]}
+            />
+          </SettingsField>
           <SettingsField label="并发文件任务" hint="同时下载多少个文件（1–8）">
             <input type="number" min={1} max={8} value={form.concurrent} onChange={(e) => set("concurrent", Number(e.target.value))} />
           </SettingsField>

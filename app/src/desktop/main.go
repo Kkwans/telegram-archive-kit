@@ -55,6 +55,7 @@ func main() {
 	bridge := NewBridge(facade)
 	bridge.proxyService = NewProxyService(facade.ConfigDir(), func() string { return facade.GetSettings().Proxy })
 	facade.SetProxyResolver(bridge.proxyService.ActiveProxyURL)
+	facade.SetNativeDownloader(newNativeDownloader(bridge.online).Download)
 	bridge.publication = webpublish.NewController(facade.ConfigDir(), facade.PublicationRoot)
 	defer bridge.publication.Close()
 	bridge.QueueArgs(os.Args[1:])
@@ -254,6 +255,23 @@ func handleHeadlessCLI(args []string) bool {
 			log.Printf("web publication login recovery: %v", err)
 			os.Exit(1)
 		}
+		return true
+	case sshMountsStartupArg:
+		dir := ""
+		if len(args) == 2 {
+			dir = args[1]
+		} else {
+			dir = strings.TrimSpace(os.Getenv("TAK_CONFIG_DIR"))
+			if dir == "" {
+				if base, err := os.UserConfigDir(); err == nil {
+					dir = filepath.Join(base, "TelegramArchiveKit")
+				}
+			}
+		}
+		if !filepath.IsAbs(dir) {
+			os.Exit(1)
+		}
+		restoreSSHMountsOnLogin(dir)
 		return true
 	case "--version":
 		// No console under -H windowsgui, so the exit code is the contract.

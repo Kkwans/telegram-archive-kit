@@ -166,6 +166,7 @@ type SettingsDTO struct {
 	MaxRepairPasses       int     `json:"maxRepairPasses"`
 	OpenAfterBuild        bool    `json:"openAfterBuild"`
 	TdlNamespace          string  `json:"tdlNamespace"`
+	DownloadEngine        string  `json:"downloadEngine"`
 	VideoSeekSeconds      int     `json:"videoSeekSeconds"`
 	VideoLongPressRate    float64 `json:"videoLongPressRate"`
 	VideoLongPressDelayMS int     `json:"videoLongPressDelayMs"`
@@ -796,6 +797,7 @@ func (f *Facade) GetSettings() SettingsDTO {
 		StalledFileRetries: s.StalledFileRetries, TransferAdjustment: s.TransferAdjustment,
 		ReconnectTimeout: s.ReconnectTimeout, MaxRepairPasses: s.MaxRepairPasses,
 		OpenAfterBuild: s.OpenAfterBuild, TdlNamespace: s.TdlNamespace,
+		DownloadEngine: downloadEngineOrDefault(s.DownloadEngine),
 		VideoSeekSeconds: s.VideoSeekSeconds, VideoLongPressRate: s.VideoLongPressRate, VideoLongPressDelayMS: s.VideoLongPressDelayMS,
 		VideoMaxVolume: s.VideoMaxVolume, VideoVolumeStep: s.VideoVolumeStep, VideoFrameAspect: s.VideoFrameAspect, SpeedWindowSeconds: s.SpeedWindowSeconds,
 		ViewerBackdrop: s.ViewerBackdrop,
@@ -809,6 +811,15 @@ func toastSecondsOrDefault(v int) int {
 		return 3
 	}
 	return v
+}
+
+func downloadEngineOrDefault(v string) string {
+	switch strings.TrimSpace(strings.ToLower(v)) {
+	case "tdl":
+		return "tdl"
+	default:
+		return "builtin"
+	}
 }
 
 func (f *Facade) SetSettings(dto SettingsDTO) (SettingsDTO, error) {
@@ -894,6 +905,9 @@ func (f *Facade) SetSettings(dto SettingsDTO) (SettingsDTO, error) {
 	s.ToastSeconds = dto.ToastSeconds
 	if strings.TrimSpace(dto.TdlNamespace) != "" {
 		s.TdlNamespace = strings.TrimSpace(dto.TdlNamespace)
+	}
+	if strings.TrimSpace(dto.DownloadEngine) != "" {
+		s.DownloadEngine = downloadEngineOrDefault(dto.DownloadEngine)
 	}
 	f.a.Settings = s
 	if err := f.a.saveSettings(); err != nil {

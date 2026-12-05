@@ -57,6 +57,7 @@ type savedRemoteConnection struct {
 	Label            string   `json:"label"`
 	Root             string   `json:"root"`
 	AutoReconnect    bool     `json:"autoReconnect"`
+	MountOnLogin     bool     `json:"mountOnLogin,omitempty"`
 	HasSavedPassword bool     `json:"hasSavedPassword,omitempty"`
 	PreviousRoots    []string `json:"previousRoots,omitempty"`
 }
@@ -100,6 +101,7 @@ type remoteConnectionDTO struct {
 	Label            string `json:"label"`
 	Root             string `json:"root"`
 	AutoReconnect    bool   `json:"autoReconnect"`
+	MountOnLogin     bool   `json:"mountOnLogin,omitempty"`
 	HasSavedPassword bool   `json:"hasSavedPassword,omitempty"`
 	Mounted          bool   `json:"mounted,omitempty"`
 	Active           bool   `json:"active"`
@@ -209,6 +211,8 @@ type remoteConnections struct {
 
 	probeMu sync.Mutex
 	probes  map[string]*remoteProbe
+
+	setMountOnLoginStartup func(configDir string, enabled bool) error
 }
 
 func newRemoteConnections(b *Bridge) *remoteConnections {
@@ -217,6 +221,7 @@ func newRemoteConnections(b *Bridge) *remoteConnections {
 		b: b, file: filepath.Join(b.facade.ConfigDir(), "remote-connections.json"),
 		ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1),
 		progress: make(map[string]remoteProgress), probes: make(map[string]*remoteProbe),
+		setMountOnLoginStartup: setSSHMountsWindowsStartup,
 	}
 	s.refreshSelection()
 	s.records, s.loadErr = readRemoteConnections(s.file)
@@ -363,7 +368,7 @@ func (s *remoteConnections) refreshSelection() {
 func (s *remoteConnections) entryLocked(c savedRemoteConnection) remoteConnectionDTO {
 	out := remoteConnectionDTO{
 		remoteEndpoint: c.remoteEndpoint, ID: c.ID, Label: c.Label, Root: c.Root,
-		AutoReconnect: c.AutoReconnect, HasSavedPassword: c.HasSavedPassword, Active: s.current.id == c.ID,
+		AutoReconnect: c.AutoReconnect, MountOnLogin: c.MountOnLogin, HasSavedPassword: c.HasSavedPassword, Active: s.current.id == c.ID,
 		Status: "offline",
 	}
 	if c.Kind == "ssh" {
@@ -642,7 +647,7 @@ func (s *remoteConnections) switchLibrary(ctx context.Context, root string, newR
 	return nil, err
 }
 
-func (s *remoteConnections) save(ctx context.Context, root, label, sshPassword string, auto bool) (remoteConnectionDTO, error) {
+func (s *remoteConnections) save(ctx context.Context, root, label, sshPassword string, auto bool, mountOnLogin *bool) (remoteConnectionDTO, error) {
 	if err := s.beginActivation(); err != nil {
 		return remoteConnectionDTO{}, err
 	}
@@ -719,6 +724,9 @@ func (s *remoteConnections) save(ctx context.Context, root, label, sshPassword s
 	_, record, _ := s.recordLocked(id)
 	previousTarget := s.credentialTarget(record)
 	record.ID, record.remoteEndpoint, record.AutoReconnect = id, endpoint, auto
+	if mountOnLogin != nil && endpoint.Kind == "ssh" {
+		record.MountOnLogin = *mountOnLogin
+	}
 	target := s.credentialTarget(record)
 	var previousPassword string
 	if target != "" {
@@ -726,7 +734,7 @@ func (s *remoteConnections) save(ctx context.Context, root, label, sshPassword s
 		if err != nil && !errors.Is(err, windows.ERROR_NOT_FOUND) {
 			return remoteConnectionDTO{}, fmt.Errorf("无法读取 Windows 凭据管理器：%w", err)
 		}
-		if sshPassword == "" && auto && previousPassword == "" {
+		if sshPassword == "" && (auto || record.MountOnLogin) && previousPassword == "" {
 			return remoteConnectionDTO{}, errors.New("请先补录 SSH 登录密码")
 		}
 		if sshPassword != "" {
@@ -764,7 +772,56 @@ func (s *remoteConnections) save(ctx context.Context, root, label, sshPassword s
 			return s.entryLocked(record), err
 		}
 	}
+	if err := s.syncMountOnLoginLocked(); err != nil {
+		return s.entryLocked(record), err
+	}
 	return s.entryLocked(record), nil
+}
+
+func (s *remoteConnections) syncMountOnLoginLocked() error {
+	if s.setMountOnLoginStartup == nil {
+		return nil
+	}
+	anyEnabled := false
+	for _, rec := range s.records {
+		if rec.Kind == "ssh" && rec.MountOnLogin {
+			anyEnabled = true
+			break
+		}
+	}
+	return s.setMountOnLoginStartup(filepath.Dir(s.file), anyEnabled)
+}
+
+func (s *remoteConnections) setMountOnLogin(id string, enabled bool) (remoteConnectionDTO, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return remoteConnectionDTO{}, errors.New("远程连接服务已关闭")
+	}
+	_, c, ok := s.recordLocked(id)
+	if !ok {
+		return remoteConnectionDTO{}, errors.New("找不到保存的远程连接")
+	}
+	if c.Kind != "ssh" {
+		return remoteConnectionDTO{}, errors.New("只有 SSH / SFTP 连接支持独立开机自动挂载盘符")
+	}
+	if enabled && c.SSHHost != "" && c.SSHKey == "" {
+		if _, err := readSSHPassword(s.credentialTarget(c)); err != nil {
+			return remoteConnectionDTO{}, errors.New("请先补录并保存 SSH 登录密码，再开启开机自动挂载")
+		}
+		c.HasSavedPassword = true
+	}
+	prev := c.MountOnLogin
+	c.MountOnLogin = enabled
+	if err := s.replaceLocked(c); err != nil {
+		return remoteConnectionDTO{}, err
+	}
+	if err := s.syncMountOnLoginLocked(); err != nil {
+		c.MountOnLogin = prev
+		_ = s.replaceLocked(c)
+		return remoteConnectionDTO{}, err
+	}
+	return s.entryLocked(c), nil
 }
 
 func validateRemoteLabel(label string, allowEmpty bool) error {
@@ -872,6 +929,7 @@ func (s *remoteConnections) forget(id string) error {
 		}
 		return err
 	}
+	_ = s.syncMountOnLoginLocked()
 	delete(s.progress, id)
 	if s.flight != nil && s.flight.id == id {
 		s.flight.cancel()
@@ -934,6 +992,7 @@ func (s *remoteConnections) rpc(ctx context.Context, method string, raw json.Raw
 		Label         string `json:"label"`
 		SSHPassword   string `json:"sshPassword"`
 		AutoReconnect *bool  `json:"autoReconnect"`
+		MountOnLogin  *bool  `json:"mountOnLogin"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -944,7 +1003,7 @@ func (s *remoteConnections) rpc(ctx context.Context, method string, raw json.Raw
 	case "remoteConnectionList":
 		return s.list()
 	case "remoteConnectionSave":
-		return s.save(ctx, p.Root, p.Label, p.SSHPassword, p.AutoReconnect != nil && *p.AutoReconnect)
+		return s.save(ctx, p.Root, p.Label, p.SSHPassword, p.AutoReconnect != nil && *p.AutoReconnect, p.MountOnLogin)
 	case "remoteConnectionReconnect":
 		entry, _, err := s.reconnect(p.ID)
 		return entry, err
@@ -953,6 +1012,11 @@ func (s *remoteConnections) rpc(ctx context.Context, method string, raw json.Raw
 			return nil, errors.New("请选择是否自动连接")
 		}
 		return s.renameOrSetAuto(p.ID, "", p.AutoReconnect)
+	case "remoteConnectionSetMountOnLogin":
+		if p.MountOnLogin == nil {
+			return nil, errors.New("请选择是否开机自动挂载")
+		}
+		return s.setMountOnLogin(p.ID, *p.MountOnLogin)
 	case "remoteConnectionRename":
 		return s.renameOrSetAuto(p.ID, p.Label, nil)
 	case "remoteConnectionForget":

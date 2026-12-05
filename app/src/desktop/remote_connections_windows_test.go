@@ -247,7 +247,7 @@ func TestSaveUnsavedPasswordMountWithoutPassword(t *testing.T) {
 		progress: make(map[string]remoteProgress), probes: make(map[string]*remoteProbe),
 		current: remoteSelection{id: id, root: root, ready: true, mount: mount},
 	}
-	entry, err := service.save(ctx, root, "NAS-ROOT", "", false)
+	entry, err := service.save(ctx, root, "NAS-ROOT", "", false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,5 +339,61 @@ func TestRemoteMountDiagnosticDoesNotExposeRawOutput(t *testing.T) {
 	err := report.failure(false)
 	if err.status != "authentication_required" || strings.Contains(err.Error(), "synthetic-secret") {
 		t.Fatalf("unsafe or untyped mount diagnostic: %v", err)
+	}
+}
+
+func TestRemoteConnectionMountOnLoginSyncsStartup(t *testing.T) {
+	config := t.TempDir()
+	var calls []bool
+	sshID := testSavedLibraryID
+	uncID := strings.Repeat("b", 32)
+	s := &remoteConnections{
+		b:        &Bridge{},
+		file:     filepath.Join(config, "remote-connections.json"),
+		progress: make(map[string]remoteProgress),
+		records: []savedRemoteConnection{
+			{
+				ID: sshID, Label: "NAS", Root: `M:\archive`,
+				remoteEndpoint: remoteEndpoint{Kind: "ssh", Name: "nas-ssh", Path: "/volume1/archive", Drive: "M"},
+			},
+			{
+				ID: uncID, Label: "SMB", Root: `\\nas\share`,
+				remoteEndpoint: remoteEndpoint{Kind: "unc", Name: "nas", Path: `\\nas\share`},
+			},
+		},
+		setMountOnLoginStartup: func(dir string, enabled bool) error {
+			if dir != config {
+				t.Errorf("unexpected config dir %q", dir)
+			}
+			calls = append(calls, enabled)
+			return nil
+		},
+	}
+
+	if _, err := s.setMountOnLogin(uncID, true); err == nil {
+		t.Fatal("expected non-SSH connection to reject mountOnLogin")
+	}
+
+	dto, err := s.setMountOnLogin(sshID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dto.MountOnLogin {
+		t.Fatalf("expected MountOnLogin=true, got %+v", dto)
+	}
+	if len(calls) != 1 || !calls[0] {
+		t.Fatalf("expected startup hook [true], got %v", calls)
+	}
+	reloaded, err := readRemoteConnections(s.file)
+	if err != nil || len(reloaded) != 2 || !reloaded[0].MountOnLogin {
+		t.Fatalf("mountOnLogin not persisted: %+v, %v", reloaded, err)
+	}
+
+	dto, err = s.setMountOnLogin(sshID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dto.MountOnLogin || len(calls) != 2 || calls[1] {
+		t.Fatalf("expected startup hook [true false], got dto=%+v calls=%v", dto, calls)
 	}
 }

@@ -180,6 +180,7 @@ type Settings struct {
 	SchemaVersion          int      `json:"schema_version,omitempty"`
 	LibraryRoot            string   `json:"library_root"`
 	TdlNamespace           string   `json:"tdl_namespace"`
+	DownloadEngine         string   `json:"download_engine,omitempty"` // builtin | tdl
 	Concurrent             int      `json:"concurrent"`
 	Threads                int      `json:"threads"`
 	ReconnectTimeout       string   `json:"reconnect_timeout"`
@@ -214,6 +215,7 @@ func DefaultSettings() Settings {
 	return Settings{
 		SchemaVersion:         985,
 		TdlNamespace:          DefaultNamespace,
+		DownloadEngine:        "builtin",
 		Concurrent:            2,
 		Threads:               4,
 		ReconnectTimeout:      "60s",

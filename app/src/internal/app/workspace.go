@@ -33,6 +33,7 @@ type App struct {
 	workspaceChanged func(root, slug string)
 	startTdlProcess  func(*exec.Cmd) (func(), error)
 	proxyResolver    func() string
+	nativeDownloader NativeDownloaderFunc
 }
 
 func (a *App) effectiveProxy() string {
@@ -180,6 +181,9 @@ func (a *App) loadSettings() error {
 	d := defaultSettings()
 	if s.TdlNamespace == "" {
 		s.TdlNamespace = d.TdlNamespace
+	}
+	if s.DownloadEngine != "builtin" && s.DownloadEngine != "tdl" {
+		s.DownloadEngine = d.DownloadEngine
 	}
 	if s.Concurrent <= 0 {
 		s.Concurrent = d.Concurrent

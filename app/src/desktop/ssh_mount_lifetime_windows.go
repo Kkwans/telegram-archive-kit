@@ -3,16 +3,24 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	takapp "telegramarchivekit/internal/app"
 	"telegramarchivekit/internal/platform"
+)
+
+const (
+	sshMountsStartupArg     = "--restore-ssh-mounts"
+	sshMountsStartupRegName = "TelegramArchiveKit.SSHMounts"
 )
 
 type sshMountRecord struct {
@@ -267,5 +275,118 @@ func restoreSSHMountForWebPublication(configDir string) {
 			return
 		}
 		log.Printf("web publication ssh mount restore attempt %d failed: %v", attempt+1, mountErr)
+	}
+}
+
+func setSSHMountsWindowsStartup(configDir string, enabled bool) error {
+	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	if !enabled {
+		if err := key.DeleteValue(sshMountsStartupRegName); err != nil && err != registry.ErrNotExist {
+			return err
+		}
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	command := windows.EscapeArg(exe) + " " + sshMountsStartupArg + " " + windows.EscapeArg(configDir)
+	if len([]rune(command)) > 260 || strings.ContainsRune(exe, '"') {
+		return fmt.Errorf("程序路径太长，无法写入 SSH 开机挂载启动项")
+	}
+	return key.SetStringValue(sshMountsStartupRegName, command)
+}
+
+// restoreSSHMountsOnLogin runs headlessly at Windows sign-in via
+// `--restore-ssh-mounts <configDir>` to mount every saved SSH connection that
+// has MountOnLogin enabled, completely independent of TAK GUI or Web Publication.
+func restoreSSHMountsOnLogin(configDir string) {
+	connFile := filepath.Join(configDir, "remote-connections.json")
+	records, err := readRemoteConnections(connFile)
+	if err != nil {
+		log.Printf("ssh mounts login restore: read connections: %v", err)
+		return
+	}
+	var targets []savedRemoteConnection
+	for _, rec := range records {
+		if rec.Kind == "ssh" && rec.MountOnLogin {
+			targets = append(targets, rec)
+		}
+	}
+	if len(targets) == 0 {
+		return
+	}
+	facade, err := takapp.OpenFacade()
+	if err != nil {
+		log.Printf("ssh mounts login restore: open facade: %v", err)
+		return
+	}
+	bridge := NewBridge(facade)
+	bridge.adoptSSHMounts()
+	bridge.remoteConnections = newRemoteConnections(bridge)
+
+	var wg sync.WaitGroup
+	for _, rec := range targets {
+		wg.Add(1)
+		go func(record savedRemoteConnection) {
+			defer wg.Done()
+			restoreOneSSHMountOnLogin(bridge, record)
+		}(rec)
+	}
+	wg.Wait()
+}
+
+func restoreOneSSHMountOnLogin(bridge *Bridge, record savedRemoteConnection) {
+	drive := normalizeMountDrive(record.Drive)
+	if drive == "" {
+		drive = normalizeMountDrive(strings.TrimSuffix(filepath.VolumeName(record.Root), ":"))
+	}
+	if drive != "" {
+		record.Drive = drive
+	}
+	backoffs := []time.Duration{0, 3 * time.Second, 6 * time.Second, 10 * time.Second, 15 * time.Second, 20 * time.Second}
+	for attempt, wait := range backoffs {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		if existing := bridge.reusableSSHMount(record.remoteEndpoint); existing != "" {
+			return
+		}
+		if record.Root != "" {
+			if st, err := os.Stat(record.Root); err == nil && st.IsDir() {
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		var mountErr error
+		if record.SSHHost == "" {
+			_, _, mountErr = bridge.mountSSH(ctx, record.remoteEndpoint, record.ID, false)
+		} else if record.SSHKey != "" && !record.HasSavedPassword {
+			_, _, mountErr = bridge.startRemoteMount(ctx, record.remoteEndpoint, ":sftp:", record.ID, false, sshPasswordOptions(record.remoteEndpoint), nil, nil)
+		} else {
+			password, pwErr := readSSHPassword(bridge.remoteConnections.credentialTarget(record))
+			if pwErr != nil {
+				cancel()
+				log.Printf("ssh mount login restore (%s): missing saved password: %v", record.Label, pwErr)
+				return
+			}
+			env, envErr := passwordMountEnv(ctx, record.remoteEndpoint, password)
+			if envErr != nil {
+				cancel()
+				log.Printf("ssh mount login restore (%s): build env: %v", record.Label, envErr)
+				return
+			}
+			_, _, mountErr = bridge.startRemoteMount(ctx, record.remoteEndpoint, ":sftp:", record.ID, false, sshPasswordOptions(record.remoteEndpoint), env, nil)
+		}
+		cancel()
+		if mountErr == nil {
+			log.Printf("ssh mount login restore (%s, drive=%s) succeeded on attempt %d", record.Label, record.Drive, attempt+1)
+			return
+		}
+		log.Printf("ssh mount login restore (%s, drive=%s) attempt %d failed: %v", record.Label, record.Drive, attempt+1, mountErr)
 	}
 }
