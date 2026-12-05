@@ -14,6 +14,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { call } from "./rpc";
+import { applyRangeSelect, invertSelection } from "./selection";
 import { ChatAvatar } from "./ChatAvatar";
 import { bytes, dateTime } from "./format";
 import { Select } from "./Select";
@@ -71,14 +72,20 @@ const OnlineChatRow = memo(function OnlineChatRow({
   today: string;
   plans: string[];
   onSelect: (peer: string) => void;
-  onToggle: (peer: string) => void;
+  onToggle: (peer: string, shiftKey: boolean) => void;
 }) {
   const meta = onlineChatTypeMeta(c.type);
   const planText = plans.length > 0 ? `计划 · ${plans.join("、")}` : "";
   return (
     <div className={`online-row-wrap ${selected ? "is-selected" : ""} ${checked ? "is-checked" : ""}`}>
-      <label className="online-row-check">
-        <input type="checkbox" checked={checked} onChange={() => onToggle(c.peer)} aria-label={`选择 ${c.name}`} />
+      <label className="online-row-check" onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }}>
+        <input
+          type="checkbox"
+          checked={checked}
+          onClick={(e) => onToggle(c.peer, e.shiftKey)}
+          onChange={() => undefined}
+          aria-label={`选择 ${c.name}`}
+        />
       </label>
       <button
         type="button"
@@ -152,7 +159,7 @@ const OnlineChatList = memo(function OnlineChatList({
   today: string;
   planOwners: Record<string, string[]>;
   onSelect: (peer: string) => void;
-  onToggle: (peer: string) => void;
+  onToggle: (peer: string, shiftKey: boolean) => void;
 }) {
   return (
     <div className="online-list" role="region" aria-label="在线聊天列表">
@@ -364,11 +371,18 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
       return next.size === current.size ? current : next;
     });
   }, [data]);
-  const toggleChecked = useCallback((peer: string) => setCheckedPeers((current) => {
-    const next = new Set(current);
-    if (next.has(peer)) next.delete(peer); else next.add(peer);
-    return next;
+  const lastCheckedPeer = useRef<string | null>(null);
+  const visiblePeersRef = useRef<string[]>([]);
+  visiblePeersRef.current = visible.map((chat) => chat.peer);
+  useEffect(() => {
+    lastCheckedPeer.current = null;
+  }, [filter, folderId, onlyOwned, query, sort]);
+  const toggleChecked = useCallback((peer: string, shiftKey = false) => setCheckedPeers((current) => {
+    const res = applyRangeSelect(visiblePeersRef.current, lastCheckedPeer.current, peer, shiftKey, current);
+    lastCheckedPeer.current = res.anchor;
+    return res.next;
   }), []);
+  const invertVisibleChecked = () => setCheckedPeers((current) => invertSelection(visible.map((c) => c.peer), current));
   const canExport = !!data?.chats.length;
   const resultCount = !data ? (loading ? "正在读取会话…" : "尚无会话数据") : unknownInScope > 0
     ? `${visible.length ? `${visible.length} 个已确认` : "尚无已确认结果"} · ${unknownInScope} 个所有权待确认`
@@ -513,6 +527,7 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
                 return next;
               })} /> 全选当前列表</label>
               <span>已选 {checkedPeers.size} 个</span>
+              <button className="btn sm ghost" disabled={!visible.length} onClick={invertVisibleChecked}>反选</button>
               {checkedPeers.size > 0 && <button className="btn sm ghost" onClick={() => setCheckedPeers(new Set())}>清空</button>}
               <button className="btn sm primary" disabled={selectedOnline.length === 0 || ctx.chatsStatus !== "ready"} data-tip={ctx.chatsStatus !== "ready" ? "等待本地聊天列表加载完成，以便安全匹配已有档案" : undefined} onClick={() => setBatchOpen(true)}><CloudDownload size={12} /> 批量归档</button>
             </div>

@@ -4,6 +4,7 @@ import { Check, Folder, FolderPlus, ImagePlus, Palette, Pencil, RotateCcw, Searc
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Select } from "./Select";
 import { call } from "./rpc";
+import { applyRangeSelect, invertSelection } from "./selection";
 import { bytes } from "./format";
 import { chatDisplayName } from "./chatDisplay";
 import { AVATAR_COLOR_PRESETS, ChatAvatar, avatarBackground, type LocalChatAvatar } from "./ChatAvatar";
@@ -343,16 +344,23 @@ export function ChatOrganizationDialog({ chats, groups, avatars, libraryKey, ref
     }
   };
 
+  const lastChatSlug = useRef<string | null>(null);
+  useEffect(() => {
+    lastChatSlug.current = null;
+  }, [filter, query]);
+
   const toggleVisible = () => setSelected((current) => {
     const next = new Set(current);
     visible.forEach((chat) => { if (allVisible) next.delete(chat.slug); else next.add(chat.slug); });
     return next;
   });
 
-  const toggleChat = (slug: string) => setSelected((current) => {
-    const next = new Set(current);
-    if (next.has(slug)) next.delete(slug); else next.add(slug);
-    return next;
+  const invertVisible = () => setSelected((current) => invertSelection(visible.map((c) => c.slug), current));
+
+  const toggleChat = (slug: string, shiftKey = false) => setSelected((current) => {
+    const res = applyRangeSelect(visible.map((c) => c.slug), lastChatSlug.current, slug, shiftKey, current);
+    lastChatSlug.current = res.anchor;
+    return res.next;
   });
 
   const dropOn = (event: DragEvent, groupId: string) => {
@@ -426,6 +434,7 @@ export function ChatOrganizationDialog({ chats, groups, avatars, libraryKey, ref
               <label className="chat-organizer-search"><Search size={14} /><input ref={search} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索显示名称、原始名称或 ID" aria-label="搜索本地聊天" /></label>
               <div className="chat-organizer-toolbar">
                 <label><input ref={selectAll} type="checkbox" checked={allVisible} onChange={toggleVisible} disabled={!visible.length} /> 全选当前列表</label>
+                <button type="button" className="btn sm ghost" disabled={!visible.length} onClick={invertVisible}>反选</button>
                 <span>已选 {selected.size} 个</span>
                 <div className="chat-organizer-destination"><Select value={destination} onChange={setDestination} ariaLabel="目标分组" disabled={!!busy} options={[{ value: "", label: "未分组" }, ...groups.map((group) => ({ value: group.id, label: group.name }))]} /></div>
                 <button className="btn sm primary" disabled={!!busy || selected.size === 0} onClick={() => void edit("assign", { groupId: destination, slugs: [...selected] }, `已整理 ${selected.size} 个聊天`).then((ok) => { if (ok) setSelected(new Set()); })}>移动</button>
@@ -433,14 +442,15 @@ export function ChatOrganizationDialog({ chats, groups, avatars, libraryKey, ref
               <div className="chat-organizer-list">
                 {visible.length === 0 ? <div className="chat-organizer-empty">没有匹配的聊天</div> : visible.map((chat) => (
                   <div className={`chat-organizer-chat ${selected.has(chat.slug) ? "selected" : ""}`} key={chat.slug} role="button" tabIndex={0} aria-pressed={selected.has(chat.slug)}
-                    onClick={(event) => { if (aliasSlug !== chat.slug && !(event.target as HTMLElement).closest("button, input, form")) toggleChat(chat.slug); }}
-                    onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) { event.preventDefault(); toggleChat(chat.slug); } }}
+                    onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
+                    onClick={(event) => { if (aliasSlug !== chat.slug && !(event.target as HTMLElement).closest("button, input, form")) toggleChat(chat.slug, event.shiftKey); }}
+                    onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) { event.preventDefault(); toggleChat(chat.slug, event.shiftKey); } }}
                     draggable={!busy && aliasSlug !== chat.slug} onDragStart={(event) => {
                     dragging.current = selected.has(chat.slug) ? [...selected] : [chat.slug];
                     event.dataTransfer.effectAllowed = "move";
                     event.dataTransfer.setData("text/plain", "chat-organization");
                   }} onDragEnd={() => { dragging.current = []; setDragTarget(null); }}>
-                    <input type="checkbox" checked={selected.has(chat.slug)} aria-label={`选择 ${chatDisplayName(chat)}`} onChange={() => toggleChat(chat.slug)} />
+                    <input type="checkbox" checked={selected.has(chat.slug)} aria-label={`选择 ${chatDisplayName(chat)}`} onClick={(e) => toggleChat(chat.slug, e.shiftKey)} onChange={() => undefined} />
                     {aliasSlug === chat.slug ? (
                       <form className="chat-organizer-alias" onSubmit={(event) => {
                         event.preventDefault();

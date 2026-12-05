@@ -73,6 +73,7 @@ import { pinyin } from "pinyin-pro";
 import { call } from "./rpc";
 import { chatDisplayName } from "./chatDisplay";
 import { Select } from "./Select";
+import { applyRangeSelect, invertSelection } from "./selection";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteConnections, type SavedRemoteConnection } from "./RemoteConnections";
 import { AllOnlineUpdateDialog, OnlineChatPickerDialog, OnlineUpdateDialog, onlineTargetFromChat, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
@@ -3804,12 +3805,39 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     }
   };
 
-  const toggleSel = (slug: string) => setSel((prev) => {
-    const next = new Set(prev);
-    if (next.has(slug)) next.delete(slug);
-    else next.add(slug);
-    return next;
-  });
+  const lastSelSlug = useRef<string | null>(null);
+  const visibleChatSlugs = useMemo(() => {
+    if (chatGroups.length === 0) return sortedChats.map((c) => c.slug);
+    const knownIds = new Set(chatGroups.map((g) => g.id));
+    const sections = [
+      ...chatGroups.map((g) => ({
+        id: g.id,
+        rows: sortedChats.filter((c) => c.groupId === g.id),
+      })),
+      {
+        id: "__ungrouped__",
+        rows: sortedChats.filter((c) => !c.groupId || !knownIds.has(c.groupId)),
+      },
+    ].filter((s) => s.rows.length > 0);
+    const out: string[] = [];
+    for (const sec of sections) {
+      if (expandedGroups.has(sec.id)) {
+        for (const r of sec.rows) out.push(r.slug);
+      }
+    }
+    return out;
+  }, [chatGroups, sortedChats, expandedGroups]);
+  const toggleSel = (slug: string, shiftKey = false) => {
+    setSel((prev) => {
+      const res = applyRangeSelect(visibleChatSlugs, lastSelSlug.current, slug, shiftKey, prev);
+      lastSelSlug.current = res.anchor;
+      return res.next;
+    });
+  };
+  const invertVisibleSel = () => {
+    const scope = visibleChatSlugs.length > 0 ? visibleChatSlugs : sortedChats.map((c) => c.slug);
+    setSel((prev) => invertSelection(scope, prev));
+  };
   const allSelected = chats.length > 0 && sel.size === chats.length;
   const toggleAll = () => setSel(allSelected ? new Set() : new Set(chats.map((c) => c.slug)));
   const selectedChats = chats.filter((c) => sel.has(c.slug));
@@ -4201,6 +4229,9 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
           <button className="btn sm danger" disabled={busy === "bulk" || sel.size === 0} onClick={deleteSelected}>
             <Trash2 size={12} /> 删除
           </button>
+          <button className="btn sm ghost" disabled={busy === "bulk" || chats.length === 0} onClick={invertVisibleSel} data-tip="反选当前展开或全部聊天">
+            反选
+          </button>
           <button className="btn sm ghost" disabled={busy === "bulk" || sel.size === 0} onClick={() => setSel(new Set())}>
             <X size={12} /> 取消选择
           </button>
@@ -4257,8 +4288,14 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                     }}
                     data-tip="点击查看聊天详情"
                   >
-                    <td className="check-col" onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" checked={sel.has(c.slug)} onChange={() => toggleSel(c.slug)} aria-label={`选择 ${chatDisplayName(c)}`} />
+                    <td className="check-col" onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={sel.has(c.slug)}
+                        onClick={(e) => toggleSel(c.slug, e.shiftKey)}
+                        onChange={() => undefined}
+                        aria-label={`选择 ${chatDisplayName(c)}`}
+                      />
                     </td>
                     <td>
                       <span className="chat-cell">

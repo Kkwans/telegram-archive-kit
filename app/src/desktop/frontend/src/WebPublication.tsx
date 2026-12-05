@@ -394,13 +394,45 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
     }
   }
 
-  function toggle(chat: Chat) {
+  const lastPubSlug = useRef<string | null>(null);
+  useEffect(() => {
+    lastPubSlug.current = null;
+  }, [query, readinessFilter]);
+
+  function toggle(chat: Chat, shiftKey = false) {
     setDraft((previous) => {
       if (!previous || previous.scope.all || !chat.ready) return previous;
       const current = previous.scope.chats ?? [];
-      const chats = current.filter((item) => item.slug !== chat.slug);
-      if (!current.some((item) => item.slug === chat.slug && item.id === chat.id)) chats.push({ slug: chat.slug, id: chat.id });
-      return { ...previous, scope: { all: false, chats } };
+      const curMap = new Map(current.map((item) => [item.slug, item]));
+      const shouldSelect = !(curMap.get(chat.slug)?.id === chat.id);
+      const readyVisible = filtered.filter((c) => c.ready);
+      let targets = [chat];
+      if (shiftKey && lastPubSlug.current) {
+        const a = readyVisible.findIndex((c) => c.slug === lastPubSlug.current);
+        const b = readyVisible.findIndex((c) => c.slug === chat.slug);
+        if (a >= 0 && b >= 0) {
+          targets = readyVisible.slice(Math.min(a, b), Math.max(a, b) + 1);
+        }
+      }
+      for (const t of targets) {
+        if (shouldSelect) curMap.set(t.slug, { slug: t.slug, id: t.id });
+        else curMap.delete(t.slug);
+      }
+      lastPubSlug.current = chat.slug;
+      return { ...previous, scope: { all: false, chats: [...curMap.values()] } };
+    });
+  }
+
+  function invertReadyChats() {
+    setDraft((previous) => {
+      if (!previous || previous.scope.all) return previous;
+      const curMap = new Map((previous.scope.chats ?? []).map((item) => [item.slug, item]));
+      const readyVisible = filtered.filter((c) => c.ready);
+      for (const c of readyVisible) {
+        if (curMap.get(c.slug)?.id === c.id) curMap.delete(c.slug);
+        else curMap.set(c.slug, { slug: c.slug, id: c.id });
+      }
+      return { ...previous, scope: { all: false, chats: [...curMap.values()] } };
     });
   }
 
@@ -773,6 +805,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                     {!draft.scope.all && (
                       <div className="publish-bulk-select">
                         <button type="button" className="btn sm ghost" disabled={settingsLocked || eligible === 0} onClick={selectAllReady}>全选已就绪</button>
+                        <button type="button" className="btn sm ghost" disabled={settingsLocked || eligible === 0} onClick={invertReadyChats}>反选</button>
                         <button type="button" className="btn sm ghost" disabled={settingsLocked || chosen === 0} onClick={clearSelectedChats}>清空</button>
                       </div>
                     )}
@@ -795,7 +828,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                         return (
                           <li key={chat.slug}>
                             {!draft.scope.all && chat.ready ? (
-                              <button type="button" className="publish-chat publish-chat-button" aria-label={disp} aria-pressed={pressed} disabled={settingsLocked} onClick={() => toggle(chat)}>
+                              <button type="button" className="publish-chat publish-chat-button" aria-label={disp} aria-pressed={pressed} disabled={settingsLocked} onMouseDown={(e) => { if (e.shiftKey) e.preventDefault(); }} onClick={(e) => toggle(chat, e.shiftKey)}>
                                 <ChatIdentity chat={chat} displayName={disp} mediaCount={row?.media} />
                                 <span className="publish-chat-indicator" aria-hidden="true">
                                   {pressed ? <><Check size={13} /> 已选</> : <Plus size={14} />}
