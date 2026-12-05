@@ -38,97 +38,93 @@ func (s *stubCloseInvoker) isClosed() bool {
 	return s.closed
 }
 
-type stubDCBackend struct {
-	homeDC            int
-	homeAPICalls      int
-	foreignCalls      map[int]int
-	foreignHadTimeout map[int]bool
-	foreignInvokers   []*stubCloseInvoker
-	homeAPI           *tg.Client
-}
-
-func (b *stubDCBackend) HomeDC() int { return b.homeDC }
-func (b *stubDCBackend) HomeAPI() *tg.Client {
-	b.homeAPICalls++
-	if b.homeAPI == nil {
-		b.homeAPI = tg.NewClient(&stubCloseInvoker{label: "home-api"})
-	}
-	return b.homeAPI
-}
-func (b *stubDCBackend) ForeignDC(ctx context.Context, dcID int, _ int64) (telegram.CloseInvoker, error) {
-	if b.foreignCalls == nil {
-		b.foreignCalls = map[int]int{}
-	}
-	if b.foreignHadTimeout == nil {
-		b.foreignHadTimeout = map[int]bool{}
-	}
-	_, hasDeadline := ctx.Deadline()
-	b.foreignHadTimeout[dcID] = hasDeadline
-	b.foreignCalls[dcID]++
-	inv := &stubCloseInvoker{label: "foreign"}
-	b.foreignInvokers = append(b.foreignInvokers, inv)
-	return inv, nil
-}
-
-func TestNativeDCPoolUsesHomeAPIAndRecyclesStalledForeignDC(t *testing.T) {
-	backend := &stubDCBackend{homeDC: 5}
-	pool := newNativeDCPoolWithBackend(backend, 8)
+func TestNativeConnPoolDistributesHomeSlotsAndRecyclesStalledForeignDC(t *testing.T) {
+	var (
+		mu                sync.Mutex
+		foreignCalls      = map[int]int{}
+		foreignHadTimeout = map[int]bool{}
+		foreignInvokers   []*stubCloseInvoker
+	)
+	pool := newNativeConnPoolWithOpener(5, 3, func(ctx context.Context, dcID int, _ int) (telegram.CloseInvoker, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, hasDeadline := ctx.Deadline()
+		foreignHadTimeout[dcID] = hasDeadline
+		foreignCalls[dcID]++
+		inv := &stubCloseInvoker{label: "foreign"}
+		foreignInvokers = append(foreignInvokers, inv)
+		return inv, nil
+	})
 	defer pool.Close()
 
-	// Home DC (5) and dc=0 must go directly to the multiplexed primary HomeAPI (gen=0),
-	// NEVER calling ForeignDC(5) (which causes 400 DC_ID_INVALID) and NEVER opening pool.DC.
-	if _, gen, err := pool.API(context.Background(), 5); err != nil || gen != 0 {
-		t.Fatalf("home DC 5: gen=%d err=%v", gen, err)
-	}
-	if _, gen, err := pool.API(context.Background(), 0); err != nil || gen != 0 {
-		t.Fatalf("dc=0: gen=%d err=%v", gen, err)
-	}
-	if backend.homeAPICalls != 2 {
-		t.Fatalf("expected HomeAPI used for home DC calls, got %d", backend.homeAPICalls)
-	}
-	if backend.foreignCalls[5] != 0 {
-		t.Fatalf("ForeignDC must NEVER be called for home DC 5, got %d", backend.foreignCalls[5])
+	// Register 3 independent home DC TCP slots.
+	for i := 0; i < 3; i++ {
+		pool.AddHomeAPI(tg.NewClient(&stubCloseInvoker{label: "home"}))
 	}
 
-	// Foreign DC (2) must open with a bounded deadline context and cache its generation.
-	_, gen1, err := pool.API(context.Background(), 2)
-	if err != nil || gen1 == 0 {
-		t.Fatalf("foreign DC 2 open: gen=%d err=%v", gen1, err)
+	// Acquiring 3 concurrent leases on home DC (5) must spread across all 3 slots
+	// (1 per slot before any slot takes a 2nd in-flight RPC), NEVER opening ForeignDC(5).
+	l1, err := pool.Acquire(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !backend.foreignHadTimeout[2] {
-		t.Fatal("ForeignDC must receive a bounded timeout context")
+	l2, err := pool.Acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, gen1Again, err := pool.API(context.Background(), 2)
-	if err != nil || gen1Again != gen1 {
-		t.Fatalf("foreign DC 2 cache miss: got gen %d want %d (err=%v)", gen1Again, gen1, err)
+	l3, err := pool.Acquire(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if backend.foreignCalls[2] != 1 {
-		t.Fatalf("expected ForeignDC(2) called once, got %d", backend.foreignCalls[2])
+	seenSlots := map[int]bool{l1.slotID: true, l2.slotID: true, l3.slotID: true}
+	if len(seenSlots) != 3 {
+		t.Fatalf("expected 3 leases distributed across 3 distinct home slots, got %v", seenSlots)
 	}
+	if foreignCalls[5] != 0 {
+		t.Fatalf("ForeignDC must NEVER be called for home DC 5, got %d", foreignCalls[5])
+	}
+	// Reporting a timeout on slot l1 cools it down so the next acquire avoids it.
+	cooledSlot := l1.slotID
+	l1.ReportTimeout()
+	l1.Release()
+	l2.Release()
+	l3.Release()
+	nextLease, err := pool.Acquire(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextLease.slotID == cooledSlot {
+		t.Fatalf("expected cooled-down slot %d to be skipped for healthy sibling slot", cooledSlot)
+	}
+	nextLease.Release()
 
-	// One timeout followed by a success resets the consecutive timeout counter.
-	pool.ReportTimeout(2, gen1)
-	pool.ReportSuccess(2, gen1)
-	pool.ReportTimeout(2, gen1)
-	if _, g, _ := pool.API(context.Background(), 2); g != gen1 {
-		t.Fatalf("expected single timeout not to recycle pool, got gen %d want %d", g, gen1)
+	// Foreign DC (2) opens with bounded deadline context; concurrent acquires grow slots.
+	f1, err := pool.Acquire(context.Background(), 2)
+	if err != nil || f1.gen == 0 {
+		t.Fatalf("foreign DC 2 open: gen=%d err=%v", f1.gen, err)
 	}
+	if !foreignHadTimeout[2] {
+		t.Fatal("ForeignDC opener must receive a bounded timeout context")
+	}
+	f2, err := pool.Acquire(context.Background(), 2)
+	if err != nil || f2.gen == f1.gen {
+		t.Fatalf("expected second concurrent foreign acquire to open distinct slot, got gen=%d vs %d (err=%v)", f2.gen, f1.gen, err)
+	}
+	f2.Release()
 
-	// A second consecutive timeout must evict and close the stalled pool, opening gen2.
-	pool.ReportTimeout(2, gen1)
-	_, gen2, err := pool.API(context.Background(), 2)
-	if err != nil || gen2 == gen1 {
-		t.Fatalf("expected recycled pool generation != %d, got %d (err=%v)", gen1, gen2, err)
-	}
-	if backend.foreignCalls[2] != 2 {
-		t.Fatalf("expected ForeignDC(2) reopened after recycle, got %d", backend.foreignCalls[2])
-	}
+	// Single timeout + success resets counter; 2 consecutive timeouts evict & close slot f1.
+	f1.ReportTimeout()
+	f1.ReportSuccess()
+	f1.ReportTimeout()
+	f1.ReportTimeout()
+	f1.Release()
+
 	deadline := time.Now().Add(time.Second)
-	for !backend.foreignInvokers[0].isClosed() && time.Now().Before(deadline) {
+	for !foreignInvokers[0].isClosed() && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !backend.foreignInvokers[0].isClosed() {
-		t.Fatal("expected recycled foreign DC invoker to be closed")
+	if !foreignInvokers[0].isClosed() {
+		t.Fatal("expected stalled foreign DC slot invoker to be closed after 2 consecutive timeouts")
 	}
 }
 

@@ -106,3 +106,27 @@ func TestAverageRunSpeedExcludesBaseline(t *testing.T) {
 		t.Fatalf("average below baseline = %v, want 0", got)
 	}
 }
+
+func TestProgressCapturePrunesStaleAndSkippedActiveEntries(t *testing.T) {
+	c := newProgressCapture(nil)
+	now := time.Now()
+	c.active["10"] = true
+	c.active["11"] = true
+	c.lastSeen["10"] = now.Add(-15 * time.Second)
+	c.lastSeen["11"] = now
+	c.lastMove = now
+	plan := downloadPlan{
+		IDs:   map[string]int64{"10": 1000, "11": 1000},
+		Names: map[string]string{"10": "old.mp4", "11": "live.mp4"},
+		Kinds: map[string]string{"10": "video", "11": "video"},
+	}
+	active, _ := c.taskProgress(plan, now)
+	if len(active) != 1 || active[0].ID != "11" {
+		t.Fatalf("expected stale active entry 10 to be pruned, got %#v", active)
+	}
+	_, _ = c.Write([]byte("Chat(1):11 -> live.mp4 ... skip!\n"))
+	active, _ = c.taskProgress(plan, now)
+	if len(active) != 0 {
+		t.Fatalf("expected skipped entry 11 to be removed from active, got %#v", active)
+	}
+}

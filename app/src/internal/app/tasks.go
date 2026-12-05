@@ -419,7 +419,11 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 	t.dto.ETAMs = s.ETAMs
 	t.dto.Concurrent = s.Concurrent
 	t.dto.Threads = s.Threads
-	t.active = append([]TaskProgress(nil), s.Active...)
+	// Keep preserved paused active rows visible across initial "正在连接 / 准备下载"
+	// frames until live download workers publish fresh active rows (or finish).
+	if len(s.Active) > 0 || s.State == "已完成" || len(t.active) == 0 {
+		t.active = append([]TaskProgress(nil), s.Active...)
+	}
 	// Each attempt has its own capture, including retries in the same pass.
 	// Keep records from previous attempts when a later frame has fewer entries.
 	t.completed = mergeTaskProgress(s.Completed, t.completed)
@@ -432,11 +436,13 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 		t.dto.ElapsedMs = s.ElapsedMs
 	}
 	now := time.Now()
-	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 1500*time.Millisecond {
+	// Sample every 2 seconds and retain up to 3600 points (= 2 full hours) so the
+	// Task Detail speed chart can switch smoothly between 5m and 2h windows.
+	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond {
 		t.lastSampleAt = now
 		t.series = append(t.series, SpeedPoint{At: now.UnixMilli(), Now: s.SpeedNow, Avg: s.SpeedAvg})
-		if len(t.series) > 360 {
-			t.series = t.series[len(t.series)-360:]
+		if len(t.series) > 3600 {
+			t.series = t.series[len(t.series)-3600:]
 		}
 	}
 }
@@ -498,12 +504,29 @@ func (t *backgroundTask) finish(err error) {
 }
 
 func (t *backgroundTask) pause() {
+	t.pauseWithOptions(false)
+}
+
+func (t *backgroundTask) pauseWithOptions(preserveActive bool) {
 	t.mu.Lock()
 	if t.dto.State != "running" {
 		t.mu.Unlock()
 		return
 	}
+	var frozen []TaskProgress
+	if preserveActive && len(t.active) > 0 {
+		frozen = make([]TaskProgress, len(t.active))
+		for i, item := range t.active {
+			item.Speed = 0
+			item.ETAMs = 0
+			item.Stalled = false
+			frozen[i] = item
+		}
+	}
 	t.closeRunning()
+	if len(frozen) > 0 {
+		t.active = frozen
+	}
 	t.dto.State = "paused"
 	t.dto.Detail = "任务已暂停，可继续下载"
 	t.dto.Error = "任务已暂停，可继续下载"
@@ -639,7 +662,9 @@ func (t *backgroundTask) resume() bool {
 	t.dto.FinishedAt = 0
 	t.dto.NextRetryAt = 0
 	t.dto.ETAMs = 0
-	t.active = nil
+	// Keep preserved paused active files (when chunk-resumable download is on) so
+	// resuming smoothly continues displaying the exact paused rows until live
+	// progress frames take over, instead of flashing empty.
 	if t.activeSince.IsZero() {
 		t.activeSince = time.Now()
 	}

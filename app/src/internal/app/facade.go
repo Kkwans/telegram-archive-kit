@@ -240,7 +240,8 @@ func (f *Facade) send(event string, data any) {
 		if stoppedDone {
 			finished.stop()
 		} else if pausedDone {
-			finished.pause()
+			preserveActive := f.a != nil && f.a.Settings.DownloadEngine != "tdl"
+			finished.pauseWithOptions(preserveActive)
 		} else if partialDone {
 			finished.partial(finishErr)
 		} else {
@@ -472,29 +473,38 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 			return "", errors.New("该聊天只有官方导入，请先导入 result.json")
 		}
 	}
-	plan, _, planErr := a.estimateMissingPlan(slug)
-	if planErr == nil && plan.Total > 0 && plan.KnownBytes > 0 {
-		if free := int64(platform.FreeSpaceBytes(a.workspaceDir(slug))); free > 0 && free < plan.KnownBytes+downloadSpaceReserve {
-			return "", fmt.Errorf("磁盘空间不足：仍需下载约 %s，当前可用 %s。请清理空间或更换档案库位置后再试", humanBytes(plan.KnownBytes), humanBytes(free))
-		}
-	}
+	// When resuming an already-planned paused task, skip redundant full directory
+	// & JSON scans over slow remote mounts (such as FUSE-rclone) so resume begins
+	// downloading immediately instead of stalling 30–60 seconds upfront.
+	var plan downloadPlan
+	var planErr error
 	var baseline [4]int
 	var baselineTotal int
 	var baselineBytes int64
-	if planErr == nil && plan.Total > 0 {
-		if basePlan, err := loadDownloadPlan(a.sourcePath(slug)); err == nil {
-			doneIDs, doneBytes := a.downloadExistingSnapshot(slug, basePlan)
-			baselineTotal, baselineBytes = len(doneIDs), doneBytes
-			for id := range doneIDs {
-				switch basePlan.Kinds[id] {
-				case "image":
-					baseline[0]++
-				case "video":
-					baseline[1]++
-				case "audio":
-					baseline[2]++
-				default:
-					baseline[3]++
+	existingPaused := f.pausedTaskForSlug(slug)
+	needPlanScan := existingPaused == nil || !existingPaused.snapshot().PlanKnown
+	if needPlanScan {
+		plan, _, planErr = a.estimateMissingPlan(slug)
+		if planErr == nil && plan.Total > 0 && plan.KnownBytes > 0 {
+			if free := int64(platform.FreeSpaceBytes(a.workspaceDir(slug))); free > 0 && free < plan.KnownBytes+downloadSpaceReserve {
+				return "", fmt.Errorf("磁盘空间不足：仍需下载约 %s，当前可用 %s。请清理空间或更换档案库位置后再试", humanBytes(plan.KnownBytes), humanBytes(free))
+			}
+		}
+		if planErr == nil && plan.Total > 0 {
+			if basePlan, err := loadDownloadPlan(a.sourcePath(slug)); err == nil {
+				doneIDs, doneBytes := a.downloadExistingSnapshot(slug, basePlan)
+				baselineTotal, baselineBytes = len(doneIDs), doneBytes
+				for id := range doneIDs {
+					switch basePlan.Kinds[id] {
+					case "image":
+						baseline[0]++
+					case "video":
+						baseline[1]++
+					case "audio":
+						baseline[2]++
+					default:
+						baseline[3]++
+					}
 				}
 			}
 		}

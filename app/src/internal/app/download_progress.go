@@ -121,6 +121,7 @@ type progressCapture struct {
 	log              io.Writer
 	rawTail          string
 	taskStart        map[string]time.Time
+	lastSeen         map[string]time.Time
 	lastLine         map[string]string
 	completed        []taskView
 }
@@ -130,7 +131,7 @@ func newProgressCapture(log io.Writer) *progressCapture {
 		done: map[string]bool{}, doneBytes: map[string]int64{}, active: map[string]bool{},
 		speeds: map[string]float64{}, transferred: map[string]int64{}, percents: map[string]float64{},
 		etas: map[string]time.Duration{}, completedElapsed: map[string]time.Duration{},
-		lastMove: time.Now(), log: log, taskStart: map[string]time.Time{}, lastLine: map[string]string{},
+		lastMove: time.Now(), log: log, taskStart: map[string]time.Time{}, lastSeen: map[string]time.Time{}, lastLine: map[string]string{},
 	}
 }
 func (c *progressCapture) Write(p []byte) (int, error) {
@@ -185,12 +186,25 @@ func (c *progressCapture) updateTask(clean string, keep bool) {
 		return
 	}
 	if id != "" {
+		now := time.Now()
 		if _, ok := c.taskStart[id]; !ok {
-			c.taskStart[id] = time.Now()
+			c.taskStart[id] = now
+		}
+		if c.lastSeen != nil {
+			c.lastSeen[id] = now
 		}
 		c.lastLine[id] = clean
 	}
-	if strings.Contains(clean, "done!") && id != "" {
+	lowClean := strings.ToLower(clean)
+	if id != "" && (strings.Contains(lowClean, "skip!") || strings.Contains(lowClean, "skipped") || strings.Contains(lowClean, "error:") || strings.Contains(lowClean, "failed")) {
+		delete(c.active, id)
+		delete(c.speeds, id)
+		delete(c.etas, id)
+		delete(c.lastLine, id)
+		if c.lastSeen != nil {
+			delete(c.lastSeen, id)
+		}
+	} else if strings.Contains(clean, "done!") && id != "" {
 		if c.done[id] {
 			return
 		}
@@ -212,6 +226,9 @@ func (c *progressCapture) updateTask(clean string, keep bool) {
 		delete(c.etas, id)
 		delete(c.taskStart, id)
 		delete(c.lastLine, id)
+		if c.lastSeen != nil {
+			delete(c.lastSeen, id)
+		}
 	} else if id != "" {
 		c.active[id] = true
 		if tm := dlTransferredRe.FindStringSubmatch(clean); len(tm) == 3 {
@@ -361,11 +378,27 @@ func (c *progressCapture) activeIDs() []string {
 	return out
 }
 
+func (c *progressCapture) pruneStaleActiveLocked() {
+	if len(c.active) == 0 || len(c.lastSeen) == 0 || c.lastMove.IsZero() {
+		return
+	}
+	for id := range c.active {
+		if seen, ok := c.lastSeen[id]; ok && c.lastMove.Sub(seen) > 10*time.Second {
+			delete(c.active, id)
+			delete(c.speeds, id)
+			delete(c.etas, id)
+			delete(c.lastSeen, id)
+			delete(c.lastLine, id)
+		}
+	}
+}
+
 // dashboardTasks is a semantic snapshot: active tasks are separate from a
 // bounded history of completed tasks. No raw tdl console line is shown in UI.
 func (c *progressCapture) dashboardTasks(plan downloadPlan) (active, completed []taskView) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.pruneStaleActiveLocked()
 	now := time.Now()
 	ids := make([]string, 0, len(c.active))
 	for id := range c.active {
@@ -404,6 +437,7 @@ func (c *progressCapture) dashboardTasks(plan downloadPlan) (active, completed [
 func (c *progressCapture) taskProgress(plan downloadPlan, now time.Time) (active, completed []TaskProgress) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.pruneStaleActiveLocked()
 	ids := make([]string, 0, len(c.active))
 	for id := range c.active {
 		ids = append(ids, id)

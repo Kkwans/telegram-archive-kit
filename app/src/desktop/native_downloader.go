@@ -27,10 +27,15 @@ import (
 type nativeDownloader struct {
 	online            *OnlineService
 	cacheRootOverride string
+	peerMu            sync.Mutex
+	peerCache         map[string]tg.InputPeerClass
 }
 
 func newNativeDownloader(online *OnlineService) *nativeDownloader {
-	return &nativeDownloader{online: online}
+	return &nativeDownloader{
+		online:    online,
+		peerCache: make(map[string]tg.InputPeerClass),
+	}
 }
 
 type resolvedMediaFile struct {
@@ -44,163 +49,405 @@ type resolvedMediaFile struct {
 	Location tg.InputFileLocationClass
 }
 
-type nativeDCEntry struct {
-	invoker  tg.Invoker
-	closer   func() error
+const (
+	// Strictly cap in-flight 512 KB upload.getFile RPCs per TCP connection to 2
+	// (= 1 MB pipelined). Higher per-socket depth causes severe TCP head-of-line
+	// blocking on high-RTT proxies and triggers gotd retryUntilAck storms.
+	maxInFlightPerHomeSocket = 2
+	maxForeignSlotsPerDC     = 4
+)
+
+type nativeHomeSlot struct {
+	id        int
+	api       *tg.Client
+	sem       chan struct{}
+	inFlight  atomic.Int32
+	coolUntil atomic.Int64 // unix nanos; brief cooldown after timeout/retryUntilAck
+}
+
+type nativeForeignSlot struct {
+	dcID     int
 	gen      uint64
+	invoker  telegram.CloseInvoker
+	api      *tg.Client
+	sem      chan struct{}
 	timeouts atomic.Int32
+	closed   atomic.Bool
 }
 
-type nativeDCBackend interface {
-	HomeDC() int
-	HomeAPI() *tg.Client
-	ForeignDC(ctx context.Context, dcID int, maxConn int64) (telegram.CloseInvoker, error)
+type nativeLease struct {
+	api        *tg.Client
+	dc         int
+	gen        uint64
+	slotID     int
+	released   atomic.Bool
+	onRelease  func()
+	onSuccess  func()
+	onTimeout  func()
 }
 
-type telegramDCBackend struct {
-	client *telegram.Client
-	homeDC int
-}
-
-func (b telegramDCBackend) HomeDC() int         { return b.homeDC }
-func (b telegramDCBackend) HomeAPI() *tg.Client { return b.client.API() }
-func (b telegramDCBackend) ForeignDC(ctx context.Context, dcID int, maxConn int64) (telegram.CloseInvoker, error) {
-	return b.client.DC(ctx, dcID, maxConn)
-}
-
-type nativeDCPool struct {
-	backend     nativeDCBackend
-	homeDC      int
-	maxConn     int64
-	initTimeout time.Duration
-	mu          sync.Mutex
-	initMu      sync.Mutex // serializes per-DC creation to prevent concurrent auth.export storms
-	nextGen     uint64
-	pool        map[int]*nativeDCEntry
-}
-
-func newNativeDCPool(client *telegram.Client, maxConn int) *nativeDCPool {
-	homeDC := client.Config().ThisDC
-	return newNativeDCPoolWithBackend(telegramDCBackend{client: client, homeDC: homeDC}, maxConn)
-}
-
-func newNativeDCPoolWithBackend(backend nativeDCBackend, maxConn int) *nativeDCPool {
-	if maxConn < 2 {
-		maxConn = 2
-	}
-	// Keep foreign DC pool size conservative (<=4) to avoid triggering Telegram's
-	// multi-connection FLOOD_WAIT(0) / gotd pool.DC handshake congestion.
-	if maxConn > 4 {
-		maxConn = 4
-	}
-	return &nativeDCPool{
-		backend:     backend,
-		homeDC:      backend.HomeDC(),
-		maxConn:     int64(maxConn),
-		initTimeout: 25 * time.Second,
-		pool:        make(map[int]*nativeDCEntry),
+func (l *nativeLease) Release() {
+	if l != nil && l.released.CompareAndSwap(false, true) && l.onRelease != nil {
+		l.onRelease()
 	}
 }
 
-// API returns a *tg.Client for dcID along with a pool generation token (0 for
-// the primary multiplexed HomeAPI connection, >0 for a foreign DC pool).
-func (p *nativeDCPool) API(ctx context.Context, dcID int) (*tg.Client, uint64, error) {
+func (l *nativeLease) ReportSuccess() {
+	if l != nil && l.onSuccess != nil {
+		l.onSuccess()
+	}
+}
+
+func (l *nativeLease) ReportTimeout() {
+	if l != nil && l.onTimeout != nil {
+		l.onTimeout()
+	}
+}
+
+type nativeForeignOpener func(ctx context.Context, dcID int, slotIdx int) (telegram.CloseInvoker, error)
+
+// nativeConnPool distributes upload.getFile RPCs across N independent MTProto
+// TCP connections (separate telegram.Client instances for Home DC and separate
+// 1-connection pools for Foreign DCs). This achieves full multi-socket
+// bandwidth (matching tdl) while completely eliminating both single-socket TCP
+// head-of-line blocking AND gotd pool.DC slot-leak / zombie-reuse bugs.
+type nativeConnPool struct {
+	homeDC        int
+	foreignCap    int
+	initTimeout   time.Duration
+	foreignOpener nativeForeignOpener
+
+	mu         sync.RWMutex
+	homeSlots  []*nativeHomeSlot
+	clients    []*telegram.Client
+	foreign    map[int][]*nativeForeignSlot
+	foreignGen atomic.Uint64
+	rr         atomic.Uint64
+
+	foreignInitMu sync.Mutex
+	notify        chan struct{}
+}
+
+func newNativeConnPool(homeDC int, primary *telegram.Client, foreignCap int) *nativeConnPool {
+	p := newNativeConnPoolWithOpener(homeDC, foreignCap, nil)
+	p.foreignOpener = p.openForeignViaClients
+	if primary != nil {
+		p.AddHomeClient(primary)
+	}
+	return p
+}
+
+func newNativeConnPoolWithOpener(homeDC int, foreignCap int, opener nativeForeignOpener) *nativeConnPool {
+	if foreignCap < 2 {
+		foreignCap = 2
+	}
+	if foreignCap > maxForeignSlotsPerDC {
+		foreignCap = maxForeignSlotsPerDC
+	}
+	return &nativeConnPool{
+		homeDC:        homeDC,
+		foreignCap:    foreignCap,
+		initTimeout:   20 * time.Second,
+		foreignOpener: opener,
+		foreign:       make(map[int][]*nativeForeignSlot),
+		notify:        make(chan struct{}, 64),
+	}
+}
+
+func (p *nativeConnPool) signal() {
+	select {
+	case p.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (p *nativeConnPool) AddHomeClient(c *telegram.Client) {
+	if c == nil {
+		return
+	}
+	p.mu.Lock()
+	id := len(p.homeSlots)
+	p.clients = append(p.clients, c)
+	p.homeSlots = append(p.homeSlots, &nativeHomeSlot{
+		id:  id,
+		api: c.API(),
+		sem: make(chan struct{}, maxInFlightPerHomeSocket),
+	})
+	count := len(p.homeSlots)
+	p.mu.Unlock()
+	log.Printf("native-dl: home DC %d connection slot #%d ready (total=%d)", p.homeDC, id, count)
+	p.signal()
+}
+
+func (p *nativeConnPool) AddHomeAPI(api *tg.Client) {
+	if api == nil {
+		return
+	}
+	p.mu.Lock()
+	id := len(p.homeSlots)
+	p.homeSlots = append(p.homeSlots, &nativeHomeSlot{
+		id:  id,
+		api: api,
+		sem: make(chan struct{}, maxInFlightPerHomeSocket),
+	})
+	p.mu.Unlock()
+	p.signal()
+}
+
+func (p *nativeConnPool) HomeSlotCount() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return len(p.homeSlots)
+}
+
+func (p *nativeConnPool) openForeignViaClients(ctx context.Context, dcID int, slotIdx int) (telegram.CloseInvoker, error) {
+	p.mu.RLock()
+	var client *telegram.Client
+	if len(p.clients) > 0 {
+		client = p.clients[slotIdx%len(p.clients)]
+	}
+	p.mu.RUnlock()
+	if client == nil {
+		return nil, errors.New("没有可用的 Telegram 主连接用于建立跨 DC 通道")
+	}
+	// Always use max=1 per slot so gotd pool.DC never hits multi-conn checkout
+	// slot leaks; parallelism comes from opening multiple independent slots.
+	return client.DC(ctx, dcID, 1)
+}
+
+func (p *nativeConnPool) Acquire(ctx context.Context, dcID int) (*nativeLease, error) {
 	targetDC := dcID
 	if targetDC <= 0 || (p.homeDC > 0 && targetDC == p.homeDC) {
-		// Home DC uses the primary multiplexed telegram.Client connection
-		// (client.API()) directly:
-		// 1. MTProto natively multiplexes concurrent upload.getFile RPCs over
-		//    one connection without pool.DC's exclusive checkout lock.
-		// 2. Avoids gotd/td pool.DC's connection-slot leak on ctx timeout and
-		//    stalled-connection recycling bug (pool/pool.go:185,258).
-		// 3. Keeps invokeConn's automatic reconnect & retry intact.
-		return p.backend.HomeAPI(), 0, nil
+		return p.acquireHome(ctx)
 	}
-
-	p.mu.Lock()
-	if entry, ok := p.pool[targetDC]; ok && entry.invoker != nil {
-		inv, gen := entry.invoker, entry.gen
-		p.mu.Unlock()
-		return tg.NewClient(inv), gen, nil
-	}
-	p.mu.Unlock()
-
-	p.initMu.Lock()
-	defer p.initMu.Unlock()
-
-	p.mu.Lock()
-	if entry, ok := p.pool[targetDC]; ok && entry.invoker != nil {
-		inv, gen := entry.invoker, entry.gen
-		p.mu.Unlock()
-		return tg.NewClient(inv), gen, nil
-	}
-	p.mu.Unlock()
-
-	initTimeout := p.initTimeout
-	if initTimeout <= 0 {
-		initTimeout = 25 * time.Second
-	}
-	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
-	inv, err := p.backend.ForeignDC(initCtx, targetDC, p.maxConn)
-	cancel()
-	if err != nil {
-		log.Printf("native-dl: open foreign DC %d pool (homeDC=%d) failed: %v", targetDC, p.homeDC, err)
-		return nil, 0, err
-	}
-
-	p.mu.Lock()
-	p.nextGen++
-	gen := p.nextGen
-	p.pool[targetDC] = &nativeDCEntry{invoker: inv, closer: inv.Close, gen: gen}
-	p.mu.Unlock()
-	log.Printf("native-dl: opened foreign DC %d pool (gen=%d maxConn=%d)", targetDC, gen, p.maxConn)
-	return tg.NewClient(inv), gen, nil
+	return p.acquireForeign(ctx, targetDC)
 }
 
-func (p *nativeDCPool) ReportSuccess(dcID int, gen uint64) {
-	if gen == 0 {
-		return
-	}
-	p.mu.Lock()
-	if entry, ok := p.pool[dcID]; ok && entry.gen == gen {
-		entry.timeouts.Store(0)
-	}
-	p.mu.Unlock()
-}
+func (p *nativeConnPool) acquireHome(ctx context.Context) (*nativeLease, error) {
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		p.mu.RLock()
+		slots := p.homeSlots
+		p.mu.RUnlock()
 
-// ReportTimeout tracks consecutive RPC timeouts on a foreign DC pool and
-// recycles the pool after 2 consecutive timeouts so a stalled or slot-leaked
-// gotd pool.DC cannot poison subsequent downloads.
-func (p *nativeDCPool) ReportTimeout(dcID int, gen uint64) {
-	if gen == 0 {
-		return
-	}
-	var toClose func() error
-	p.mu.Lock()
-	if entry, ok := p.pool[dcID]; ok && entry.gen == gen {
-		if entry.timeouts.Add(1) >= 2 {
-			delete(p.pool, dcID)
-			toClose = entry.closer
-			log.Printf("native-dl: recycling stalled foreign DC %d pool (gen=%d)", dcID, gen)
+		if len(slots) > 0 {
+			nowNano := time.Now().UnixNano()
+			start := int(p.rr.Add(1) % uint64(len(slots)))
+			var best *nativeHomeSlot
+			bestLoad := int32(1 << 30)
+			// Pass 1: prefer healthy (non-cooled-down) slot with lowest in-flight load.
+			for pass := 0; pass < 2 && best == nil; pass++ {
+				for i := 0; i < len(slots); i++ {
+					s := slots[(start+i)%len(slots)]
+					if pass == 0 && s.coolUntil.Load() > nowNano {
+						continue
+					}
+					load := s.inFlight.Load()
+					if load < maxInFlightPerHomeSocket && load < bestLoad {
+						best = s
+						bestLoad = load
+					}
+				}
+			}
+			if best != nil {
+				select {
+				case best.sem <- struct{}{}:
+					best.inFlight.Add(1)
+					slot := best
+					return &nativeLease{
+						api:    slot.api,
+						dc:     p.homeDC,
+						gen:    0,
+						slotID: slot.id,
+						onRelease: func() {
+							slot.inFlight.Add(-1)
+							<-slot.sem
+							p.signal()
+						},
+						onSuccess: func() {
+							slot.coolUntil.Store(0)
+						},
+						onTimeout: func() {
+							// Briefly cool down a slow/stalled socket for 3s so the
+							// retry immediately picks a healthy sibling TCP connection.
+							slot.coolUntil.Store(time.Now().Add(3 * time.Second).UnixNano())
+						},
+					}, nil
+				default:
+				}
+			}
+		}
+
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-p.notify:
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
-	p.mu.Unlock()
-	if toClose != nil {
-		go func() { _ = toClose() }()
+}
+
+func (p *nativeConnPool) acquireForeign(ctx context.Context, dcID int) (*nativeLease, error) {
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// 1. Try grabbing any already-open free foreign slot for dcID.
+		p.mu.RLock()
+		slots := append([]*nativeForeignSlot(nil), p.foreign[dcID]...)
+		p.mu.RUnlock()
+
+		if len(slots) > 0 {
+			start := int(p.rr.Add(1) % uint64(len(slots)))
+			for i := 0; i < len(slots); i++ {
+				s := slots[(start+i)%len(slots)]
+				if s.closed.Load() {
+					continue
+				}
+				select {
+				case s.sem <- struct{}{}:
+					if s.closed.Load() {
+						<-s.sem
+						continue
+					}
+					slot := s
+					return p.wrapForeignLease(slot), nil
+				default:
+				}
+			}
+		}
+
+		// 2. All existing slots are busy (or none exist yet): grow up to foreignCap.
+		if len(slots) < p.foreignCap {
+			slot, err := p.openForeignSlot(ctx, dcID)
+			if err != nil {
+				if len(slots) == 0 {
+					return nil, err
+				}
+				// Existing slots are alive; wait for one to free up rather than failing.
+			} else if slot != nil {
+				select {
+				case slot.sem <- struct{}{}:
+					return p.wrapForeignLease(slot), nil
+				default:
+				}
+			}
+		}
+
+		timer := time.NewTimer(30 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-p.notify:
+			timer.Stop()
+		case <-timer.C:
+		}
 	}
 }
 
-func (p *nativeDCPool) Close() {
+func (p *nativeConnPool) openForeignSlot(ctx context.Context, dcID int) (*nativeForeignSlot, error) {
+	p.foreignInitMu.Lock()
+	defer p.foreignInitMu.Unlock()
+
+	p.mu.RLock()
+	curLen := len(p.foreign[dcID])
+	p.mu.RUnlock()
+	if curLen >= p.foreignCap {
+		return nil, nil
+	}
+	if p.foreignOpener == nil {
+		return nil, errors.New("foreign DC opener not configured")
+	}
+
+	timeout := p.initTimeout
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	initCtx, cancel := context.WithTimeout(ctx, timeout)
+	inv, err := p.foreignOpener(initCtx, dcID, curLen)
+	cancel()
+	if err != nil {
+		log.Printf("native-dl: open foreign DC %d slot #%d failed: %v", dcID, curLen, err)
+		return nil, err
+	}
+
+	gen := p.foreignGen.Add(1)
+	slot := &nativeForeignSlot{
+		dcID:    dcID,
+		gen:     gen,
+		invoker: inv,
+		api:     tg.NewClient(inv),
+		sem:     make(chan struct{}, 1),
+	}
 	p.mu.Lock()
-	entries := make([]*nativeDCEntry, 0, len(p.pool))
-	for k, e := range p.pool {
-		entries = append(entries, e)
-		delete(p.pool, k)
+	p.foreign[dcID] = append(p.foreign[dcID], slot)
+	total := len(p.foreign[dcID])
+	p.mu.Unlock()
+	log.Printf("native-dl: opened foreign DC %d slot gen=%d (total=%d/%d)", dcID, gen, total, p.foreignCap)
+	p.signal()
+	return slot, nil
+}
+
+func (p *nativeConnPool) wrapForeignLease(slot *nativeForeignSlot) *nativeLease {
+	return &nativeLease{
+		api:    slot.api,
+		dc:     slot.dcID,
+		gen:    slot.gen,
+		slotID: int(slot.gen),
+		onRelease: func() {
+			<-slot.sem
+			p.signal()
+		},
+		onSuccess: func() {
+			slot.timeouts.Store(0)
+		},
+		onTimeout: func() {
+			if slot.timeouts.Add(1) >= 2 && slot.closed.CompareAndSwap(false, true) {
+				p.evictForeignSlot(slot)
+			}
+		},
+	}
+}
+
+func (p *nativeConnPool) evictForeignSlot(target *nativeForeignSlot) {
+	p.mu.Lock()
+	list := p.foreign[target.dcID]
+	kept := list[:0]
+	for _, s := range list {
+		if s.gen != target.gen {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		delete(p.foreign, target.dcID)
+	} else {
+		p.foreign[target.dcID] = kept
 	}
 	p.mu.Unlock()
-	for _, e := range entries {
-		if e != nil && e.closer != nil {
-			_ = e.closer()
+	log.Printf("native-dl: recycling stalled foreign DC %d slot gen=%d", target.dcID, target.gen)
+	p.signal()
+	if target.invoker != nil {
+		go func() { _ = target.invoker.Close() }()
+	}
+}
+
+func (p *nativeConnPool) Close() {
+	p.mu.Lock()
+	var toClose []*nativeForeignSlot
+	for dc, list := range p.foreign {
+		toClose = append(toClose, list...)
+		delete(p.foreign, dc)
+	}
+	p.mu.Unlock()
+	for _, s := range toClose {
+		if s != nil && s.closed.CompareAndSwap(false, true) && s.invoker != nil {
+			_ = s.invoker.Close()
 		}
 	}
 }
@@ -336,11 +583,13 @@ func (t *nativeProgressTracker) FinishFile(msgID int, finalBytes int64) {
 	t.mu.Unlock()
 }
 
-func (t *nativeProgressTracker) AbortFile(msgID int, preservedBytes int64) {
+func (t *nativeProgressTracker) AbortFile(msgID int, preservedBytes int64, keepActive bool) {
 	t.mu.Lock()
-	delete(t.active, msgID)
-	if preservedBytes > 0 {
-		t.preResumed[msgID] = preservedBytes
+	if !keepActive {
+		delete(t.active, msgID)
+		if preservedBytes > 0 {
+			t.preResumed[msgID] = preservedBytes
+		}
 	}
 	t.mu.Unlock()
 }
@@ -360,7 +609,7 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 
 	t.mu.Lock()
 	t.globalSamples = append(t.globalSamples, speedSample{at: now, bytes: netNow})
-	cutoff := now.Add(-2500 * time.Millisecond)
+	cutoff := now.Add(-3500 * time.Millisecond)
 	keep := 0
 	for keep < len(t.globalSamples)-1 && t.globalSamples[keep].at.Before(cutoff) {
 		keep++
@@ -404,14 +653,17 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 		}
 		var fileSpeed float64
 		if len(st.samples) >= 2 {
-			fCutoff := now.Add(-2500 * time.Millisecond)
+			fCutoff := now.Add(-4000 * time.Millisecond)
 			startIdx := 0
 			for startIdx < len(st.samples)-1 && st.samples[startIdx].at.Before(fCutoff) {
 				startIdx++
 			}
 			first := st.samples[startIdx]
 			last := st.samples[len(st.samples)-1]
-			if dt := last.at.Sub(first.at).Seconds(); dt >= 0.2 {
+			// Use real elapsed span up to now so a quiet file decays smoothly
+			// instead of freezing at an old burst value.
+			dt := now.Sub(first.at).Seconds()
+			if dt >= 0.25 && now.Sub(last.at) <= 4500*time.Millisecond {
 				fileSpeed = float64(last.bytes-first.bytes) / dt
 				if fileSpeed < 0 {
 					fileSpeed = 0
@@ -483,59 +735,122 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 		tracker.Emit("正在连接", "内置断点续传引擎正在连接 Telegram…")
 	}
 
-	appID, appHash := appCredentials(appType)
-	client := telegram.NewClient(appID, appHash, telegram.Options{
-		SessionStorage: storage,
-		Resolver:       dcs.Plain(dcs.PlainOptions{Dial: proxyDialer(req.Proxy)}),
-		NoUpdates:      true,
-		DialTimeout:    12 * time.Second,
+	// Prioritize items that already have partial .part progress on disk so
+	// resuming a paused task immediately continues the exact paused files first.
+	orderedItems := make([]takapp.NativeDownloadItem, len(req.Items))
+	copy(orderedItems, req.Items)
+	resumedMap := make(map[int]int64, len(orderedItems))
+	for _, it := range orderedItems {
+		if rb := peekPartResumedBytes(cacheDir, req.ChatID, it.MsgID); rb > 0 {
+			resumedMap[it.MsgID] = rb
+		}
+	}
+	sort.SliceStable(orderedItems, func(i, j int) bool {
+		ri := resumedMap[orderedItems[i].MsgID] > 0
+		rj := resumedMap[orderedItems[j].MsgID] > 0
+		if ri != rj {
+			return ri
+		}
+		return orderedItems[i].MsgID < orderedItems[j].MsgID
 	})
 
-	runErr := client.Run(ctx, func(runCtx context.Context) error {
-		peer, perr := d.resolveDownloadPeer(runCtx, client.API(), req.Namespace, req.ChatID, req.ChatType)
+	appID, appHash := appCredentials(appType)
+	dialFn := proxyDialer(req.Proxy)
+	newClient := func() (*telegram.Client, error) {
+		st := &session.StorageMemory{}
+		if err := st.StoreSession(ctx, blob); err != nil {
+			return nil, err
+		}
+		return telegram.NewClient(appID, appHash, telegram.Options{
+			SessionStorage: st,
+			Resolver:       dcs.Plain(dcs.PlainOptions{Dial: dialFn}),
+			NoUpdates:      true,
+			DialTimeout:    12 * time.Second,
+			RetryInterval:  5 * time.Second,
+			MaxRetries:     4,
+		}), nil
+	}
+
+	primaryClient, err := newClient()
+	if err != nil {
+		return err
+	}
+	_ = storage
+
+	poolSize := min(8, max(4, req.Concurrent*2))
+	if len(orderedItems) == 1 && orderedItems[0].ExpectedSize > 0 && orderedItems[0].ExpectedSize <= 2*nativeChunkSize {
+		poolSize = 1
+	}
+
+	runErr := primaryClient.Run(ctx, func(runCtx context.Context) error {
+		tStart := time.Now()
+		homeDC := primaryClient.Config().ThisDC
+		connPool := newNativeConnPool(homeDC, primaryClient, min(maxForeignSlotsPerDC, max(2, poolSize/2)))
+		defer connPool.Close()
+
+		// Spin up additional independent TCP worker clients in parallel right away
+		// (staggered slightly) so multi-connection bandwidth ramps to full speed
+		// within ~1 second without delaying initial file start.
+		poolCtx, poolCancel := context.WithCancel(runCtx)
+		var poolWG sync.WaitGroup
+		defer func() {
+			poolCancel()
+			poolWG.Wait()
+		}()
+		for s := 1; s < poolSize; s++ {
+			workerIdx := s
+			poolWG.Add(1)
+			go func() {
+				defer poolWG.Done()
+				if workerIdx > 1 {
+					select {
+					case <-time.After(time.Duration(workerIdx-1) * 120 * time.Millisecond):
+					case <-poolCtx.Done():
+						return
+					}
+				}
+				wc, werr := newClient()
+				if werr != nil {
+					return
+				}
+				_ = wc.Run(poolCtx, func(wCtx context.Context) error {
+					connPool.AddHomeClient(wc)
+					<-wCtx.Done()
+					return nil
+				})
+			}()
+		}
+
+		peer, perr := d.resolveDownloadPeer(runCtx, primaryClient.API(), req.Namespace, req.ChatID, req.ChatType)
 		if perr != nil {
 			return perr
 		}
 
-		tracker.Emit("准备下载", fmt.Sprintf("正在获取 %d 个媒体的最新文件位置…", len(req.Items)))
-		itemByID := make(map[int]takapp.NativeDownloadItem, len(req.Items))
-		msgIDs := make([]int, 0, len(req.Items))
-		for _, it := range req.Items {
+		tracker.Emit("准备下载", "正在获取首批媒体位置并恢复传输…")
+		itemByID := make(map[int]takapp.NativeDownloadItem, len(orderedItems))
+		msgIDs := make([]int, 0, len(orderedItems))
+		for _, it := range orderedItems {
 			itemByID[it.MsgID] = it
 			msgIDs = append(msgIDs, it.MsgID)
 		}
 
-		mediaMap, merr := fetchMediaLocations(runCtx, client.API(), peer, msgIDs, itemByID)
+		// Fetch ONLY the first small batch synchronously (~0.3s) so downloads begin
+		// immediately instead of waiting for hundreds of messages to be queried.
+		firstBatchSize := min(len(msgIDs), max(16, req.Concurrent*4))
+		firstMedia, merr := fetchMediaLocations(runCtx, primaryClient.API(), peer, msgIDs[:firstBatchSize], itemByID)
 		if merr != nil {
 			return merr
 		}
 
-		// Build work queue in message ID order.
-		queue := make([]*resolvedMediaFile, 0, len(msgIDs))
-		for _, id := range msgIDs {
-			if mf, ok := mediaMap[id]; ok && mf != nil && mf.Location != nil {
-				queue = append(queue, mf)
+		sampleDC := 0
+		for _, id := range msgIDs[:firstBatchSize] {
+			if mf := firstMedia[id]; mf != nil && mf.DCID > 0 {
+				sampleDC = mf.DCID
+				break
 			}
 		}
-		if len(queue) == 0 {
-			return nil
-		}
-
-		pool := newNativeDCPool(client, min(4, max(2, req.Concurrent)))
-		defer pool.Close()
-
-		// Bound total simultaneous upload.getFile RPCs in flight across all files
-		// so high Concurrent*Threads settings cannot overwhelm local proxy buffers
-		// or trigger Telegram FLOOD_WAIT connection stalls.
-		maxInFlight := min(12, max(4, req.Concurrent*req.Threads))
-		inFlightSem := make(chan struct{}, maxInFlight)
-
-		sampleDC := 0
-		if len(queue) > 0 {
-			sampleDC = queue[0].DCID
-		}
-		log.Printf("native-dl: start slug=%s chat=%d queue=%d homeDC=%d sampleDC=%d concurrent=%d threads=%d maxInFlight=%d hasProxy=%v",
-			req.Slug, req.ChatID, len(queue), pool.homeDC, sampleDC, req.Concurrent, req.Threads, maxInFlight, strings.TrimSpace(req.Proxy) != "")
+		log.Printf("native-dl: start slug=%s chat=%d totalItems=%d resumedFiles=%d homeDC=%d sampleDC=%d poolSize=%d concurrent=%d threads=%d setupMs=%d hasProxy=%v",
+			req.Slug, req.ChatID, len(msgIDs), len(resumedMap), homeDC, sampleDC, poolSize, req.Concurrent, req.Threads, time.Since(tStart).Milliseconds(), strings.TrimSpace(req.Proxy) != "")
 
 		// Background UI progress ticker (250 ms).
 		tickStop := make(chan struct{})
@@ -556,13 +871,53 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 			}
 		}()
 
-		jobs := make(chan *resolvedMediaFile, len(queue))
-		for _, mf := range queue {
-			jobs <- mf
-		}
-		close(jobs)
+		jobs := make(chan *resolvedMediaFile, 64)
+		var (
+			feedErrMu sync.Mutex
+			feedErr   error
+		)
+		go func() {
+			defer close(jobs)
+			for _, id := range msgIDs[:firstBatchSize] {
+				if mf, ok := firstMedia[id]; ok && mf != nil && mf.Location != nil {
+					select {
+					case jobs <- mf:
+					case <-runCtx.Done():
+						return
+					}
+				}
+			}
+			const streamBatch = 100
+			for start := firstBatchSize; start < len(msgIDs); start += streamBatch {
+				if runCtx.Err() != nil {
+					return
+				}
+				end := min(len(msgIDs), start+streamBatch)
+				batchIDs := msgIDs[start:end]
+				mediaMap, berr := fetchMediaLocations(runCtx, primaryClient.API(), peer, batchIDs, itemByID)
+				if berr != nil {
+					if runCtx.Err() == nil {
+						feedErrMu.Lock()
+						if feedErr == nil {
+							feedErr = berr
+						}
+						feedErrMu.Unlock()
+					}
+					return
+				}
+				for _, id := range batchIDs {
+					if mf, ok := mediaMap[id]; ok && mf != nil && mf.Location != nil {
+						select {
+						case jobs <- mf:
+						case <-runCtx.Done():
+							return
+						}
+					}
+				}
+			}
+		}()
 
-		workers := max(1, min(req.Concurrent, len(queue)))
+		workers := max(1, min(req.Concurrent, len(msgIDs)))
 		var (
 			wg        sync.WaitGroup
 			errMu     sync.Mutex
@@ -578,7 +933,7 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 					if runCtx.Err() != nil {
 						return
 					}
-					if ferr := downloadSingleMediaFile(runCtx, client.API(), pool, inFlightSem, peer, req, cacheDir, mf, itemByID[mf.MsgID], tracker); ferr != nil {
+					if ferr := downloadSingleMediaFile(runCtx, primaryClient.API(), connPool, peer, req, cacheDir, mf, itemByID[mf.MsgID], tracker); ferr != nil {
 						if runCtx.Err() != nil || errors.Is(ferr, context.Canceled) {
 							return
 						}
@@ -600,8 +955,14 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 		if runCtx.Err() != nil {
 			return context.Canceled
 		}
+		feedErrMu.Lock()
+		fErr := feedErr
+		feedErrMu.Unlock()
 		if len(failedIDs) > 0 {
 			return fmt.Errorf("内置下载引擎有 %d 个媒体下载失败（Message ID %s）：%v", len(failedIDs), strings.Join(failedIDs, ", "), firstErr)
+		}
+		if fErr != nil {
+			return fmt.Errorf("获取后续媒体位置失败：%w", fErr)
 		}
 		tracker.Emit("已完成", "全部媒体已完成分块下载并校验写入")
 		return nil
@@ -617,18 +978,38 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 	if chatID == 0 {
 		return nil, takapp.ErrNativeDownloadFallback
 	}
+	cacheKey := fmt.Sprintf("%s:%d", ns, chatID)
+	d.peerMu.Lock()
+	if cached, ok := d.peerCache[cacheKey]; ok && cached != nil {
+		d.peerMu.Unlock()
+		return cached, nil
+	}
+	d.peerMu.Unlock()
+
+	cachePeer := func(p tg.InputPeerClass) tg.InputPeerClass {
+		if p != nil {
+			d.peerMu.Lock()
+			if d.peerCache == nil {
+				d.peerCache = make(map[string]tg.InputPeerClass)
+			}
+			d.peerCache[cacheKey] = p
+			d.peerMu.Unlock()
+		}
+		return p
+	}
+
 	// 1. Fast path: check in-memory and cached online chats for AccessHash.
 	if d.online != nil {
 		if c, ok := d.online.ChatByID(chatID); ok {
 			if p := peerInputFromChat(c); p != nil {
-				return p, nil
+				return cachePeer(p), nil
 			}
 		}
 		if cached := d.online.Cached(ns); cached != nil {
 			for _, c := range cached.Chats {
 				if c.ID == chatID {
 					if p := peerInputFromChat(c); p != nil {
-						return p, nil
+						return cachePeer(p), nil
 					}
 				}
 			}
@@ -654,7 +1035,7 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 			}
 			if dto.ID == chatID {
 				if p := peerInputFromChat(dto); p != nil {
-					return p, nil
+					return cachePeer(p), nil
 				}
 			}
 		}
@@ -667,7 +1048,7 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 
 	// 3. Basic group fallback (small legacy groups have no access hash).
 	if strings.EqualFold(chatType, "private_group") {
-		return &tg.InputPeerChat{ChatID: chatID}, nil
+		return cachePeer(&tg.InputPeerChat{ChatID: chatID}), nil
 	}
 	return nil, takapp.ErrNativeDownloadFallback
 }
@@ -923,8 +1304,7 @@ func extFromMime(mt string) string {
 func downloadSingleMediaFile(
 	ctx context.Context,
 	mainAPI *tg.Client,
-	pool *nativeDCPool,
-	inFlightSem chan struct{},
+	pool *nativeConnPool,
 	peer tg.InputPeerClass,
 	req takapp.NativeDownloadRequest,
 	cacheDir string,
@@ -993,14 +1373,14 @@ func downloadSingleMediaFile(
 
 	fetchChunk := func(chunkCtx context.Context, offset int64, limit int) ([]byte, error) {
 		maxAttempts := max(4, min(6, req.MaxRetries+2))
-		chunkTimeout := 25 * time.Second
+		chunkTimeout := 20 * time.Second
 		if req.StallSec > 0 {
 			sec := req.StallSec / 2
 			if sec < 15 {
 				sec = 15
 			}
-			if sec > 30 {
-				sec = 30
+			if sec > 25 {
+				sec = 25
 			}
 			chunkTimeout = time.Duration(sec) * time.Second
 		}
@@ -1011,28 +1391,21 @@ func downloadSingleMediaFile(
 				return nil, chunkCtx.Err()
 			}
 			loc, dc := getLocDC()
-			api, gen, aerr := pool.API(chunkCtx, dc)
+			lease, aerr := pool.Acquire(chunkCtx, dc)
 			if aerr != nil {
 				lastErr = aerr
-				log.Printf("native-dl: msg=%d dc=%d offset=%d attempt=%d pool.API err: %v", mf.MsgID, dc, offset, attempt+1, aerr)
+				log.Printf("native-dl: msg=%d dc=%d offset=%d attempt=%d pool.Acquire err: %v", mf.MsgID, dc, offset, attempt+1, aerr)
 				tracker.SetDetail(fmt.Sprintf("DC %d 连接重试（%d/%d）：%v", dc, attempt+1, maxAttempts, aerr))
 				select {
-				case <-time.After(time.Duration(min(5, attempt+1)) * time.Second):
+				case <-time.After(time.Duration(min(4, attempt+1)) * time.Second):
 					continue
 				case <-chunkCtx.Done():
 					return nil, chunkCtx.Err()
 				}
 			}
 
-			if inFlightSem != nil {
-				select {
-				case inFlightSem <- struct{}{}:
-				case <-chunkCtx.Done():
-					return nil, chunkCtx.Err()
-				}
-			}
 			reqCtx, cancel := context.WithTimeout(chunkCtx, chunkTimeout)
-			res, uerr := api.UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
+			res, uerr := lease.api.UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
 				Precise:      true,
 				CDNSupported: false,
 				Location:     loc,
@@ -1040,12 +1413,10 @@ func downloadSingleMediaFile(
 				Limit:        limit,
 			})
 			cancel()
-			if inFlightSem != nil {
-				<-inFlightSem
-			}
 
 			if uerr == nil {
-				pool.ReportSuccess(dc, gen)
+				lease.ReportSuccess()
+				lease.Release()
 				switch f := res.(type) {
 				case *tg.UploadFile:
 					return f.Bytes, nil
@@ -1057,14 +1428,16 @@ func downloadSingleMediaFile(
 				}
 			}
 			lastErr = uerr
-			log.Printf("native-dl: msg=%d dc=%d gen=%d offset=%d attempt=%d/%d upload.getFile err: %v",
-				mf.MsgID, dc, gen, offset, attempt+1, maxAttempts, uerr)
+			isTimeoutLike := errors.Is(uerr, context.DeadlineExceeded) || strings.Contains(uerr.Error(), "retryUntilAck")
+			if isTimeoutLike {
+				lease.ReportTimeout()
+			}
+			lease.Release()
+			log.Printf("native-dl: msg=%d dc=%d slot=%d offset=%d attempt=%d/%d upload.getFile err: %v",
+				mf.MsgID, dc, lease.slotID, offset, attempt+1, maxAttempts, uerr)
 
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
-			}
-			if errors.Is(uerr, context.DeadlineExceeded) {
-				pool.ReportTimeout(dc, gen)
 			}
 			// Handle FILE_MIGRATE_X transparently.
 			if rpcErr, ok := tgerr.As(uerr); ok {
@@ -1092,7 +1465,7 @@ func downloadSingleMediaFile(
 			}
 
 			tracker.SetDetail(fmt.Sprintf("分块重试中（msg %d · DC %d · %d/%d）：%v", mf.MsgID, dc, attempt+1, maxAttempts, uerr))
-			backoff := time.Duration(min(6, 1<<uint(min(attempt, 3)))) * time.Second
+			backoff := time.Duration(min(5, 1<<uint(min(attempt, 2)))) * time.Second
 			select {
 			case <-time.After(backoff):
 			case <-chunkCtx.Done():
@@ -1201,7 +1574,9 @@ func downloadSingleMediaFile(
 		} else {
 			_ = pf.CloseAndDiscard()
 		}
-		tracker.AbortFile(mf.MsgID, doneNow)
+		// Keep active snapshot intact on user pause/cancel so the UI displays the
+		// exact paused files with yellow paused progress bars.
+		tracker.AbortFile(mf.MsgID, doneNow, ctx.Err() != nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1212,7 +1587,7 @@ func downloadSingleMediaFile(
 	tracker.SetFileStage(mf.MsgID, "正在写入档案库")
 	if _, err := pf.CommitToMediaDir(ctx, req.MediaDir, finalName); err != nil {
 		_ = pf.ClosePreserve()
-		tracker.AbortFile(mf.MsgID, pf.DoneBytes())
+		tracker.AbortFile(mf.MsgID, pf.DoneBytes(), ctx.Err() != nil)
 		return err
 	}
 	tracker.FinishFile(mf.MsgID, pf.DoneBytes())
