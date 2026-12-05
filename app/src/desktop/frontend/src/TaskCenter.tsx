@@ -426,6 +426,26 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
           ))}
         </div>
         <div className="speed-plot" onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
+          {geometry.gaps.map((g, idx) => {
+            const widthPct = Math.max(0.25, g.x2 - g.x1);
+            const showDuration = widthPct >= 18;
+            const showPill = widthPct >= 8;
+            return (
+              <div
+                key={`pause-band-${idx}`}
+                className="speed-pause-band"
+                style={{ left: `${g.x1}%`, width: `${widthPct}%` }}
+                aria-hidden="true"
+              >
+                {showPill && (
+                  <span className="speed-pause-pill">
+                    <Pause size={10} />
+                    <span>{showDuration ? `已暂停 · ${duration(g.endAt - g.startAt)}` : "已暂停"}</span>
+                  </span>
+                )}
+              </div>
+            );
+          })}
           <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="历史下载速度曲线">
             <defs>
               <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -1551,9 +1571,38 @@ export function TasksPage({
     document.querySelector<HTMLElement>(".scroll")?.scrollTo({ top: 0 });
   }, [active?.id]);
 
+  // Instant sync whenever the global task list poll observes a state or progress
+  // transition (e.g. clicking "继续本轮" on a Sync Plan while viewing a paused task).
+  const liveSummary = active ? tasks.find((t) => t.id === active.id) : undefined;
+  useEffect(() => {
+    if (!active || !liveSummary) return;
+    if (
+      liveSummary.state === active.state &&
+      liveSummary.done === active.done &&
+      liveSummary.detail === active.detail &&
+      liveSummary.retryCount === active.retryCount
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const version = selection.current;
+    call<TaskDetail>("taskDetail", { id: active.id })
+      .then((detail) => {
+        if (!cancelled && selection.current === version) {
+          setActive((current) => current && current.id === detail.id ? detail : current);
+        }
+      })
+      .catch(() => { /* Next scheduled poll will catch up. */ });
+    return () => { cancelled = true; };
+  }, [active?.id, active?.state, active?.done, active?.detail, active?.retryCount, liveSummary?.state, liveSummary?.done, liveSummary?.detail, liveSummary?.retryCount]);
+
   useEffect(() => {
     if (!active) return;
-    const live = active.state === "running" || (active.kind === "online-update-batch" && (active.state === "paused" || active.state === "stopped"));
+    const live =
+      active.state === "running" ||
+      active.state === "paused" ||
+      active.state === "retrying" ||
+      (active.kind === "online-update-batch" && active.state === "stopped");
     if (!live) return;
     let cancelled = false;
     let timer: number;
@@ -1562,7 +1611,7 @@ export function TasksPage({
         const detail = await call<TaskDetail>("taskDetail", { id: active.id });
         if (!cancelled && selection.current === selectionVersion) setActive((current) => current && current.id === detail.id ? detail : current);
       } catch { /* Keep the current snapshot until the next poll. */ }
-      if (!cancelled && selection.current === selectionVersion) timer = window.setTimeout(poll, active.state === "running" ? 1000 : 1800);
+      if (!cancelled && selection.current === selectionVersion) timer = window.setTimeout(poll, active.state === "running" ? 1000 : 1500);
     };
     timer = window.setTimeout(poll, active.state === "running" ? 1000 : 800);
     return () => {
@@ -1572,7 +1621,9 @@ export function TasksPage({
   }, [active?.id, active?.state, active?.kind, selectionVersion]);
 
   useEffect(() => {
-    if (!modalTask || modalTask.state !== "running") return;
+    if (!modalTask) return;
+    const modalLive = modalTask.state === "running" || modalTask.state === "paused" || modalTask.state === "retrying";
+    if (!modalLive) return;
     let cancelled = false;
     let timer: number;
     const poll = async () => {
@@ -1580,7 +1631,7 @@ export function TasksPage({
         const detail = await call<TaskDetail>("taskDetail", { id: modalTask.id });
         if (!cancelled && selection.current === selectionVersion) setModalTask((current) => current && current.id === detail.id ? detail : current);
       } catch { /* Keep the current snapshot until the next poll. */ }
-      if (!cancelled && selection.current === selectionVersion) timer = window.setTimeout(poll, 800);
+      if (!cancelled && selection.current === selectionVersion) timer = window.setTimeout(poll, modalTask.state === "running" ? 800 : 1500);
     };
     timer = window.setTimeout(poll, 800);
     return () => {
