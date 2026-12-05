@@ -262,7 +262,7 @@ function allocateBytes(total: number, weights: number[]): number[] {
 
 function TaskSpeedChart({ task }: { task: TaskDetail }) {
   const samples = task.series ?? [];
-  const [hover, setHover] = useState<number | null>(null);
+  const [hover, setHover] = useState<{ kind: "sample"; index: number } | { kind: "pause"; x: number; at: number; startAt: number; endAt: number } | null>(null);
   const ceilingRef = useRef<{ taskId: string; value: number }>({ taskId: task.id, value: 0 });
   const gradId = useMemo(() => `taskSpeedGrad-${task.id.replace(/[^a-zA-Z0-9_-]/g, "") || "cur"}`, [task.id]);
 
@@ -303,6 +303,53 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
     const nowPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.now) }));
     const avgPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.avg) }));
 
+    // Break the curve across pause / idle gaps (>= 12s without samples) so
+    // paused periods show 0 / empty instead of a false interpolated slope.
+    const PAUSE_GAP_MS = 12_000;
+    const segments: Array<{
+      nowLine: string;
+      nowArea: string;
+      avgLine: string;
+      singleNow?: { x: number; y: number };
+      singleAvg?: { x: number; y: number };
+    }> = [];
+    const gaps: Array<{ x1: number; x2: number; startAt: number; endAt: number }> = [];
+
+    let segStart = 0;
+    const pushSegment = (start: number, end: number) => {
+      const sn = nowPts.slice(start, end);
+      const sa = avgPts.slice(start, end);
+      if (sn.length >= 2) {
+        segments.push({
+          nowLine: buildSmoothLinePath(sn, 0, 100),
+          nowArea: buildSmoothAreaPath(sn, 100, 0, 100),
+          avgLine: buildSmoothLinePath(sa, 0, 100),
+        });
+      } else if (sn.length === 1) {
+        segments.push({
+          nowLine: "",
+          nowArea: "",
+          avgLine: "",
+          singleNow: sn[0],
+          singleAvg: sa[0],
+        });
+      }
+    };
+
+    for (let i = 1; i < samples.length; i++) {
+      if (monotonicTime && samples[i].at - samples[i - 1].at >= PAUSE_GAP_MS) {
+        pushSegment(segStart, i);
+        gaps.push({
+          x1: xs[i - 1],
+          x2: xs[i],
+          startAt: samples[i - 1].at,
+          endAt: samples[i].at,
+        });
+        segStart = i;
+      }
+    }
+    pushSegment(segStart, samples.length);
+
     return {
       max,
       first,
@@ -310,9 +357,8 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
       xs,
       nowPts,
       avgPts,
-      nowLine: buildSmoothLinePath(nowPts, 0, 100),
-      nowArea: buildSmoothAreaPath(nowPts, 100, 0, 100),
-      avgLine: buildSmoothLinePath(avgPts, 0, 100),
+      segments,
+      gaps,
     };
   }, [samples, task.id, task.startedAt, task.finishedAt, task.state]);
 
@@ -325,6 +371,14 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
     const targetX = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
+    for (const gap of geometry.gaps) {
+      const pad = Math.min(0.8, (gap.x2 - gap.x1) * 0.15);
+      if (targetX > gap.x1 + pad && targetX < gap.x2 - pad) {
+        const at = geometry.first + geometry.span * (targetX / 100);
+        setHover({ kind: "pause", x: targetX, at, startAt: gap.startAt, endAt: gap.endAt });
+        return;
+      }
+    }
     let best = 0;
     let bestDiff = Infinity;
     for (let i = 0; i < geometry.xs.length; i++) {
@@ -334,13 +388,17 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
         best = i;
       }
     }
-    setHover(best);
+    setHover({ kind: "sample", index: best });
   };
-  const hovering = hover !== null && samples[hover] ? samples[hover] : null;
-  const hoverX = hover !== null ? geometry.xs[hover] : 0;
-  const hoverNowY = hover !== null ? geometry.nowPts[hover]?.y ?? 100 : 100;
-  const hoverAvgY = hover !== null ? geometry.avgPts[hover]?.y ?? 100 : 100;
-  const hoverTime = hovering ? (hovering.at || geometry.first + geometry.span * (hoverX / 100)) : 0;
+  const hoveringSample = hover?.kind === "sample" && samples[hover.index] ? samples[hover.index] : null;
+  const hoverX = hover?.kind === "sample" ? geometry.xs[hover.index] : hover?.kind === "pause" ? hover.x : 0;
+  const hoverNowY = hover?.kind === "sample" ? geometry.nowPts[hover.index]?.y ?? 100 : 100;
+  const hoverAvgY = hover?.kind === "sample" ? geometry.avgPts[hover.index]?.y ?? 100 : 100;
+  const hoverTime = hoveringSample
+    ? (hoveringSample.at || geometry.first + geometry.span * (hoverX / 100))
+    : hover?.kind === "pause"
+      ? hover.at
+      : 0;
   const tipPosition = hoverX > 68 ? "flip" : hoverX < 28 ? "start" : "";
 
   return (
@@ -359,13 +417,36 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
                 <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
               </linearGradient>
             </defs>
+            {geometry.gaps.map((g, idx) => (
+              <rect
+                key={`gap-${idx}`}
+                className="speed-pause-gap"
+                x={g.x1}
+                y="0"
+                width={Math.max(0.2, g.x2 - g.x1)}
+                height="100"
+              />
+            ))}
             {ticks.map((f) => (
               <line key={f} className="grid" x1="0" x2="100" y1={(1 - f) * 100} y2={(1 - f) * 100} vectorEffect="non-scaling-stroke" />
             ))}
-            {geometry.nowArea && <path className="now-area" d={geometry.nowArea} fill={`url(#${gradId})`} />}
-            {geometry.avgLine && <path className="avg" d={geometry.avgLine} vectorEffect="non-scaling-stroke" />}
-            {geometry.nowLine && <path className="now" d={geometry.nowLine} vectorEffect="non-scaling-stroke" />}
+            {geometry.segments.map((seg, idx) => (
+              <g key={`seg-${idx}`}>
+                {seg.nowArea && <path className="now-area" d={seg.nowArea} fill={`url(#${gradId})`} />}
+                {seg.avgLine && <path className="avg" d={seg.avgLine} vectorEffect="non-scaling-stroke" />}
+                {seg.nowLine && <path className="now" d={seg.nowLine} vectorEffect="non-scaling-stroke" />}
+              </g>
+            ))}
           </svg>
+          {geometry.segments.map((seg, idx) =>
+            seg.singleNow ? (
+              <div
+                key={`single-${idx}`}
+                className="speed-point now"
+                style={{ left: `${seg.singleNow.x}%`, top: `${seg.singleNow.y}%` }}
+              />
+            ) : null
+          )}
           <div className="speed-x-axis" aria-hidden="true">
             {ticks.map((f, index) => (
               <span
@@ -377,15 +458,25 @@ function TaskSpeedChart({ task }: { task: TaskDetail }) {
               </span>
             ))}
           </div>
-          {hovering && (
+          {hoveringSample && (
             <>
               <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
               <div className="speed-point now" style={{ left: `${hoverX}%`, top: `${hoverNowY}%` }} />
               <div className="speed-point avg" style={{ left: `${hoverX}%`, top: `${hoverAvgY}%` }} />
               <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
                 <b>{clockText(hoverTime)}</b>
-                <span><i className="now" /> 实时 <em>{rate(hovering.now)}</em></span>
-                <span><i className="avg" /> 平均 <em>{rate(hovering.avg)}</em></span>
+                <span><i className="now" /> 实时 <em>{rate(hoveringSample.now)}</em></span>
+                <span><i className="avg" /> 平均 <em>{rate(hoveringSample.avg)}</em></span>
+              </div>
+            </>
+          )}
+          {hover?.kind === "pause" && (
+            <>
+              <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
+              <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
+                <b>{clockText(hoverTime)}</b>
+                <span>暂停 / 无采样 <em>0 B/s</em></span>
+                <span className="speed-tip-muted">间隔 {duration(hover.endAt - hover.startAt)}</span>
               </div>
             </>
           )}

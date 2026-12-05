@@ -142,7 +142,15 @@ export function Select({
           className="ui-select-menu portal"
           role="listbox"
           aria-label={ariaLabel}
-          style={{ left: position.left, top: position.top, width: position.width, maxHeight: position.maxHeight, transform: position.upward ? "translateY(-100%)" : undefined }}
+          style={{
+            left: position.left,
+            top: position.top,
+            minWidth: position.width,
+            width: "max-content",
+            maxWidth: "min(360px, calc(100vw - 24px))",
+            maxHeight: position.maxHeight,
+            transform: position.upward ? "translateY(-100%)" : undefined,
+          }}
         >
           {options.map((o, i) => (
             <li

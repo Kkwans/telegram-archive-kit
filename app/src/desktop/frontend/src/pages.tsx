@@ -2,7 +2,9 @@ import { Fragment, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, 
 import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
+  ArrowDownWideNarrow,
   ArrowRight,
+  ArrowUpNarrowWide,
   ArrowUpRight,
   AtSign,
   Bookmark,
@@ -39,7 +41,6 @@ import {
   Save,
   Search,
   Send,
-  SlidersHorizontal,
   Film,
   FileText,
   Images,
@@ -1462,25 +1463,75 @@ export function MediaGallery({ ctx, chat, onSummary }: {
         <div className="media-title">
           <h3><Images size={14} /> 媒体与文件</h3>
           <span className="meta">{summary ? `共 ${(summary.total - summary.files).toLocaleString()} 个媒体 · ${summary.files.toLocaleString()} 个文件` : "正在读取…"}</span>
-          <button ref={toolsButton} className={"icon-btn media-options-button" + (searchText.trim() ? " has-query" : "")}
-            aria-label="媒体浏览选项" aria-haspopup="dialog" aria-expanded={toolsOpen}
-            data-tip={searchText.trim() ? "媒体浏览选项 · 已启用搜索" : "媒体浏览选项"} onClick={() => setToolsOpen((open) => !open)}>
-            <SlidersHorizontal size={13} />
-          </button>
         </div>
         <div className="media-tools">
-          <div className="media-sort">
-            <Select ariaLabel="媒体排序" value={sort} onChange={(value) => { setPage(1); setSort(value as MediaSortKey); }} options={[
-              { value: "newest", label: "发送时间 · 最新在前" },
-              { value: "oldest", label: "发送时间 · 最早在前" },
-              { value: "size-desc", label: "文件大小 · 从大到小" },
-              { value: "size-asc", label: "文件大小 · 从小到大" },
-              { value: "duration-desc", label: "视频时长 · 从长到短" },
-              { value: "duration-asc", label: "视频时长 · 从短到长" },
-              { value: "name-asc", label: "文件名 · A → Z" },
-              { value: "name-desc", label: "文件名 · Z → A" },
-            ]} />
-          </div>
+          <button
+            ref={toolsButton}
+            type="button"
+            className={"btn sm ghost media-options-button" + (searchText.trim() ? " has-query" : "")}
+            aria-label="搜索媒体与文件"
+            aria-haspopup="dialog"
+            aria-expanded={toolsOpen}
+            data-tip={searchText.trim() ? `已搜索「${searchText.trim()}」· 点击修改或重新核对` : "搜索文件名或重新核对媒体"}
+            onClick={() => setToolsOpen((open) => !open)}
+          >
+            <Search size={13} />
+            <span>{searchText.trim() ? "已筛选" : "搜索"}</span>
+          </button>
+          {(() => {
+            const sortField: "time" | "size" | "duration" | "name" =
+              sort === "newest" || sort === "oldest" ? "time"
+              : sort === "size-desc" || sort === "size-asc" ? "size"
+              : sort === "duration-desc" || sort === "duration-asc" ? "duration"
+              : "name";
+            const sortDesc =
+              sort === "newest" || sort === "size-desc" || sort === "duration-desc" || sort === "name-desc";
+            const toSortKey = (field: typeof sortField, desc: boolean): MediaSortKey => {
+              if (field === "time") return desc ? "newest" : "oldest";
+              if (field === "size") return desc ? "size-desc" : "size-asc";
+              if (field === "duration") return desc ? "duration-desc" : "duration-asc";
+              return desc ? "name-desc" : "name-asc";
+            };
+            const dirTip =
+              sortField === "time" ? (sortDesc ? "当前：最新在前（点击切为最早在前）" : "当前：最早在前（点击切为最新在前）")
+              : sortField === "size" ? (sortDesc ? "当前：从大到小（点击切为从小到大）" : "当前：从小到大（点击切为从大到小）")
+              : sortField === "duration" ? (sortDesc ? "当前：从长到短（点击切为从短到长）" : "当前：从短到长（点击切为从长到短）")
+              : (sortDesc ? "当前：Z → A（点击切为 A → Z）" : "当前：A → Z（点击切为 Z → A）");
+            return (
+              <div className="media-sort-group">
+                <div className="media-sort">
+                  <Select
+                    ariaLabel="排序依据"
+                    value={sortField}
+                    onChange={(value) => {
+                      const nextField = value as typeof sortField;
+                      setPage(1);
+                      setSort(toSortKey(nextField, nextField === "name" ? false : true));
+                    }}
+                    options={[
+                      { value: "time", label: "发送时间" },
+                      { value: "size", label: "文件大小" },
+                      { value: "duration", label: "视频时长" },
+                      { value: "name", label: "文件名称" },
+                    ]}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn sm ghost media-sort-dir"
+                  aria-label={sortDesc ? "降序，点击切换升序" : "升序，点击切换降序"}
+                  data-tip={dirTip}
+                  onClick={() => {
+                    setPage(1);
+                    setSort(toSortKey(sortField, !sortDesc));
+                  }}
+                >
+                  {sortDesc ? <ArrowDownWideNarrow size={13} /> : <ArrowUpNarrowWide size={13} />}
+                  <span>{sortDesc ? "降序" : "升序"}</span>
+                </button>
+              </div>
+            );
+          })()}
           <div className="media-size" role="group" aria-label="预览图大小">
             {[["sm", "小"], ["md", "中"], ["lg", "大"], ["xl", "超大"]].map(([key, label]) => (
               <button key={key} className={size === key ? "on" : ""} onClick={() => setSize(key as typeof size)}>{label}</button>
