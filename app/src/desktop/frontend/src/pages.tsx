@@ -1460,9 +1460,16 @@ export function MediaGallery({ ctx, chat, onSummary }: {
   return (
     <section className="panel media-gallery" data-effective-policy={performanceMode ? "performance" : "experience"} data-browse-policy={policy}>
       <div className="panel-head media-head">
-        <div className="media-title">
-          <h3><Images size={14} /> 媒体与文件</h3>
-          <span className="meta">{summary ? `共 ${(summary.total - summary.files).toLocaleString()} 个媒体 · ${summary.files.toLocaleString()} 个文件` : "正在读取…"}</span>
+        <div className="tabs media-tabs" role="tablist" aria-label="媒体筛选">
+          {MEDIA_FILTERS.map((f) => {
+            const count = !summary ? null : f.key === "all" ? summary.total : f.key === "image" ? summary.images :
+              f.key === "video" ? summary.videos : f.key === "audio" ? summary.audio : summary.files;
+            return <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? "on" : ""}
+              onClick={() => { setPage(1); setFilter(f.key); }}>
+              <span>{f.label}</span>
+              <span className="tab-count">{count === null ? "—" : count.toLocaleString()}</span>
+            </button>;
+          })}
         </div>
         <div className="media-tools">
           <button
@@ -1478,6 +1485,7 @@ export function MediaGallery({ ctx, chat, onSummary }: {
             <Search size={13} />
             <span>{searchText.trim() ? "已筛选" : "搜索"}</span>
           </button>
+          <span className="media-tools-sep" aria-hidden="true" />
           {(() => {
             const sortField: "time" | "size" | "duration" | "name" =
               sort === "newest" || sort === "oldest" ? "time"
@@ -1498,7 +1506,7 @@ export function MediaGallery({ ctx, chat, onSummary }: {
               : sortField === "duration" ? (sortDesc ? "当前：从长到短（点击切为从短到长）" : "当前：从短到长（点击切为从长到短）")
               : (sortDesc ? "当前：Z → A（点击切为 A → Z）" : "当前：A → Z（点击切为 Z → A）");
             return (
-              <div className="media-sort-group">
+              <div className="media-sort-group" role="group" aria-label="排序方式">
                 <div className="media-sort">
                   <Select
                     ariaLabel="排序依据"
@@ -1532,20 +1540,11 @@ export function MediaGallery({ ctx, chat, onSummary }: {
               </div>
             );
           })()}
+          <span className="media-tools-sep" aria-hidden="true" />
           <div className="media-size" role="group" aria-label="预览图大小">
             {[["sm", "小"], ["md", "中"], ["lg", "大"], ["xl", "超大"]].map(([key, label]) => (
-              <button key={key} className={size === key ? "on" : ""} onClick={() => setSize(key as typeof size)}>{label}</button>
+              <button key={key} type="button" className={size === key ? "on" : ""} onClick={() => setSize(key as typeof size)}>{label}</button>
             ))}
-          </div>
-          <div className="tabs media-tabs" role="tablist" aria-label="媒体筛选">
-            {MEDIA_FILTERS.map((f) => {
-              const count = !summary ? null : f.key === "all" ? summary.total : f.key === "image" ? summary.images :
-                f.key === "video" ? summary.videos : f.key === "audio" ? summary.audio : summary.files;
-              return <button key={f.key} role="tab" aria-selected={filter === f.key} className={filter === f.key ? "on" : ""}
-                onClick={() => { setPage(1); setFilter(f.key); }}>
-                {f.label}<span className="tab-count">{count === null ? "—" : count.toLocaleString()}</span>
-              </button>;
-            })}
           </div>
         </div>
       </div>
