@@ -1070,7 +1070,7 @@ export default function App() {
                       )}
                     </strong>
                     {proxySummary?.running ? (
-                      <span className="side-proxy-rates" aria-label="实时上下行速率">
+                      <span className="side-proxy-rates" aria-label="实时速率与延迟">
                         <span className="rate-dl">
                           <ArrowDown size={11} aria-hidden="true" />
                           <span>{fmtSideRate(proxySummary.downBps)}</span>
@@ -1079,6 +1079,12 @@ export default function App() {
                           <ArrowUp size={11} aria-hidden="true" />
                           <span>{fmtSideRate(proxySummary.upBps)}</span>
                         </span>
+                        {(() => {
+                          const d = proxySummary.delay ?? 0;
+                          const tone = d < 0 ? "bad" : d === 0 ? "idle" : d < 220 ? "ok" : d < 520 ? "warn" : "bad";
+                          const text = d > 0 ? `${d} ms` : d < 0 ? "超时" : "—";
+                          return <span className={`side-proxy-delay tone-${tone}`}>{text}</span>;
+                        })()}
                       </span>
                     ) : (
                       <small>点击配置订阅与节点</small>

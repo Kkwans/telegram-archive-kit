@@ -112,6 +112,18 @@ type mihomoRuntimeOptions struct {
 	StrategyGroup    string
 	PreferredNode    string
 	FailoverInterval int
+	DelayTestURL     string
+}
+
+func normalizeDelayTestURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return defaultProxyHealthURL
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return defaultProxyHealthURL
+	}
+	return u
 }
 
 type parsedClashSummary struct {
@@ -331,7 +343,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		}
 		activeEdges[gName] = nodes
 		gType := normalizeProxyStrategy(cg.Type)
-		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval, true)
+		gm := buildMihomoGroupMap(gName, gType, nodes, cg.Interval, true, opts.DelayTestURL)
 		injectedGroups = append(injectedGroups, gm)
 		customNames[gName] = true
 	}
@@ -344,7 +356,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 			continue
 		}
 		if ov, hasOv := opts.GroupOverrides[gName]; hasOv && strings.TrimSpace(ov.Type) != "" {
-			applyUpstreamGroupOverride(g, ov)
+			applyUpstreamGroupOverride(g, ov, opts.DelayTestURL)
 		} else {
 			// Keep upstream auto-probe groups lazy so unused groups do not fire
 			// continuous background health-check storms across all subscription nodes.
@@ -380,6 +392,7 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 				candidates,
 				opts.FailoverInterval,
 				false,
+				opts.DelayTestURL,
 			))
 		}
 	}
@@ -446,14 +459,14 @@ func filterValidProxyNodes(nodes []string, validLeafSet map[string]bool) []strin
 	return out
 }
 
-func buildMihomoGroupMap(name, gType string, nodes []string, interval int, lazy bool) map[string]any {
+func buildMihomoGroupMap(name, gType string, nodes []string, interval int, lazy bool, testURL string) map[string]any {
 	gm := map[string]any{
 		"name":    name,
 		"type":    gType,
 		"proxies": nodes,
 	}
 	if gType != "select" {
-		gm["url"] = defaultProxyHealthURL
+		gm["url"] = normalizeDelayTestURL(testURL)
 		gm["interval"] = normalizeFailoverInterval(interval, gType)
 		gm["timeout"] = 5000
 		gm["lazy"] = lazy
@@ -480,9 +493,10 @@ func markUpstreamAutoGroupLazy(g any) {
 	}
 }
 
-func applyUpstreamGroupOverride(g any, ov ProxyGroupOverride) {
+func applyUpstreamGroupOverride(g any, ov ProxyGroupOverride, testURL string) {
 	gType := normalizeProxyStrategy(ov.Type)
 	interval := normalizeFailoverInterval(ov.Interval, gType)
+	healthURL := normalizeDelayTestURL(testURL)
 	apply := func(set func(string, any), del func(string), get func(string) string) {
 		set("type", gType)
 		if gType == "select" {
@@ -491,8 +505,8 @@ func applyUpstreamGroupOverride(g any, ov ProxyGroupOverride) {
 			}
 			return
 		}
-		if strings.TrimSpace(get("url")) == "" {
-			set("url", defaultProxyHealthURL)
+		if strings.TrimSpace(testURL) != "" || strings.TrimSpace(get("url")) == "" {
+			set("url", healthURL)
 		}
 		set("interval", interval)
 		set("timeout", 5000)

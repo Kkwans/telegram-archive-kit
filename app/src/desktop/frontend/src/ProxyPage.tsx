@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
@@ -24,6 +25,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Settings2,
   ShieldCheck,
   Shuffle,
   SlidersHorizontal,
@@ -89,6 +91,47 @@ const FAILOVER_INTERVAL_OPTIONS = [
   { value: "30", label: "30 秒" },
   { value: "60", label: "60 秒" },
   { value: "120", label: "120 秒" },
+];
+
+const DELAY_TEST_URL_PRESETS: Array<{ value: string; label: string; desc: string }> = [
+  {
+    value: "https://www.gstatic.com/generate_204",
+    label: "Google 204（推荐 · Clash / Mihomo 默认）",
+    desc: "全球 Anycast 节点覆盖广，零字节 204 响应，行业通用最稳定",
+  },
+  {
+    value: "https://cp.cloudflare.com/generate_204",
+    label: "Cloudflare 204",
+    desc: "Cloudflare 边缘节点 204 检测，适合测亚太/欧美低延迟线路",
+  },
+  {
+    value: "https://connectivitycheck.gstatic.com/generate_204",
+    label: "Android 连通性 204",
+    desc: "Google 专门用于系统连通性探测的 204 端点",
+  },
+  {
+    value: "https://captive.apple.com/hotspot-detect.html",
+    label: "Apple 连通性检测",
+    desc: "苹果官方极轻量检测页，适合非 Google 路由参考",
+  },
+  {
+    value: "https://api.telegram.org",
+    label: "Telegram API 直达测速",
+    desc: "直测 Telegram 服务器往返延迟，最贴近 TAK 归档下载实际体验",
+  },
+  {
+    value: "__custom__",
+    label: "自定义测试地址…",
+    desc: "手动填写任意 http:// 或 https:// 测速 URL",
+  },
+];
+
+const DELAY_AUTO_INTERVAL_OPTIONS = [
+  { value: "0", label: "关闭（仅手动测延迟）" },
+  { value: "15", label: "每 15 秒" },
+  { value: "30", label: "每 30 秒（推荐）" },
+  { value: "60", label: "每 60 秒" },
+  { value: "120", label: "每 120 秒" },
 ];
 
 function strategyLabel(mode?: string): string {
@@ -314,24 +357,52 @@ function GroupIconPicker({
 }) {
   const [open, setOpen] = useState(false);
   const [cat, setCat] = useState<"common" | "flags" | "network" | "scene">("common");
-  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  const updatePos = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const popW = 296;
+    const popH = 248;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow >= popH + 10 ? rect.bottom + 6 : Math.max(12, rect.top - popH - 6);
+    setPos({ top, left });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
+    updatePos();
     const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
+    document.addEventListener("mousedown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", updatePos);
+    return () => {
+      document.removeEventListener("mousedown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", updatePos);
+    };
+  }, [open, updatePos]);
 
   const activeCat = GROUP_ICON_TABS.find((t) => t.id === cat) || GROUP_ICON_TABS[0];
 
   return (
-    <div className="proxy-icon-picker" ref={wrapRef}>
+    <div className="proxy-icon-picker">
       <button
+        ref={triggerRef}
         type="button"
         className={`proxy-icon-trigger ${value ? "has-icon" : ""}`}
         disabled={disabled}
@@ -342,58 +413,66 @@ function GroupIconPicker({
       >
         {value ? renderStoredIcon(value, "sm") : <SmilePlus size={15} />}
       </button>
-      {open && (
-        <div className="proxy-icon-popover" role="dialog" aria-label="选择分组图标">
-          <div className="proxy-icon-tabs" role="tablist">
-            {GROUP_ICON_TABS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={cat === t.id}
-                className={cat === t.id ? "on" : ""}
-                onClick={() => setCat(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-          <div className="proxy-icon-grid">
-            {activeCat.items.map((item) => {
-              const selected = value === item.value;
-              return (
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            className="proxy-icon-popover proxy-icon-popover-portal"
+            role="dialog"
+            aria-label="选择分组图标"
+            style={{ top: pos.top, left: pos.left }}
+          >
+            <div className="proxy-icon-tabs" role="tablist">
+              {GROUP_ICON_TABS.map((t) => (
                 <button
-                  key={item.value}
+                  key={t.id}
                   type="button"
-                  className={`proxy-icon-cell ${selected ? "selected" : ""}`}
-                  title={item.label}
+                  role="tab"
+                  aria-selected={cat === t.id}
+                  className={cat === t.id ? "on" : ""}
+                  onClick={() => setCat(t.id)}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div className="proxy-icon-grid">
+              {activeCat.items.map((item) => {
+                const selected = value === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={`proxy-icon-cell ${selected ? "selected" : ""}`}
+                    title={item.label}
+                    onClick={() => {
+                      onChange(item.value);
+                      setOpen(false);
+                    }}
+                  >
+                    {renderStoredIcon(item.value, "sm")}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="proxy-icon-foot">
+              <span>图标为可选项</span>
+              {value && (
+                <button
+                  type="button"
+                  className="proxy-icon-clear"
                   onClick={() => {
-                    onChange(item.value);
+                    onChange("");
                     setOpen(false);
                   }}
                 >
-                  {renderStoredIcon(item.value, "sm")}
+                  清除图标
                 </button>
-              );
-            })}
-          </div>
-          <div className="proxy-icon-foot">
-            <span>图标为可选项</span>
-            {value && (
-              <button
-                type="button"
-                className="proxy-icon-clear"
-                onClick={() => {
-                  onChange("");
-                  setOpen(false);
-                }}
-              >
-                清除图标
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -423,10 +502,7 @@ export function ProxyPage({
   const [loading, setLoading] = useState(() => !cachedProxyStatus);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [busy, setBusy] = useState("");
-  const [tab, setTab] = useState<ProxyTab>(() => {
-    if (cachedProxyTab) return cachedProxyTab;
-    return cachedProxyStatus?.running && (cachedProxyStatus.groups?.length || 0) > 0 ? "nodes" : "profiles";
-  });
+  const [tab, setTab] = useState<ProxyTab>(() => cachedProxyTab || "nodes");
   const [activeGroup, setActiveGroup] = useState(() => {
     if (cachedProxyStatus?.activeGroup) return cachedProxyStatus.activeGroup;
     return cachedProxyStatus?.groups?.[0]?.name || "";
@@ -493,6 +569,12 @@ export function ProxyPage({
     canRight: false,
   });
 
+  // Delay Test Settings Modal
+  const [delayCfgOpen, setDelayCfgOpen] = useState(false);
+  const [delayPreset, setDelayPreset] = useState("https://www.gstatic.com/generate_204");
+  const [delayCustomUrl, setDelayCustomUrl] = useState("");
+  const [delayIntervalDraft, setDelayIntervalDraft] = useState("30");
+
   // Unified Group Manager Modal (Reorder + Create + Edit all groups)
   const [groupManagerOpen, setGroupManagerOpen] = useState(false);
   const [managerDraft, setManagerDraft] = useState<string[]>([]);
@@ -523,13 +605,10 @@ export function ProxyPage({
     });
   }, []);
 
-  const refresh = useCallback(async (initial = false) => {
+  const refresh = useCallback(async () => {
     try {
       const next = await call<ProxyStatus>("proxyStatus");
       applyStatus(next);
-      if (initial && !cachedProxyTab && next.running && (next.groups?.length || 0) > 0) {
-        setTab("nodes");
-      }
     } catch (e) {
       toast((e as Error).message, "error");
     } finally {
@@ -553,7 +632,7 @@ export function ProxyPage({
   }, [loading, status]);
 
   useEffect(() => {
-    void refresh(true);
+    void refresh();
     return () => {
       groupTestAbort.current?.abort();
     };
@@ -838,6 +917,39 @@ export function ProxyPage({
       applyStatus(res);
     } catch (e) {
       toast((e as Error).message, "error");
+    }
+  };
+
+  const openDelaySettings = () => {
+    const curUrl = status?.delayTestUrl || "https://www.gstatic.com/generate_204";
+    const matched = DELAY_TEST_URL_PRESETS.some((p) => p.value === curUrl && p.value !== "__custom__");
+    setDelayPreset(matched ? curUrl : "__custom__");
+    setDelayCustomUrl(matched ? "" : curUrl);
+    const curInt = status?.delayAutoInterval ?? 30;
+    setDelayIntervalDraft(String(curInt));
+    setDelayCfgOpen(true);
+  };
+
+  const saveDelaySettings = async () => {
+    const finalUrl = delayPreset === "__custom__" ? delayCustomUrl.trim() : delayPreset;
+    if (!finalUrl || (!finalUrl.startsWith("http://") && !finalUrl.startsWith("https://"))) {
+      toast("请输入有效的 http:// 或 https:// 测速地址", "warning");
+      return;
+    }
+    const intervalNum = Math.max(0, Math.min(300, Number(delayIntervalDraft) || 0));
+    setBusy("正在保存延迟测试配置…");
+    try {
+      const res = await call<ProxyStatus>("proxySetDelayConfig", {
+        delayTestUrl: finalUrl,
+        delayAutoInterval: intervalNum,
+      });
+      applyStatus(res);
+      setDelayCfgOpen(false);
+      toast("延迟测试配置已保存", "success");
+    } catch (e) {
+      toast((e as Error).message, "error");
+    } finally {
+      setBusy("");
     }
   };
 
@@ -1443,6 +1555,20 @@ export function ProxyPage({
     });
   };
 
+  const invertFilteredInCg = () => {
+    const filteredSet = new Set(cgFilteredNodes.map((n) => n.name));
+    setCgSelectedNodes((prev) => {
+      const prevSet = new Set(prev);
+      const kept = prev.filter((name) => !filteredSet.has(name));
+      for (const n of cgFilteredNodes) {
+        if (!prevSet.has(n.name)) {
+          kept.push(n.name);
+        }
+      }
+      return kept;
+    });
+  };
+
   const effectiveDelay = displayEffectiveNode ? delays[displayEffectiveNode] : 0;
   const claimedCode = extractCountryCode(displayEffectiveNode);
   const realEgressCode = egress?.ok ? (egress.countryCode || extractCountryCode(egress.country || "")) : "";
@@ -1515,7 +1641,7 @@ export function ProxyPage({
           </p>
         </div>
         <div className="actions">
-          <button className="btn ghost" onClick={() => void refresh(false)} disabled={Boolean(busy)}>
+          <button className="btn ghost" onClick={() => void refresh()} disabled={Boolean(busy)}>
             <RefreshCw size={14} /> 刷新
           </button>
           {status?.coreInstalled && (
@@ -1695,6 +1821,15 @@ export function ProxyPage({
           </div>
 
           <div className="proxy-hero-controls-right">
+            <button
+              type="button"
+              className="btn sm ghost"
+              disabled={Boolean(busy)}
+              onClick={openDelaySettings}
+              data-tip="配置延迟测试站点与左下角当前节点实时延迟自动刷新频率"
+            >
+              <Settings2 size={13} /> 测速设置
+            </button>
             <label
               className="proxy-inline-switch"
               data-tip="机场订阅域名直连无法访问时开启，通过本地代理拉取与更新订阅"
@@ -2459,10 +2594,127 @@ export function ProxyPage({
         </div>
       )}
 
-      {/* Dual-Pane Custom Group Builder Modal (fixed scroll + drag-and-drop + multiplier next to name) */}
-      {cgModalOpen && (
+      {/* Unified Group Manager Modal (Base layer — always below nested create/edit modals) */}
+      {groupManagerOpen && (
         <div
           className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busy) setGroupManagerOpen(false);
+          }}
+        >
+          <div className="modal proxy-modal proxy-group-manager-modal" role="dialog" aria-modal="true" aria-labelledby="proxy-gm-title">
+            <div className="modal-head">
+              <div className="modal-head-copy">
+                <h2 id="proxy-gm-title">分组管理</h2>
+                <p className="proxy-modal-sub">统一管理自建与订阅分组：支持新建分组、编辑策略/图标、拖拽排序。</p>
+              </div>
+              <div className="proxy-gm-head-actions">
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  disabled={Boolean(busy) || cgCandidateItems.length === 0}
+                  onClick={openCreateCustomGroup}
+                >
+                  <Plus size={13} /> 新建分组
+                </button>
+                <button className="icon-btn" aria-label="关闭" onClick={() => setGroupManagerOpen(false)} disabled={Boolean(busy)}>
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <div className="proxy-reorder-list">
+              {managerDraft.map((name, idx) => {
+                const g = status?.groups?.find((x) => x.name === name);
+                const gMode = resolveGroupStrategy(g);
+                const isInUse = Boolean(status?.activeGroup && status.activeGroup === name);
+                const modeTone =
+                  gMode === "url-test" ? "urltest" : gMode === "fallback" ? "fallback" : gMode === "load-balance" ? "lb" : "select";
+                return (
+                  <div
+                    key={name}
+                    draggable
+                    className={`proxy-cg-selected-row proxy-gm-row draggable ${managerDragIdx === idx ? "dragging" : ""} ${managerDropIdx === idx && managerDragIdx !== idx ? "drop-target" : ""}`}
+                    onDragStart={(e) => {
+                      setManagerDragIdx(idx);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (managerDropIdx !== idx) setManagerDropIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (managerDragIdx !== null && managerDragIdx !== idx) {
+                        setManagerDraft((prev) => reorderList(prev, managerDragIdx, idx));
+                      }
+                      setManagerDragIdx(null);
+                      setManagerDropIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setManagerDragIdx(null);
+                      setManagerDropIdx(null);
+                    }}
+                  >
+                    <span className="proxy-drag-handle" title="拖拽调整顺序">
+                      <GripVertical size={13} />
+                    </span>
+                    <span className="proxy-cg-rank">#{idx + 1}</span>
+                    <span className="proxy-cg-row-main">
+                      <GroupNameLabel name={name} icon={g?.icon} flagSize="xs" />
+                      {g?.custom && <span className="proxy-custom-badge">自建</span>}
+                      {isInUse && <span className="proxy-gm-inuse-tag">使用中</span>}
+                      <span className={`proxy-group-strategy-tag compact tone-${modeTone}`}>
+                        {strategyLabel(gMode)}
+                      </span>
+                    </span>
+                    <span className="proxy-gm-count">{g?.nodes.length ?? 0}</span>
+                    <div className="proxy-cg-row-ops">
+                      {g && (
+                        <button
+                          type="button"
+                          className="btn sm ghost proxy-gm-edit-btn"
+                          disabled={Boolean(busy)}
+                          onClick={() => openEditGroup(g)}
+                        >
+                          <Edit3 size={12} /> 编辑
+                        </button>
+                      )}
+                      <button type="button" className="icon-btn" title="置顶" disabled={idx === 0} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, 0))}>
+                        <ArrowUpToLine size={12} />
+                      </button>
+                      <button type="button" className="icon-btn" title="上移" disabled={idx === 0} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, idx - 1))}>
+                        <ArrowUp size={12} />
+                      </button>
+                      <button type="button" className="icon-btn" title="下移" disabled={idx === managerDraft.length - 1} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, idx + 1))}>
+                        <ArrowDown size={12} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="modal-actions">
+              <button className="btn ghost" onClick={() => void saveGroupOrder([])} disabled={Boolean(busy)}>
+                恢复默认顺序
+              </button>
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setGroupManagerOpen(false)} disabled={Boolean(busy)}>
+                关闭
+              </button>
+              <button className="btn primary" onClick={() => void saveGroupOrder(managerDraft)} disabled={Boolean(busy)}>
+                保存排序
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Dual-Pane Custom Group Builder Modal (Nested above Group Manager!) */}
+      {cgModalOpen && (
+        <div
+          className="modal-backdrop proxy-nested-backdrop"
           role="presentation"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !busy) setCgModalOpen(false);
@@ -2520,18 +2772,28 @@ export function ProxyPage({
             </div>
 
             <div className="proxy-cg-panes">
-              {/* Left Pane: All Available Nodes & Proxy Groups (Shift range multi-select) */}
+              {/* Left Pane: All Available Nodes & Proxy Groups (Shift range multi-select + Invert) */}
               <div className="proxy-cg-pane">
                 <div className="proxy-cg-pane-head">
                   <strong>可选节点与分组（{cgFilteredNodes.length}/{cgCandidateItems.length}）</strong>
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    onClick={addFilteredToCg}
-                    disabled={cgFilteredNodes.length === 0}
-                  >
-                    全选当前筛选
-                  </button>
+                  <div className="proxy-cg-head-actions">
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={addFilteredToCg}
+                      disabled={cgFilteredNodes.length === 0}
+                    >
+                      全选当前筛选
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={invertFilteredInCg}
+                      disabled={cgFilteredNodes.length === 0}
+                    >
+                      反选
+                    </button>
+                  </div>
                 </div>
                 <div className="proxy-cg-filters">
                   <div className="media-search">
@@ -2801,127 +3063,10 @@ export function ProxyPage({
         </div>
       )}
 
-      {/* Unified Group Manager Modal (Reorder + Create + Edit all groups) */}
-      {groupManagerOpen && (
-        <div
-          className="modal-backdrop"
-          role="presentation"
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget && !busy) setGroupManagerOpen(false);
-          }}
-        >
-          <div className="modal proxy-modal proxy-group-manager-modal" role="dialog" aria-modal="true" aria-labelledby="proxy-gm-title">
-            <div className="modal-head">
-              <div className="modal-head-copy">
-                <h2 id="proxy-gm-title">分组管理</h2>
-                <p className="proxy-modal-sub">统一管理自建与订阅分组：支持新建分组、编辑策略/图标、拖拽排序。</p>
-              </div>
-              <div className="proxy-gm-head-actions">
-                <button
-                  type="button"
-                  className="btn sm primary"
-                  disabled={Boolean(busy) || cgCandidateItems.length === 0}
-                  onClick={openCreateCustomGroup}
-                >
-                  <Plus size={13} /> 新建分组
-                </button>
-                <button className="icon-btn" aria-label="关闭" onClick={() => setGroupManagerOpen(false)} disabled={Boolean(busy)}>
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <div className="proxy-reorder-list">
-              {managerDraft.map((name, idx) => {
-                const g = status?.groups?.find((x) => x.name === name);
-                const gMode = resolveGroupStrategy(g);
-                const isInUse = Boolean(status?.activeGroup && status.activeGroup === name);
-                const modeTone =
-                  gMode === "url-test" ? "urltest" : gMode === "fallback" ? "fallback" : gMode === "load-balance" ? "lb" : "select";
-                return (
-                  <div
-                    key={name}
-                    draggable
-                    className={`proxy-cg-selected-row proxy-gm-row draggable ${managerDragIdx === idx ? "dragging" : ""} ${managerDropIdx === idx && managerDragIdx !== idx ? "drop-target" : ""}`}
-                    onDragStart={(e) => {
-                      setManagerDragIdx(idx);
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", String(idx));
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      if (managerDropIdx !== idx) setManagerDropIdx(idx);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (managerDragIdx !== null && managerDragIdx !== idx) {
-                        setManagerDraft((prev) => reorderList(prev, managerDragIdx, idx));
-                      }
-                      setManagerDragIdx(null);
-                      setManagerDropIdx(null);
-                    }}
-                    onDragEnd={() => {
-                      setManagerDragIdx(null);
-                      setManagerDropIdx(null);
-                    }}
-                  >
-                    <span className="proxy-drag-handle" title="拖拽调整顺序">
-                      <GripVertical size={13} />
-                    </span>
-                    <span className="proxy-cg-rank">#{idx + 1}</span>
-                    <span className="proxy-cg-row-main">
-                      <GroupNameLabel name={name} icon={g?.icon} flagSize="xs" />
-                      {g?.custom && <span className="proxy-custom-badge">自建</span>}
-                      {isInUse && <span className="proxy-gm-inuse-tag">使用中</span>}
-                      <span className={`proxy-group-strategy-tag compact tone-${modeTone}`}>
-                        {strategyLabel(gMode)}
-                      </span>
-                    </span>
-                    <span className="proxy-gm-count">{g?.nodes.length ?? 0}</span>
-                    <div className="proxy-cg-row-ops">
-                      {g && (
-                        <button
-                          type="button"
-                          className="btn sm ghost proxy-gm-edit-btn"
-                          disabled={Boolean(busy)}
-                          onClick={() => openEditGroup(g)}
-                        >
-                          <Edit3 size={12} /> 编辑
-                        </button>
-                      )}
-                      <button type="button" className="icon-btn" title="置顶" disabled={idx === 0} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, 0))}>
-                        <ArrowUpToLine size={12} />
-                      </button>
-                      <button type="button" className="icon-btn" title="上移" disabled={idx === 0} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, idx - 1))}>
-                        <ArrowUp size={12} />
-                      </button>
-                      <button type="button" className="icon-btn" title="下移" disabled={idx === managerDraft.length - 1} onClick={() => setManagerDraft((prev) => reorderList(prev, idx, idx + 1))}>
-                        <ArrowDown size={12} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="modal-actions">
-              <button className="btn ghost" onClick={() => void saveGroupOrder([])} disabled={Boolean(busy)}>
-                恢复默认顺序
-              </button>
-              <span className="spacer" />
-              <button className="btn ghost" onClick={() => setGroupManagerOpen(false)} disabled={Boolean(busy)}>
-                关闭
-              </button>
-              <button className="btn primary" onClick={() => void saveGroupOrder(managerDraft)} disabled={Boolean(busy)}>
-                保存排序
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Upstream Group Compact Editor Modal (strategy, interval, optional icon) */}
+      {/* Upstream Group Compact Editor Modal (Nested above Group Manager!) */}
       {upstreamEdit && (
         <div
-          className="modal-backdrop"
+          className="modal-backdrop proxy-nested-backdrop"
           role="presentation"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !busy) setUpstreamEdit(null);
@@ -2985,6 +3130,76 @@ export function ProxyPage({
                 取消
               </button>
               <button className="btn primary" onClick={() => void saveUpstreamGroupEdit()} disabled={Boolean(busy)}>
+                {busy ? <Loader2 size={14} className="spin" /> : null}
+                保存设置
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delay Test Settings Modal */}
+      {delayCfgOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !busy) setDelayCfgOpen(false);
+          }}
+        >
+          <div className="modal proxy-modal" role="dialog" aria-modal="true" aria-labelledby="proxy-delay-cfg-title">
+            <div className="modal-head">
+              <div className="modal-head-copy">
+                <h2 id="proxy-delay-cfg-title">延迟测试设置</h2>
+                <p className="proxy-modal-sub">配置节点延迟探测站点与左下角当前节点的自动刷新频率。</p>
+              </div>
+              <button className="icon-btn" aria-label="关闭" onClick={() => setDelayCfgOpen(false)} disabled={Boolean(busy)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="proxy-form">
+              <div className="field">
+                <span>延迟测试站点（同时用于单节点测延迟与自动策略健康检测）</span>
+                <Select
+                  ariaLabel="延迟测试站点预设"
+                  value={delayPreset}
+                  onChange={setDelayPreset}
+                  options={DELAY_TEST_URL_PRESETS.map((p) => ({ value: p.value, label: p.label }))}
+                />
+                <small className="proxy-delay-cfg-hint">
+                  {DELAY_TEST_URL_PRESETS.find((p) => p.value === delayPreset)?.desc}
+                </small>
+              </div>
+              {delayPreset === "__custom__" && (
+                <label className="field">
+                  <span>自定义测试 URL</span>
+                  <input
+                    autoFocus
+                    value={delayCustomUrl}
+                    onChange={(e) => setDelayCustomUrl(e.target.value)}
+                    placeholder="https://www.gstatic.com/generate_204"
+                  />
+                </label>
+              )}
+              <div className="field">
+                <span>左下角当前节点实时延迟刷新频率</span>
+                <Select
+                  ariaLabel="当前节点实时延迟刷新频率"
+                  value={delayIntervalDraft}
+                  onChange={setDelayIntervalDraft}
+                  options={DELAY_AUTO_INTERVAL_OPTIONS}
+                />
+                <small className="proxy-delay-cfg-hint">
+                  仅对当前正在使用的单个出站节点发轻量 204 探测（约几 KB），30–60 秒间隔安全稳定、不会被机场或测试站点拉黑。
+                </small>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <span className="spacer" />
+              <button className="btn ghost" onClick={() => setDelayCfgOpen(false)} disabled={Boolean(busy)}>
+                取消
+              </button>
+              <button className="btn primary" onClick={() => void saveDelaySettings()} disabled={Boolean(busy)}>
                 {busy ? <Loader2 size={14} className="spin" /> : null}
                 保存设置
               </button>

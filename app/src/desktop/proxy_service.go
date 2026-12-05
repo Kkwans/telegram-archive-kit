@@ -46,6 +46,8 @@ type proxyDiskState struct {
 	InterfaceMode        string         `json:"interfaceMode"` // auto | manual | system
 	InterfaceName        string         `json:"interfaceName,omitempty"`
 	SubscriptionUseProxy bool           `json:"subscriptionUseProxy"`
+	DelayTestURL         string         `json:"delayTestUrl,omitempty"`
+	DelayAutoInterval    *int           `json:"delayAutoInterval,omitempty"` // nil=default 30s, 0=off, 10..300s
 	ActiveProfileID      string         `json:"activeProfileId,omitempty"`
 	Profiles             []ProxyProfile `json:"profiles"`
 }
@@ -100,6 +102,8 @@ type ProxyStatusDTO struct {
 	ResolvedInterface    string              `json:"resolvedInterface,omitempty"`
 	Interfaces           []ProxyInterfaceDTO `json:"interfaces"`
 	SubscriptionUseProxy bool                `json:"subscriptionUseProxy"`
+	DelayTestURL         string              `json:"delayTestUrl"`
+	DelayAutoInterval    int                 `json:"delayAutoInterval"`
 	ActiveProfileID      string              `json:"activeProfileId,omitempty"`
 	ActiveProfileName    string              `json:"activeProfileName,omitempty"`
 	ActiveNode           string              `json:"activeNode,omitempty"`
@@ -147,8 +151,100 @@ type ProxyService struct {
 	resolvedNIC   string
 	effectiveNode string
 
-	speedtest *proxySpeedtestManager
-	monitor   *proxyTrafficMonitor
+	speedtest     *proxySpeedtestManager
+	monitor       *proxyTrafficMonitor
+	delayStopCh   chan struct{}
+	delayWakeCh   chan struct{}
+	delayStopOnce sync.Once
+}
+
+const defaultDelayAutoInterval = 30
+
+func normalizeDelayAutoInterval(v int) int {
+	if v <= 0 {
+		return 0
+	}
+	if v < 10 {
+		return 10
+	}
+	if v > 300 {
+		return 300
+	}
+	return v
+}
+
+func (s *ProxyService) delayTestURLLocked() string {
+	return normalizeDelayTestURL(s.state.DelayTestURL)
+}
+
+func (s *ProxyService) delayAutoIntervalLocked() int {
+	if s.state.DelayAutoInterval == nil {
+		return defaultDelayAutoInterval
+	}
+	return normalizeDelayAutoInterval(*s.state.DelayAutoInterval)
+}
+
+func (s *ProxyService) wakeDelayPoller() {
+	if s.delayWakeCh == nil {
+		return
+	}
+	select {
+	case s.delayWakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *ProxyService) runActiveDelayPoller() {
+	var lastProbe time.Time
+	var lastNode string
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-s.delayStopCh:
+			return
+		case <-s.delayWakeCh:
+			// Short debounce after node switch / core restart so Mihomo settles.
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(1200 * time.Millisecond)
+		case <-timer.C:
+			running, _ := s.runner.Running()
+			s.mu.Lock()
+			intervalSec := s.delayAutoIntervalLocked()
+			node := s.effectiveNode
+			if node == "" {
+				if p := s.activeProfileLocked(); p != nil {
+					node = p.SelectedNode
+				}
+			}
+			s.mu.Unlock()
+
+			if !running || intervalSec <= 0 || node == "" {
+				timer.Reset(5 * time.Second)
+				continue
+			}
+
+			interval := time.Duration(intervalSec) * time.Second
+			if node == lastNode && !lastProbe.IsZero() && time.Since(lastProbe) < interval-500*time.Millisecond {
+				timer.Reset(interval - time.Since(lastProbe))
+				continue
+			}
+
+			pctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			_ = s.testSingleDelay(pctx, node)
+			cancel()
+
+			lastNode = node
+			lastProbe = time.Now()
+			timer.Reset(interval)
+		}
+	}
 }
 
 func NewProxyService(configDir string, fallbackProxy func() string) *ProxyService {
@@ -162,6 +258,8 @@ func NewProxyService(configDir string, fallbackProxy func() string) *ProxyServic
 		delays:      make(map[string]int),
 		egressCache: make(map[string]ProxyEgressDTO),
 		speedtest:   newProxySpeedtestManager(),
+		delayStopCh: make(chan struct{}),
+		delayWakeCh: make(chan struct{}, 1),
 		state: proxyDiskState{
 			Version:       1,
 			InterfaceMode: "auto",
@@ -170,6 +268,7 @@ func NewProxyService(configDir string, fallbackProxy func() string) *ProxyServic
 	}
 	s.load()
 	s.monitor = newProxyTrafficMonitor(configDir, s)
+	go s.runActiveDelayPoller()
 	return s
 }
 
@@ -221,6 +320,11 @@ func (s *ProxyService) Start() {
 }
 
 func (s *ProxyService) Close() {
+	s.delayStopOnce.Do(func() {
+		if s.delayStopCh != nil {
+			close(s.delayStopCh)
+		}
+	})
 	if s.speedtest != nil {
 		s.speedtest.Stop()
 	}
@@ -264,9 +368,9 @@ func (s *ProxyService) Summary() ProxySummaryDTO {
 			eff = p.SelectedNode
 		}
 		out.EffectiveNode = eff
-		if d, ok := s.delays[eff]; ok && d > 0 {
+		if d, ok := s.delays[eff]; ok && d != 0 {
 			out.Delay = d
-		} else if d, ok := s.delays[p.SelectedNode]; ok && d > 0 {
+		} else if d, ok := s.delays[p.SelectedNode]; ok && d != 0 {
 			out.Delay = d
 		}
 		if eg, ok := s.egressCache[eff]; ok && eg.OK {
@@ -325,6 +429,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	failoverInterval := normalizeFailoverInterval(profile.FailoverInterval, strategyMode)
 	customGroups := slices.Clone(profile.CustomGroups)
 	groupOverrides := maps.Clone(profile.GroupOverrides)
+	delayURL := s.delayTestURLLocked()
 	_, nic := s.resolveInterfaceLocked()
 	s.mu.Unlock()
 
@@ -340,6 +445,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 		StrategyGroup:    selectedGroup,
 		PreferredNode:    selectedNode,
 		FailoverInterval: failoverInterval,
+		DelayTestURL:     delayURL,
 	}
 	if _, err := s.runner.Start(ctx, corePath, s.workDir, rawYAML, opts); err != nil {
 		s.mu.Lock()
@@ -368,6 +474,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 					s.effectiveNode = eff
 					s.mu.Unlock()
 				}
+				s.wakeDelayPoller()
 				return nil
 			}
 		}
@@ -380,6 +487,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 			_ = s.applySelection(ctx, targetGroup, targetNode)
 		}
 	}
+	s.wakeDelayPoller()
 	return nil
 }
 
@@ -442,6 +550,7 @@ func (s *ProxyService) applySelection(ctx context.Context, groupName, nodeName s
 	}
 	s.effectiveNode = nodeName
 	s.mu.Unlock()
+	s.wakeDelayPoller()
 	return nil
 }
 
@@ -704,6 +813,8 @@ func (s *ProxyService) Status(ctx context.Context) ProxyStatusDTO {
 		ResolvedInterface:    resolvedNIC,
 		Interfaces:           ifaces,
 		SubscriptionUseProxy: s.state.SubscriptionUseProxy,
+		DelayTestURL:         s.delayTestURLLocked(),
+		DelayAutoInterval:    s.delayAutoIntervalLocked(),
 		ActiveProfileID:      activeID,
 		ActiveProfileName:    activeName,
 		ActiveNode:           activeNode,
@@ -789,7 +900,9 @@ func (s *ProxyService) downloadSubscription(ctx context.Context, subURL string, 
 }
 
 func (s *ProxyService) testSingleDelay(ctx context.Context, nodeName string) int {
-	testURL := "https://www.gstatic.com/generate_204"
+	s.mu.Lock()
+	testURL := s.delayTestURLLocked()
+	s.mu.Unlock()
 	path := fmt.Sprintf("/proxies/%s/delay?timeout=5000&url=%s", url.PathEscape(nodeName), url.QueryEscape(testURL))
 	data, err := s.runner.apiRequest(ctx, http.MethodGet, path, nil)
 	delay := -1
@@ -990,6 +1103,8 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		InterfaceName        string   `json:"interfaceName"`
 		SubscriptionUseProxy *bool    `json:"subscriptionUseProxy"`
 		UseProxy             *bool    `json:"useProxy"`
+		DelayTestURL         *string  `json:"delayTestUrl"`
+		DelayAutoInterval    *int     `json:"delayAutoInterval"`
 		Group                string   `json:"group"`
 		Node                 string   `json:"node"`
 		StrategyMode         string   `json:"strategyMode"`
@@ -1268,6 +1383,43 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 			if err := s.restartCore(ctx); err != nil {
 				return nil, err
 			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxySetDelayConfig":
+		urlChanged := false
+		s.mu.Lock()
+		if p.DelayTestURL != nil {
+			rawURL := strings.TrimSpace(*p.DelayTestURL)
+			if rawURL != "" {
+				parsed, perr := url.Parse(rawURL)
+				if perr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+					s.mu.Unlock()
+					return nil, errors.New("请输入有效的 http:// 或 https:// 延迟测试地址")
+				}
+			}
+			nextURL := normalizeDelayTestURL(rawURL)
+			if s.delayTestURLLocked() != nextURL {
+				urlChanged = true
+			}
+			s.state.DelayTestURL = nextURL
+		}
+		if p.DelayAutoInterval != nil {
+			v := normalizeDelayAutoInterval(*p.DelayAutoInterval)
+			s.state.DelayAutoInterval = &v
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled && urlChanged {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+		} else if enabled {
+			s.wakeDelayPoller()
 		}
 		return s.Status(ctx), nil
 

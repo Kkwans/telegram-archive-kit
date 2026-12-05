@@ -521,4 +521,16 @@ func TestProxyServicePerGroupStrategyAndUseGroup(t *testing.T) {
 	if prof.SelectedGroup != "日本节点" {
 		t.Fatalf("creating custom group should preserve active group 日本节点, got %q", prof.SelectedGroup)
 	}
+	// Test delay config persistence & validation.
+	if _, err := svc.RPC(context.Background(), "proxySetDelayConfig", []byte(`{"delayTestUrl":"ftp://invalid"}`)); err == nil {
+		t.Fatal("expected invalid delayTestUrl to fail")
+	}
+	if _, err := svc.RPC(context.Background(), "proxySetDelayConfig", []byte(`{"delayTestUrl":"https://cp.cloudflare.com/generate_204","delayAutoInterval":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	st := svc.Status(context.Background())
+	if st.DelayTestURL != "https://cp.cloudflare.com/generate_204" || st.DelayAutoInterval != 0 {
+		t.Fatalf("unexpected delay config in status: url=%q interval=%d", st.DelayTestURL, st.DelayAutoInterval)
+	}
+	svc.Close()
 }

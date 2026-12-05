@@ -4031,14 +4031,14 @@ html[data-theme="dark"] .country-flag {
   border-color: color-mix(in srgb, var(--ok) 34%, transparent);
 }
 .proxy-group-tab-wrap.active {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
-  box-shadow: inset 0 -2px 0 0 var(--accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 13%, var(--surface)), color-mix(in srgb, var(--accent) 7%, var(--surface)));
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .proxy-group-tab-wrap.active.is-in-use {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--ok) 12%, var(--accent-soft)), var(--accent-soft));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, var(--surface)), color-mix(in srgb, var(--accent) 8%, var(--surface)));
   border-color: color-mix(in srgb, var(--accent) 48%, transparent);
-  box-shadow: inset 0 -2px 0 0 var(--accent);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .proxy-group-tab {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 0;
@@ -4383,6 +4383,19 @@ html[data-theme="dark"] .proxy-group-strategy-tag.tone-lb {
   border: 1px solid var(--line-strong); background: var(--surface);
   box-shadow: 0 14px 36px rgba(8, 15, 30, .24);
   display: flex; flex-direction: column; gap: 8px;
+}
+.proxy-icon-popover-portal {
+  position: fixed;
+  z-index: 9999;
+}
+.modal-backdrop.proxy-nested-backdrop {
+  z-index: 230;
+}
+.proxy-cg-head-actions {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+}
+.proxy-delay-cfg-hint {
+  font-size: 11.5px; line-height: 1.5; color: var(--muted);
 }
 .proxy-icon-tabs {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px;
@@ -5043,7 +5056,7 @@ html[data-theme="dark"] .proxy-group-strategy-tag.tone-lb {
 .side-proxy-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-proxy-copy small { font-size: 11px; line-height: 1.3; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-proxy-rates {
-  display: flex; align-items: center; gap: 14px;
+  display: flex; align-items: center; gap: 10px;
   font-size: 11px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums;
   white-space: nowrap; overflow: hidden;
 }
@@ -5051,6 +5064,17 @@ html[data-theme="dark"] .proxy-group-strategy-tag.tone-lb {
 .side-proxy-rates .rate-dl { color: var(--accent); }
 .side-proxy-rates .rate-ul { color: var(--ok); }
 .side-proxy-rates svg { flex: none; }
+.side-proxy-delay {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.side-proxy-delay.tone-ok { color: var(--ok); }
+.side-proxy-delay.tone-warn { color: var(--warn); }
+.side-proxy-delay.tone-bad { color: var(--danger); }
+.side-proxy-delay.tone-idle { color: var(--faint); }
 
 /* ---------- Media Duration Badge (TAK 5.0.0) ---------- */
 .media-dur-badge {

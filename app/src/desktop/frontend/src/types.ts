@@ -489,6 +489,8 @@ export interface ProxyStatus {
   resolvedInterface?: string;
   interfaces: ProxyInterface[];
   subscriptionUseProxy: boolean;
+  delayTestUrl?: string;
+  delayAutoInterval?: number;
   activeProfileId?: string;
   activeProfileName?: string;
   activeNode?: string;
