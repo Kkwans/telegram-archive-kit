@@ -408,6 +408,7 @@ export interface ProxyCustomGroup {
   name: string;
   type: ProxyStrategyMode;
   interval?: number;
+  icon?: string;
   nodes: string[];
 }
 
@@ -450,9 +451,11 @@ export interface ProxyGroup {
   id?: string;
   name: string;
   type: string;
+  strategyMode?: ProxyStrategyMode;
   now: string;
   custom?: boolean;
   interval?: number;
+  icon?: string;
   nodes: ProxyNode[];
 }
 

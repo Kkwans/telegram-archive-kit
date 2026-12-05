@@ -53,7 +53,27 @@ type ProxyCustomGroup struct {
 	Name     string   `json:"name"`
 	Type     string   `json:"type"` // select | fallback | url-test | load-balance
 	Interval int      `json:"interval,omitempty"`
+	Icon     string   `json:"icon,omitempty"`
 	Nodes    []string `json:"nodes"`
+}
+
+type ProxyGroupOverride struct {
+	Type     string `json:"type,omitempty"` // select | fallback | url-test | load-balance
+	Interval int    `json:"interval,omitempty"`
+	Icon     string `json:"icon,omitempty"`
+}
+
+func mihomoTypeToStrategy(typ string) string {
+	switch strings.ToLower(strings.TrimSpace(typ)) {
+	case "fallback":
+		return "fallback"
+	case "urltest", "url-test":
+		return "url-test"
+	case "loadbalance", "load-balance":
+		return "load-balance"
+	default:
+		return "select"
+	}
 }
 
 func normalizeProxyStrategy(mode string) string {
@@ -87,6 +107,7 @@ type mihomoRuntimeOptions struct {
 	Secret           string
 	InterfaceName    string
 	CustomGroups     []ProxyCustomGroup
+	GroupOverrides   map[string]ProxyGroupOverride
 	StrategyMode     string
 	StrategyGroup    string
 	PreferredNode    string
@@ -322,9 +343,13 @@ func buildMihomoRuntimeConfig(raw []byte, opts mihomoRuntimeOptions) ([]byte, er
 		if gName == "" || gName == takStrategyGroupName || customNames[gName] {
 			continue
 		}
-		// Keep upstream auto-probe groups lazy so unused groups do not fire
-		// continuous background health-check storms across all subscription nodes.
-		markUpstreamAutoGroupLazy(g)
+		if ov, hasOv := opts.GroupOverrides[gName]; hasOv && strings.TrimSpace(ov.Type) != "" {
+			applyUpstreamGroupOverride(g, ov)
+		} else {
+			// Keep upstream auto-probe groups lazy so unused groups do not fire
+			// continuous background health-check storms across all subscription nodes.
+			markUpstreamAutoGroupLazy(g)
+		}
 		mergedGroups = append(mergedGroups, g)
 	}
 
@@ -452,6 +477,51 @@ func markUpstreamAutoGroupLazy(g any) {
 		m["lazy"] = true
 	case map[string]any:
 		m["lazy"] = true
+	}
+}
+
+func applyUpstreamGroupOverride(g any, ov ProxyGroupOverride) {
+	gType := normalizeProxyStrategy(ov.Type)
+	interval := normalizeFailoverInterval(ov.Interval, gType)
+	apply := func(set func(string, any), del func(string), get func(string) string) {
+		set("type", gType)
+		if gType == "select" {
+			for _, k := range []string{"url", "interval", "timeout", "tolerance", "strategy", "lazy"} {
+				del(k)
+			}
+			return
+		}
+		if strings.TrimSpace(get("url")) == "" {
+			set("url", defaultProxyHealthURL)
+		}
+		set("interval", interval)
+		set("timeout", 5000)
+		set("lazy", true)
+		switch gType {
+		case "url-test":
+			set("tolerance", 50)
+			del("strategy")
+		case "load-balance":
+			set("strategy", "consistent-hashing")
+			del("tolerance")
+		default:
+			del("tolerance")
+			del("strategy")
+		}
+	}
+	switch m := g.(type) {
+	case map[any]any:
+		apply(
+			func(k string, v any) { m[k] = v },
+			func(k string) { delete(m, k) },
+			func(k string) string { return yamlFieldString(m, k) },
+		)
+	case map[string]any:
+		apply(
+			func(k string, v any) { m[k] = v },
+			func(k string) { delete(m, k) },
+			func(k string) string { return yamlFieldString(m, k) },
+		)
 	}
 }
 

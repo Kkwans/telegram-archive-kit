@@ -419,3 +419,106 @@ proxy-groups:
 		}
 	}
 }
+
+func TestBuildMihomoRuntimeConfigAppliesUpstreamGroupOverrides(t *testing.T) {
+	raw := []byte(`
+proxies:
+  - name: "JP-01"
+    type: vless
+    server: jp1.example.com
+    port: 443
+  - name: "JP-02"
+    type: vless
+    server: jp2.example.com
+    port: 443
+proxy-groups:
+  - name: "节点选择"
+    type: select
+    proxies:
+      - "JP-01"
+      - "JP-02"
+  - name: "自动选择"
+    type: url-test
+    url: http://cp.cloudflare.com/generate_204
+    interval: 300
+    proxies:
+      - "JP-01"
+      - "JP-02"
+`)
+	out, err := buildMihomoRuntimeConfig(raw, mihomoRuntimeOptions{
+		MixedPort:      23456,
+		ControllerPort: 23457,
+		Secret:         "secret",
+		GroupOverrides: map[string]ProxyGroupOverride{
+			"节点选择": {Type: "fallback", Interval: 45, Icon: "flag:JP"},
+			"自动选择": {Type: "select"},
+		},
+		StrategyMode: "select",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	groups, _ := doc["proxy-groups"].([]any)
+	for _, g := range groups {
+		m, _ := g.(map[any]any)
+		switch yamlFieldString(m, "name") {
+		case "节点选择":
+			if yamlFieldString(m, "type") != "fallback" || m["interval"] != 45 {
+				t.Fatalf("expected 节点选择 override fallback/45, got %#v", m)
+			}
+		case "自动选择":
+			if yamlFieldString(m, "type") != "select" {
+				t.Fatalf("expected 自动选择 override select, got %#v", m)
+			}
+			if _, hasURL := m["url"]; hasURL {
+				t.Fatalf("expected select override to strip url, got %#v", m)
+			}
+		}
+	}
+}
+
+func TestProxyServicePerGroupStrategyAndUseGroup(t *testing.T) {
+	svc := NewProxyService(t.TempDir(), nil)
+	svc.state.ActiveProfileID = "prof-1"
+	svc.state.Profiles = []ProxyProfile{{
+		ID:            "prof-1",
+		Name:          "Test",
+		SelectedGroup: "节点选择",
+		StrategyMode:  "select",
+	}}
+	// Set strategy + icon on an upstream group that is NOT the active group.
+	if _, err := svc.RPC(context.Background(), "proxySetGroupStrategy", []byte(`{"group":"日本节点","strategyMode":"fallback","failoverInterval":45,"icon":"flag:JP"}`)); err != nil {
+		t.Fatal(err)
+	}
+	prof := svc.state.Profiles[0]
+	if prof.SelectedGroup != "节点选择" || prof.StrategyMode != "select" {
+		t.Fatalf("editing non-active group must not switch active group: %+v", prof)
+	}
+	ov := prof.GroupOverrides["日本节点"]
+	if ov.Type != "fallback" || ov.Interval != 45 || ov.Icon != "flag:JP" {
+		t.Fatalf("unexpected group override: %+v", ov)
+	}
+	// Explicitly switch active routing to 日本节点 via proxyUseGroup.
+	if _, err := svc.RPC(context.Background(), "proxyUseGroup", []byte(`{"group":"日本节点"}`)); err != nil {
+		t.Fatal(err)
+	}
+	prof = svc.state.Profiles[0]
+	if prof.SelectedGroup != "日本节点" || prof.StrategyMode != "fallback" || prof.FailoverInterval != 45 {
+		t.Fatalf("proxyUseGroup did not activate group with its strategy: %+v", prof)
+	}
+	// Save a custom group with optional icon and verify active group is preserved.
+	if _, err := svc.RPC(context.Background(), "proxySaveCustomGroup", []byte(`{"name":"低倍率组","type":"url-test","interval":120,"icon":"⚡","nodes":["JP-01"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	prof = svc.state.Profiles[0]
+	if len(prof.CustomGroups) != 1 || prof.CustomGroups[0].Icon != "⚡" {
+		t.Fatalf("custom group icon not saved: %+v", prof.CustomGroups)
+	}
+	if prof.SelectedGroup != "日本节点" {
+		t.Fatalf("creating custom group should preserve active group 日本节点, got %q", prof.SelectedGroup)
+	}
+}

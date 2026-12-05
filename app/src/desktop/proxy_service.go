@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -31,11 +32,12 @@ type ProxyProfile struct {
 	NodeCount        int                    `json:"nodeCount"`
 	SelectedGroup    string                 `json:"selectedGroup,omitempty"`
 	SelectedNode     string                 `json:"selectedNode,omitempty"`
-	StrategyMode     string                 `json:"strategyMode,omitempty"` // select | fallback | url-test | load-balance
-	FailoverInterval int                    `json:"failoverInterval,omitempty"`
-	CustomGroups     []ProxyCustomGroup     `json:"customGroups,omitempty"`
-	GroupOrder       []string               `json:"groupOrder,omitempty"`
-	LastError        string                 `json:"lastError,omitempty"`
+	StrategyMode     string                        `json:"strategyMode,omitempty"` // select | fallback | url-test | load-balance
+	FailoverInterval int                           `json:"failoverInterval,omitempty"`
+	CustomGroups     []ProxyCustomGroup            `json:"customGroups,omitempty"`
+	GroupOverrides   map[string]ProxyGroupOverride `json:"groupOverrides,omitempty"`
+	GroupOrder       []string                      `json:"groupOrder,omitempty"`
+	LastError        string                        `json:"lastError,omitempty"`
 }
 
 type proxyDiskState struct {
@@ -57,13 +59,15 @@ type ProxyNodeDTO struct {
 }
 
 type ProxyGroupDTO struct {
-	ID       string         `json:"id,omitempty"`
-	Name     string         `json:"name"`
-	Type     string         `json:"type"`
-	Now      string         `json:"now"`
-	Custom   bool           `json:"custom,omitempty"`
-	Interval int            `json:"interval,omitempty"`
-	Nodes    []ProxyNodeDTO `json:"nodes"`
+	ID           string         `json:"id,omitempty"`
+	Name         string         `json:"name"`
+	Type         string         `json:"type"`
+	StrategyMode string         `json:"strategyMode"`
+	Now          string         `json:"now"`
+	Custom       bool           `json:"custom,omitempty"`
+	Interval     int            `json:"interval,omitempty"`
+	Icon         string         `json:"icon,omitempty"`
+	Nodes        []ProxyNodeDTO `json:"nodes"`
 }
 
 type ProxySummaryDTO struct {
@@ -320,6 +324,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	strategyMode := normalizeProxyStrategy(profile.StrategyMode)
 	failoverInterval := normalizeFailoverInterval(profile.FailoverInterval, strategyMode)
 	customGroups := slices.Clone(profile.CustomGroups)
+	groupOverrides := maps.Clone(profile.GroupOverrides)
 	_, nic := s.resolveInterfaceLocked()
 	s.mu.Unlock()
 
@@ -330,6 +335,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 	opts := mihomoRuntimeOptions{
 		InterfaceName:    nic,
 		CustomGroups:     customGroups,
+		GroupOverrides:   groupOverrides,
 		StrategyMode:     strategyMode,
 		StrategyGroup:    selectedGroup,
 		PreferredNode:    selectedNode,
@@ -484,10 +490,12 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, []Prox
 	}
 	activeNode := ""
 	var customGroups []ProxyCustomGroup
+	var groupOverrides map[string]ProxyGroupOverride
 	var savedOrder []string
 	if p := s.activeProfileLocked(); p != nil {
 		activeNode = p.SelectedNode
 		customGroups = slices.Clone(p.CustomGroups)
+		groupOverrides = maps.Clone(p.GroupOverrides)
 		savedOrder = slices.Clone(p.GroupOrder)
 	}
 	s.mu.Unlock()
@@ -610,16 +618,31 @@ func (s *ProxyService) fetchGroups(ctx context.Context) ([]ProxyGroupDTO, []Prox
 		} else if activeNode != "" && slices.ContainsFunc(nodes, func(n ProxyNodeDTO) bool { return n.Name == activeNode }) {
 			nowVal = activeNode
 		}
+		defaultMode := mihomoTypeToStrategy(gp.Type)
 		dto := ProxyGroupDTO{
-			Name:  gName,
-			Type:  gp.Type,
-			Now:   nowVal,
-			Nodes: nodes,
+			Name:         gName,
+			Type:         gp.Type,
+			StrategyMode: defaultMode,
+			Now:          nowVal,
+			Interval:     normalizeFailoverInterval(0, defaultMode),
+			Nodes:        nodes,
 		}
 		if cg, isCustom := customByName[gName]; isCustom {
 			dto.Custom = true
 			dto.ID = cg.ID
-			dto.Interval = normalizeFailoverInterval(cg.Interval, normalizeProxyStrategy(cg.Type))
+			dto.StrategyMode = normalizeProxyStrategy(cg.Type)
+			dto.Interval = normalizeFailoverInterval(cg.Interval, dto.StrategyMode)
+			dto.Icon = strings.TrimSpace(cg.Icon)
+		} else if ov, hasOv := groupOverrides[gName]; hasOv {
+			if strings.TrimSpace(ov.Type) != "" {
+				dto.StrategyMode = normalizeProxyStrategy(ov.Type)
+			}
+			if ov.Interval > 0 {
+				dto.Interval = normalizeFailoverInterval(ov.Interval, dto.StrategyMode)
+			} else {
+				dto.Interval = normalizeFailoverInterval(0, dto.StrategyMode)
+			}
+			dto.Icon = strings.TrimSpace(ov.Icon)
 		}
 		out = append(out, dto)
 	}
@@ -973,6 +996,7 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		FailoverInterval     int      `json:"failoverInterval"`
 		Type                 string   `json:"type"`
 		Interval             int      `json:"interval"`
+		Icon                 *string  `json:"icon"`
 		Nodes                []string `json:"nodes"`
 		Order                []string `json:"order"`
 	}
@@ -1312,23 +1336,44 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		if running, _ := s.runner.Running(); !running {
 			return nil, errors.New("内置代理未运行，请先开启代理开关")
 		}
+		groupsBefore, _, _, _ := s.fetchGroups(ctx)
+		targetGroupMode := "select"
+		targetGroupInterval := 60
+		for _, g := range groupsBefore {
+			if g.Name == groupName {
+				targetGroupMode = normalizeProxyStrategy(g.StrategyMode)
+				targetGroupInterval = normalizeFailoverInterval(g.Interval, targetGroupMode)
+				break
+			}
+		}
 		s.mu.Lock()
+		prevStrategy := "select"
 		curStrategy := "select"
 		if prof := s.activeProfileLocked(); prof != nil {
-			curStrategy = normalizeProxyStrategy(prof.StrategyMode)
+			prevStrategy = normalizeProxyStrategy(prof.StrategyMode)
+			if groupName != "" {
+				curStrategy = targetGroupMode
+				prof.SelectedGroup = groupName
+			} else {
+				curStrategy = prevStrategy
+			}
 			if curStrategy == "fallback" {
-				if groupName != "" {
-					prof.SelectedGroup = groupName
-				}
+				prof.StrategyMode = "fallback"
+				prof.FailoverInterval = targetGroupInterval
 				prof.SelectedNode = nodeName
 				_ = s.saveLocked()
-			} else if curStrategy != "select" {
+			} else {
+				curStrategy = "select"
 				prof.StrategyMode = "select"
+				if groupName != "" {
+					s.setGroupStrategyLocked(prof, groupName, "select", 0, nil)
+				}
+				prof.SelectedNode = nodeName
 				_ = s.saveLocked()
 			}
 		}
 		s.mu.Unlock()
-		if curStrategy == "fallback" {
+		if curStrategy == "fallback" || prevStrategy != "select" {
 			if err := s.restartCore(ctx); err != nil {
 				return nil, err
 			}
@@ -1358,6 +1403,9 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		if groupName != "" {
 			prof.SelectedGroup = groupName
 		}
+		if prof.SelectedGroup != "" {
+			s.setGroupStrategyLocked(prof, prof.SelectedGroup, mode, prof.FailoverInterval, p.Icon)
+		}
 		if nodeName != "" {
 			prof.SelectedNode = nodeName
 		}
@@ -1370,6 +1418,125 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 		if enabled {
 			if err := s.restartCore(ctx); err != nil {
 				return nil, err
+			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxySetGroupStrategy":
+		groupName := strings.TrimSpace(p.Group)
+		if groupName == "" {
+			return nil, errors.New("缺少分组名称")
+		}
+		modeProvided := strings.TrimSpace(p.StrategyMode) != ""
+		intervalProvided := p.FailoverInterval > 0 || p.Interval > 0
+		reqInterval := p.FailoverInterval
+		if reqInterval <= 0 {
+			reqInterval = p.Interval
+		}
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("请先导入并选择一个代理配置")
+		}
+		var newMode string
+		if modeProvided {
+			newMode = normalizeProxyStrategy(p.StrategyMode)
+		}
+		effMode, effInterval := s.setGroupStrategyLocked(prof, groupName, newMode, reqInterval, p.Icon)
+		// If this group is currently the active routing group, keep active routing strategy synced.
+		if prof.SelectedGroup == groupName && (modeProvided || intervalProvided) {
+			prof.StrategyMode = effMode
+			prof.FailoverInterval = effInterval
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled && (modeProvided || intervalProvided) {
+			if err := s.restartCore(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return s.Status(ctx), nil
+
+	case "proxyUseGroup":
+		groupName := strings.TrimSpace(p.Group)
+		if groupName == "" {
+			return nil, errors.New("缺少分组名称")
+		}
+		groupsNow, _, _, _ := s.fetchGroups(ctx)
+		var matchedGroup *ProxyGroupDTO
+		for i := range groupsNow {
+			if groupsNow[i].Name == groupName {
+				matchedGroup = &groupsNow[i]
+				break
+			}
+		}
+		s.mu.Lock()
+		prof := s.activeProfileLocked()
+		if prof == nil {
+			s.mu.Unlock()
+			return nil, errors.New("请先导入并选择一个代理配置")
+		}
+		prevStrategy := normalizeProxyStrategy(prof.StrategyMode)
+		targetMode := "select"
+		targetInterval := 60
+		if matchedGroup != nil {
+			targetMode = normalizeProxyStrategy(matchedGroup.StrategyMode)
+			targetInterval = normalizeFailoverInterval(matchedGroup.Interval, targetMode)
+		} else {
+			targetMode, targetInterval = s.resolveGroupStrategyLocked(prof, groupName)
+		}
+		if strings.TrimSpace(p.StrategyMode) != "" {
+			targetMode = normalizeProxyStrategy(p.StrategyMode)
+			reqInt := p.FailoverInterval
+			if reqInt <= 0 {
+				reqInt = p.Interval
+			}
+			targetMode, targetInterval = s.setGroupStrategyLocked(prof, groupName, targetMode, reqInt, nil)
+		}
+		prof.SelectedGroup = groupName
+		prof.StrategyMode = targetMode
+		prof.FailoverInterval = targetInterval
+		targetNode := ""
+		if matchedGroup != nil {
+			hasCurrent := false
+			for _, n := range matchedGroup.Nodes {
+				if n.Name == prof.SelectedNode {
+					hasCurrent = true
+					targetNode = n.Name
+					break
+				}
+			}
+			if !hasCurrent {
+				if matchedGroup.Now != "" && !isBuiltInPseudoNode(matchedGroup.Now) {
+					targetNode = matchedGroup.Now
+				} else if len(matchedGroup.Nodes) > 0 {
+					targetNode = matchedGroup.Nodes[0].Name
+				}
+			}
+			if targetNode != "" {
+				prof.SelectedNode = targetNode
+			}
+		}
+		enabled := s.state.Enabled
+		err := s.saveLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			if targetMode != "select" || prevStrategy != "select" || targetNode == "" {
+				if err := s.restartCore(ctx); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := s.applySelection(ctx, groupName, targetNode); err != nil {
+					return nil, err
+				}
 			}
 		}
 		return s.Status(ctx), nil
@@ -1411,6 +1578,9 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 					prof.CustomGroups[i].Name = gName
 					prof.CustomGroups[i].Type = gType
 					prof.CustomGroups[i].Interval = gInterval
+					if p.Icon != nil {
+						prof.CustomGroups[i].Icon = strings.TrimSpace(*p.Icon)
+					}
 					prof.CustomGroups[i].Nodes = cleanNodes
 					updated = true
 					break
@@ -1439,24 +1609,29 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 				}
 			}
 		} else {
+			iconVal := ""
+			if p.Icon != nil {
+				iconVal = strings.TrimSpace(*p.Icon)
+			}
 			newGroup := ProxyCustomGroup{
 				ID:       "cg-" + randomHexToken(5),
 				Name:     gName,
 				Type:     gType,
 				Interval: gInterval,
+				Icon:     iconVal,
 				Nodes:    cleanNodes,
 			}
 			prof.CustomGroups = append(prof.CustomGroups, newGroup)
 			if !slices.Contains(prof.GroupOrder, gName) {
 				prof.GroupOrder = append([]string{gName}, prof.GroupOrder...)
 			}
-			// Activate the newly created custom group with its own independent strategy
-			// so choosing fallback / url-test / load-balance takes effect immediately.
-			prof.SelectedGroup = gName
-			prof.StrategyMode = gType
-			prof.FailoverInterval = gInterval
-			if gType != "select" {
-				prof.SelectedNode = ""
+			if prof.SelectedGroup == "" {
+				prof.SelectedGroup = gName
+				prof.StrategyMode = gType
+				prof.FailoverInterval = gInterval
+				if gType != "select" {
+					prof.SelectedNode = ""
+				}
 			}
 		}
 		enabled := s.state.Enabled
@@ -1630,4 +1805,65 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 	default:
 		return nil, fmt.Errorf("未知代理请求 %q", method)
 	}
+}
+
+func (s *ProxyService) resolveGroupStrategyLocked(prof *ProxyProfile, groupName string) (string, int) {
+	for _, cg := range prof.CustomGroups {
+		if strings.TrimSpace(cg.Name) == groupName {
+			mode := normalizeProxyStrategy(cg.Type)
+			return mode, normalizeFailoverInterval(cg.Interval, mode)
+		}
+	}
+	if ov, ok := prof.GroupOverrides[groupName]; ok && strings.TrimSpace(ov.Type) != "" {
+		mode := normalizeProxyStrategy(ov.Type)
+		return mode, normalizeFailoverInterval(ov.Interval, mode)
+	}
+	return "select", 60
+}
+
+func (s *ProxyService) setGroupStrategyLocked(prof *ProxyProfile, groupName, mode string, interval int, icon *string) (string, int) {
+	for i := range prof.CustomGroups {
+		if strings.TrimSpace(prof.CustomGroups[i].Name) == groupName {
+			effMode := normalizeProxyStrategy(prof.CustomGroups[i].Type)
+			if mode != "" {
+				effMode = normalizeProxyStrategy(mode)
+				prof.CustomGroups[i].Type = effMode
+			}
+			effInterval := prof.CustomGroups[i].Interval
+			if interval > 0 {
+				effInterval = normalizeFailoverInterval(interval, effMode)
+				prof.CustomGroups[i].Interval = effInterval
+			} else {
+				effInterval = normalizeFailoverInterval(effInterval, effMode)
+			}
+			if icon != nil {
+				prof.CustomGroups[i].Icon = strings.TrimSpace(*icon)
+			}
+			return effMode, effInterval
+		}
+	}
+	if prof.GroupOverrides == nil {
+		prof.GroupOverrides = make(map[string]ProxyGroupOverride)
+	}
+	ov := prof.GroupOverrides[groupName]
+	effMode := "select"
+	if strings.TrimSpace(ov.Type) != "" {
+		effMode = normalizeProxyStrategy(ov.Type)
+	}
+	if mode != "" {
+		effMode = normalizeProxyStrategy(mode)
+		ov.Type = effMode
+	}
+	effInterval := ov.Interval
+	if interval > 0 {
+		effInterval = normalizeFailoverInterval(interval, effMode)
+		ov.Interval = effInterval
+	} else {
+		effInterval = normalizeFailoverInterval(effInterval, effMode)
+	}
+	if icon != nil {
+		ov.Icon = strings.TrimSpace(*icon)
+	}
+	prof.GroupOverrides[groupName] = ov
+	return effMode, effInterval
 }
