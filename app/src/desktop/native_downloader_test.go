@@ -10,8 +10,71 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+
 	"telegramarchivekit/internal/archive"
 )
+
+type stubCloseInvoker struct {
+	label  string
+	closed bool
+}
+
+func (s *stubCloseInvoker) Invoke(context.Context, bin.Encoder, bin.Decoder) error { return nil }
+func (s *stubCloseInvoker) Close() error                                           { s.closed = true; return nil }
+
+type stubDCBackend struct {
+	homeDC       int
+	homeCalls    int
+	foreignCalls map[int]int
+}
+
+func (b *stubDCBackend) HomeDC() int { return b.homeDC }
+func (b *stubDCBackend) HomePool(int64) (telegram.CloseInvoker, error) {
+	b.homeCalls++
+	return &stubCloseInvoker{label: "home"}, nil
+}
+func (b *stubDCBackend) ForeignDC(_ context.Context, dcID int, _ int64) (telegram.CloseInvoker, error) {
+	if b.foreignCalls == nil {
+		b.foreignCalls = map[int]int{}
+	}
+	b.foreignCalls[dcID]++
+	return &stubCloseInvoker{label: "foreign"}, nil
+}
+func (b *stubDCBackend) FallbackAPI() *tg.Client { return tg.NewClient(&stubCloseInvoker{label: "fallback"}) }
+
+func TestNativeDCPoolUsesHomePoolNotForeignExportForHomeDC(t *testing.T) {
+	backend := &stubDCBackend{homeDC: 5, foreignCalls: map[int]int{}}
+	pool := newNativeDCPoolWithBackend(backend, 4)
+	defer pool.Close()
+
+	// Requesting home DC (5) and dc=0 must use HomePool once, NEVER ForeignDC(5).
+	if _, err := pool.API(context.Background(), 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.API(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if backend.homeCalls != 1 {
+		t.Fatalf("expected HomePool called exactly once for home DC, got %d", backend.homeCalls)
+	}
+	if backend.foreignCalls[5] != 0 {
+		t.Fatalf("ForeignDC must NEVER be called for home DC 5 (causes 400 DC_ID_INVALID), got %d", backend.foreignCalls[5])
+	}
+
+	// Requesting foreign DC (2) must use ForeignDC(2) once and cache it.
+	if _, err := pool.API(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.API(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if backend.foreignCalls[2] != 1 {
+		t.Fatalf("expected ForeignDC(2) called exactly once, got %d", backend.foreignCalls[2])
+	}
+}
 
 func TestPartFileChunkBitmapPauseResumeAndCommit(t *testing.T) {
 	cacheDir := t.TempDir()

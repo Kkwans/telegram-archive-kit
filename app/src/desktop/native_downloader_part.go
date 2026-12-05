@@ -306,6 +306,20 @@ func (p *partFile) ClosePreserve() error {
 	return nil
 }
 
+// CloseAndDiscard closes and removes a zero-progress .part + .part.meta pair
+// so failed attempts that downloaded 0 bytes do not leave empty debris on disk.
+func (p *partFile) CloseAndDiscard() error {
+	p.mu.Lock()
+	if !p.closed && p.file != nil {
+		_ = p.file.Close()
+		p.closed = true
+	}
+	p.mu.Unlock()
+	_ = os.Remove(p.dataPath)
+	_ = os.Remove(p.metaPath)
+	return nil
+}
+
 // CommitToMediaDir flushes, verifies completeness (when totalSize > 0), copies
 // sequentially into mediaDir/<finalName>.tak-tmp -> atomic rename -> finalName,
 // and removes the local .part + .part.meta files only after the target exists.

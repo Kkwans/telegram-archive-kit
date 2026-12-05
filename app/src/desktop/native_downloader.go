@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"mime"
 	"path/filepath"
 	"sort"
@@ -37,6 +38,7 @@ type resolvedMediaFile struct {
 	DocID    int64
 	DCID     int
 	Size     int64
+	IsPhoto  bool
 	FileName string
 	Kind     string
 	Location tg.InputFileLocationClass
@@ -47,14 +49,42 @@ type nativeDCEntry struct {
 	closer  func() error
 }
 
+type nativeDCBackend interface {
+	HomeDC() int
+	HomePool(maxConn int64) (telegram.CloseInvoker, error)
+	ForeignDC(ctx context.Context, dcID int, maxConn int64) (telegram.CloseInvoker, error)
+	FallbackAPI() *tg.Client
+}
+
+type telegramDCBackend struct {
+	client *telegram.Client
+	homeDC int
+}
+
+func (b telegramDCBackend) HomeDC() int { return b.homeDC }
+func (b telegramDCBackend) HomePool(maxConn int64) (telegram.CloseInvoker, error) {
+	return b.client.Pool(maxConn)
+}
+func (b telegramDCBackend) ForeignDC(ctx context.Context, dcID int, maxConn int64) (telegram.CloseInvoker, error) {
+	return b.client.DC(ctx, dcID, maxConn)
+}
+func (b telegramDCBackend) FallbackAPI() *tg.Client { return b.client.API() }
+
 type nativeDCPool struct {
-	client  *telegram.Client
+	backend nativeDCBackend
+	homeDC  int
 	maxConn int64
 	mu      sync.Mutex
+	initMu  sync.Mutex // serializes per-DC creation to prevent concurrent auth.export storms
 	pool    map[int]*nativeDCEntry
 }
 
 func newNativeDCPool(client *telegram.Client, maxConn int) *nativeDCPool {
+	homeDC := client.Config().ThisDC
+	return newNativeDCPoolWithBackend(telegramDCBackend{client: client, homeDC: homeDC}, maxConn)
+}
+
+func newNativeDCPoolWithBackend(backend nativeDCBackend, maxConn int) *nativeDCPool {
 	if maxConn < 2 {
 		maxConn = 2
 	}
@@ -62,35 +92,60 @@ func newNativeDCPool(client *telegram.Client, maxConn int) *nativeDCPool {
 		maxConn = 8
 	}
 	return &nativeDCPool{
-		client:  client,
+		backend: backend,
+		homeDC:  backend.HomeDC(),
 		maxConn: int64(maxConn),
 		pool:    make(map[int]*nativeDCEntry),
 	}
 }
 
 func (p *nativeDCPool) API(ctx context.Context, dcID int) (*tg.Client, error) {
-	if dcID <= 0 {
-		return p.client.API(), nil
+	targetDC := dcID
+	if targetDC <= 0 {
+		targetDC = p.homeDC
 	}
+	if targetDC <= 0 {
+		return p.backend.FallbackAPI(), nil
+	}
+
 	p.mu.Lock()
-	if entry, ok := p.pool[dcID]; ok && entry.invoker != nil {
+	if entry, ok := p.pool[targetDC]; ok && entry.invoker != nil {
 		inv := entry.invoker
 		p.mu.Unlock()
 		return tg.NewClient(inv), nil
 	}
 	p.mu.Unlock()
 
-	inv, err := p.client.DC(ctx, dcID, p.maxConn)
+	p.initMu.Lock()
+	defer p.initMu.Unlock()
+
+	p.mu.Lock()
+	if entry, ok := p.pool[targetDC]; ok && entry.invoker != nil {
+		inv := entry.invoker
+		p.mu.Unlock()
+		return tg.NewClient(inv), nil
+	}
+	p.mu.Unlock()
+
+	var (
+		inv telegram.CloseInvoker
+		err error
+	)
+	if p.homeDC > 0 && targetDC == p.homeDC {
+		// Home DC MUST use client.Pool(maxConn), NOT client.DC(ctx, homeDC, maxConn).
+		// Calling client.DC for homeDC triggers auth.exportAuthorization(homeDC) which
+		// Telegram rejects with 400 DC_ID_INVALID!
+		inv, err = p.backend.HomePool(p.maxConn)
+	} else {
+		inv, err = p.backend.ForeignDC(ctx, targetDC, p.maxConn)
+	}
 	if err != nil {
+		log.Printf("native-dl: open DC %d pool (homeDC=%d) failed: %v", targetDC, p.homeDC, err)
 		return nil, err
 	}
+
 	p.mu.Lock()
-	if existing, ok := p.pool[dcID]; ok && existing.invoker != nil {
-		p.mu.Unlock()
-		_ = inv.Close()
-		return tg.NewClient(existing.invoker), nil
-	}
-	p.pool[dcID] = &nativeDCEntry{invoker: inv, closer: inv.Close}
+	p.pool[targetDC] = &nativeDCEntry{invoker: inv, closer: inv.Close}
 	p.mu.Unlock()
 	return tg.NewClient(inv), nil
 }
@@ -767,6 +822,7 @@ func resolvedFromPhoto(msgID int, photo *tg.Photo, hintName string) *resolvedMed
 		DocID:    photo.ID,
 		DCID:     photo.DCID,
 		Size:     bestSize,
+		IsPhoto:  true,
 		FileName: name,
 		Kind:     "image",
 		Location: &tg.InputPhotoFileLocation{
@@ -822,7 +878,14 @@ func downloadSingleMediaFile(
 	tracker *nativeProgressTracker,
 ) error {
 	finalName := finalMediaFileName(req.ChatID, mf.MsgID, mf.FileName, filepath.Ext(mf.FileName))
-	pf, err := openPartFile(cacheDir, req.ChatID, mf.MsgID, mf.DocID, mf.Size, finalName)
+	// Photos on Telegram can have 1-3 byte metadata size drift (PhotoSize.Size vs
+	// actual JPEG payload), so download photos as clean sequential streams while
+	// documents/videos use exact 512 KB chunk-bitmap resume.
+	partSize := mf.Size
+	if mf.IsPhoto {
+		partSize = 0
+	}
+	pf, err := openPartFile(cacheDir, req.ChatID, mf.MsgID, mf.DocID, partSize, finalName)
 	if err != nil {
 		return fmt.Errorf("打开缓存分片文件失败: %w", err)
 	}
@@ -894,7 +957,7 @@ func downloadSingleMediaFile(
 
 			reqCtx, cancel := context.WithTimeout(ctx, time.Duration(max(30, req.StallSec))*time.Second)
 			res, uerr := api.UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
-				Precise:      true,
+				Precise:      false,
 				CDNSupported: false,
 				Location:     loc,
 				Offset:       offset,
@@ -914,6 +977,9 @@ func downloadSingleMediaFile(
 				}
 			}
 			lastErr = uerr
+			if attempt == 0 {
+				log.Printf("native-dl: msg=%d dc=%d offset=%d upload.getFile err: %v", mf.MsgID, dc, offset, uerr)
+			}
 
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -953,8 +1019,8 @@ func downloadSingleMediaFile(
 	}
 
 	var dlErr error
-	if mf.Size > 0 {
-		// Known-size chunk-bitmap multi-threaded download (true resume!).
+	if !mf.IsPhoto && mf.Size > 0 {
+		// Known-size document/video: chunk-bitmap multi-threaded download (true resume!).
 		missing := pf.MissingChunks()
 		if len(missing) > 0 {
 			chunkJobs := make(chan int, len(missing))
@@ -1043,12 +1109,19 @@ func downloadSingleMediaFile(
 	}
 
 	if dlErr != nil || ctx.Err() != nil {
-		// Preserve .part + .part.meta on disk so resume picks up at exact byte!
-		_ = pf.ClosePreserve()
-		tracker.AbortFile(mf.MsgID, pf.DoneBytes())
+		// Preserve .part + .part.meta on disk when any progress was made so resume
+		// picks up at exact chunk; discard 0-byte debris to keep dl-cache clean.
+		doneNow := pf.DoneBytes()
+		if doneNow > 0 {
+			_ = pf.ClosePreserve()
+		} else {
+			_ = pf.CloseAndDiscard()
+		}
+		tracker.AbortFile(mf.MsgID, doneNow)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		log.Printf("native-dl: msg=%d (%s) failed after %d bytes: %v", mf.MsgID, displayName, doneNow, dlErr)
 		return dlErr
 	}
 
