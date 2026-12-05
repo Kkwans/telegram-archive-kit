@@ -4,7 +4,7 @@ import { Check, Folder, FolderPlus, ImagePlus, Palette, Pencil, RotateCcw, Searc
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Select } from "./Select";
 import { call } from "./rpc";
-import { applyRangeSelect, invertSelection } from "./selection";
+import { applyRangeSelect } from "./selection";
 import { bytes } from "./format";
 import { chatDisplayName } from "./chatDisplay";
 import { AVATAR_COLOR_PRESETS, ChatAvatar, avatarBackground, type LocalChatAvatar } from "./ChatAvatar";
@@ -355,8 +355,6 @@ export function ChatOrganizationDialog({ chats, groups, avatars, libraryKey, ref
     return next;
   });
 
-  const invertVisible = () => setSelected((current) => invertSelection(visible.map((c) => c.slug), current));
-
   const toggleChat = (slug: string, shiftKey = false) => setSelected((current) => {
     const res = applyRangeSelect(visible.map((c) => c.slug), lastChatSlug.current, slug, shiftKey, current);
     lastChatSlug.current = res.anchor;
@@ -434,7 +432,6 @@ export function ChatOrganizationDialog({ chats, groups, avatars, libraryKey, ref
               <label className="chat-organizer-search"><Search size={14} /><input ref={search} type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索显示名称、原始名称或 ID" aria-label="搜索本地聊天" /></label>
               <div className="chat-organizer-toolbar">
                 <label><input ref={selectAll} type="checkbox" checked={allVisible} onChange={toggleVisible} disabled={!visible.length} /> 全选当前列表</label>
-                <button type="button" className="btn sm ghost" disabled={!visible.length} onClick={invertVisible}>反选</button>
                 <span>已选 {selected.size} 个</span>
                 <div className="chat-organizer-destination"><Select value={destination} onChange={setDestination} ariaLabel="目标分组" disabled={!!busy} options={[{ value: "", label: "未分组" }, ...groups.map((group) => ({ value: group.id, label: group.name }))]} /></div>
                 <button className="btn sm primary" disabled={!!busy || selected.size === 0} onClick={() => void edit("assign", { groupId: destination, slugs: [...selected] }, `已整理 ${selected.size} 个聊天`).then((ok) => { if (ok) setSelected(new Set()); })}>移动</button>

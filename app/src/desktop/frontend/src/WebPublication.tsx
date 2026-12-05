@@ -423,19 +423,6 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
     });
   }
 
-  function invertReadyChats() {
-    setDraft((previous) => {
-      if (!previous || previous.scope.all) return previous;
-      const curMap = new Map((previous.scope.chats ?? []).map((item) => [item.slug, item]));
-      const readyVisible = filtered.filter((c) => c.ready);
-      for (const c of readyVisible) {
-        if (curMap.get(c.slug)?.id === c.id) curMap.delete(c.slug);
-        else curMap.set(c.slug, { slug: c.slug, id: c.id });
-      }
-      return { ...previous, scope: { all: false, chats: [...curMap.values()] } };
-    });
-  }
-
   function selectAllReady() {
     setDraft((previous) => {
       if (!previous || previous.scope.all) return previous;
@@ -805,7 +792,6 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                     {!draft.scope.all && (
                       <div className="publish-bulk-select">
                         <button type="button" className="btn sm ghost" disabled={settingsLocked || eligible === 0} onClick={selectAllReady}>全选已就绪</button>
-                        <button type="button" className="btn sm ghost" disabled={settingsLocked || eligible === 0} onClick={invertReadyChats}>反选</button>
                         <button type="button" className="btn sm ghost" disabled={settingsLocked || chosen === 0} onClick={clearSelectedChats}>清空</button>
                       </div>
                     )}

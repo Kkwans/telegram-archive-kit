@@ -398,6 +398,16 @@ function GroupIconPicker({
   }, [open, updatePos]);
 
   const activeCat = GROUP_ICON_TABS.find((t) => t.id === cat) || GROUP_ICON_TABS[0];
+  const [hoveredTip, setHoveredTip] = useState<{ label: string; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) setHoveredTip(null);
+  }, [open, cat]);
+
+  const showCellTip = (label: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    setHoveredTip({ label, x: rect.left + rect.width / 2, y: rect.top - 8 });
+  };
 
   return (
     <div className="proxy-icon-picker">
@@ -407,8 +417,8 @@ function GroupIconPicker({
         className={`proxy-icon-trigger ${value ? "has-icon" : ""}`}
         disabled={disabled}
         aria-expanded={open}
-        aria-label="选择分组图标（非必填）"
-        data-tip={value ? "更换或清除分组图标" : "设置分组图标（可选）"}
+        aria-label="选择分组图标"
+        data-tip={value ? "更换或清除图标" : "设置分组图标"}
         onClick={() => setOpen((v) => !v)}
       >
         {value ? renderStoredIcon(value, "sm") : <SmilePlus size={15} />}
@@ -422,41 +432,21 @@ function GroupIconPicker({
             aria-label="选择分组图标"
             style={{ top: pos.top, left: pos.left }}
           >
-            <div className="proxy-icon-tabs" role="tablist">
-              {GROUP_ICON_TABS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={cat === t.id}
-                  className={cat === t.id ? "on" : ""}
-                  onClick={() => setCat(t.id)}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-            <div className="proxy-icon-grid">
-              {activeCat.items.map((item) => {
-                const selected = value === item.value;
-                return (
+            <div className="proxy-icon-head">
+              <div className="proxy-icon-tabs" role="tablist">
+                {GROUP_ICON_TABS.map((t) => (
                   <button
-                    key={item.value}
+                    key={t.id}
                     type="button"
-                    className={`proxy-icon-cell ${selected ? "selected" : ""}`}
-                    title={item.label}
-                    onClick={() => {
-                      onChange(item.value);
-                      setOpen(false);
-                    }}
+                    role="tab"
+                    aria-selected={cat === t.id}
+                    className={cat === t.id ? "on" : ""}
+                    onClick={() => setCat(t.id)}
                   >
-                    {renderStoredIcon(item.value, "sm")}
+                    {t.label}
                   </button>
-                );
-              })}
-            </div>
-            <div className="proxy-icon-foot">
-              <span>图标为可选项</span>
+                ))}
+              </div>
               {value && (
                 <button
                   type="button"
@@ -466,10 +456,48 @@ function GroupIconPicker({
                     setOpen(false);
                   }}
                 >
-                  清除图标
+                  清除
                 </button>
               )}
             </div>
+            <div
+              className="proxy-icon-grid"
+              onMouseLeave={() => setHoveredTip(null)}
+              onScroll={() => setHoveredTip(null)}
+            >
+              {activeCat.items.map((item) => {
+                const selected = value === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={`proxy-icon-cell ${selected ? "selected" : ""}`}
+                    aria-label={item.label}
+                    onMouseEnter={(e) => showCellTip(item.label, e.currentTarget)}
+                    onFocus={(e) => showCellTip(item.label, e.currentTarget)}
+                    onBlur={() => setHoveredTip(null)}
+                    onClick={() => {
+                      onChange(item.value);
+                      setHoveredTip(null);
+                      setOpen(false);
+                    }}
+                  >
+                    {renderStoredIcon(item.value, "sm")}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body
+        )}
+      {open && hoveredTip &&
+        createPortal(
+          <div
+            className="proxy-icon-tooltip"
+            role="tooltip"
+            style={{ left: hoveredTip.x, top: hoveredTip.y }}
+          >
+            {hoveredTip.label}
           </div>,
           document.body
         )}
@@ -1584,7 +1612,7 @@ export function ProxyPage({
           <div className="page-head-copy">
             <h1>网络代理</h1>
             <p className="sub">
-              TAK 独立内置 Mihomo 代理，绑定物理网卡直出，与外部 FlClash / 系统代理 / TUN 完全隔离，仅接管 TAK 下载与在线请求。
+              TAK 独立内置 Mihomo 代理，绑定物理网卡直出，与外部代理软件 / 系统代理 / TUN 完全隔离，仅接管 TAK 下载与在线请求。
             </p>
           </div>
           <div className="actions">
@@ -1637,12 +1665,21 @@ export function ProxyPage({
         <div className="page-head-copy">
           <h1>网络代理</h1>
           <p className="sub">
-            TAK 独立内置 Mihomo 代理，绑定物理网卡直出，与外部 FlClash / 系统代理 / TUN 完全隔离，仅接管 TAK 下载与在线请求。
+            TAK 独立内置 Mihomo 代理，绑定物理网卡直出，与外部代理软件 / 系统代理 / TUN 完全隔离，仅接管 TAK 下载与在线请求。
           </p>
         </div>
         <div className="actions">
           <button className="btn ghost" onClick={() => void refresh()} disabled={Boolean(busy)}>
             <RefreshCw size={14} /> 刷新
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={Boolean(busy)}
+            onClick={openDelaySettings}
+            data-tip="配置延迟测试站点与节点延迟刷新频率"
+          >
+            <Settings2 size={14} /> 测速设置
           </button>
           {status?.coreInstalled && (
             <button
@@ -1806,7 +1843,7 @@ export function ProxyPage({
           <div className="proxy-nic-picker">
             <span
               className="proxy-control-label proxy-hover-hint"
-              data-tip="推荐使用「自动探测」：自动识别当前上网的物理网卡（如 WLAN / 以太网）并绕过外部 FlClash TUN，切换网络后无需重设；「固定绑定」仅在多网卡需锁死某一物理口时使用。"
+              data-tip="推荐使用「自动探测」：自动识别当前上网的物理网卡（如 WLAN / 以太网）并绕过外部代理 TUN，切换网络后无需重设；「固定绑定」仅在多网卡需锁死某一物理口时使用。"
             >
               <Wifi size={13} /> 独立出站网卡
             </span>
@@ -1821,15 +1858,6 @@ export function ProxyPage({
           </div>
 
           <div className="proxy-hero-controls-right">
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={Boolean(busy)}
-              onClick={openDelaySettings}
-              data-tip="配置延迟测试站点与左下角当前节点实时延迟自动刷新频率"
-            >
-              <Settings2 size={13} /> 测速设置
-            </button>
             <label
               className="proxy-inline-switch"
               data-tip="机场订阅域名直连无法访问时开启，通过本地代理拉取与更新订阅"
@@ -2733,7 +2761,7 @@ export function ProxyPage({
 
             <div className="proxy-cg-meta">
               <div className="field proxy-cg-name-field">
-                <span>分组图标与名称（图标可选）</span>
+                <span>分组名称</span>
                 <div className="proxy-cg-name-row">
                   <GroupIconPicker value={cgIcon} onChange={setCgIcon} disabled={Boolean(busy)} />
                   <input
@@ -3189,9 +3217,6 @@ export function ProxyPage({
                   onChange={setDelayIntervalDraft}
                   options={DELAY_AUTO_INTERVAL_OPTIONS}
                 />
-                <small className="proxy-delay-cfg-hint">
-                  仅对当前正在使用的单个出站节点发轻量 204 探测（约几 KB），30–60 秒间隔安全稳定、不会被机场或测试站点拉黑。
-                </small>
               </div>
             </div>
             <div className="modal-actions">

@@ -74,7 +74,7 @@ import { pinyin } from "pinyin-pro";
 import { call } from "./rpc";
 import { chatDisplayName } from "./chatDisplay";
 import { Select } from "./Select";
-import { applyRangeSelect, invertSelection } from "./selection";
+import { applyRangeSelect } from "./selection";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteConnections, type SavedRemoteConnection } from "./RemoteConnections";
 import { AllOnlineUpdateDialog, OnlineChatPickerDialog, OnlineUpdateDialog, onlineTargetFromChat, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
@@ -3884,10 +3884,6 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       return res.next;
     });
   };
-  const invertVisibleSel = () => {
-    const scope = visibleChatSlugs.length > 0 ? visibleChatSlugs : sortedChats.map((c) => c.slug);
-    setSel((prev) => invertSelection(scope, prev));
-  };
   const allSelected = chats.length > 0 && sel.size === chats.length;
   const toggleAll = () => setSel(allSelected ? new Set() : new Set(chats.map((c) => c.slug)));
   const selectedChats = chats.filter((c) => sel.has(c.slug));
@@ -4278,9 +4274,6 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
           </button>
           <button className="btn sm danger" disabled={busy === "bulk" || sel.size === 0} onClick={deleteSelected}>
             <Trash2 size={12} /> 删除
-          </button>
-          <button className="btn sm ghost" disabled={busy === "bulk" || chats.length === 0} onClick={invertVisibleSel} data-tip="反选当前展开或全部聊天">
-            反选
           </button>
           <button className="btn sm ghost" disabled={busy === "bulk" || sel.size === 0} onClick={() => setSel(new Set())}>
             <X size={12} /> 取消选择

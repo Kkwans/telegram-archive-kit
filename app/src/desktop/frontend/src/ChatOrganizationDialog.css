@@ -106,7 +106,8 @@ html[data-theme="dark"] .chat-organizer-groups { background: linear-gradient(135
 }
 .local-chat-group-items {
   position: relative; display: flex; flex-direction: column; gap: 1px; min-width: 0;
-  padding: 2px 0 4px 26px;
+  /* Exact 31px avatar left edge = 23px pad + 1px .chat-item border + 7px .chat-item pad, matching parent .local-chat-group-icon left edge. */
+  padding: 2px 0 4px 23px;
 }
 /* Align tree guide line strictly with the 27px sidebar icon centerline (8px chat-list pad + 18.5px + 0.5px half-stroke = 27px). */
 .local-chat-group-items::before {

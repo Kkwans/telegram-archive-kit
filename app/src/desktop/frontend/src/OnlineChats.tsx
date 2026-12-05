@@ -14,7 +14,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { call } from "./rpc";
-import { applyRangeSelect, invertSelection } from "./selection";
+import { applyRangeSelect } from "./selection";
 import { ChatAvatar } from "./ChatAvatar";
 import { bytes, dateTime } from "./format";
 import { Select } from "./Select";
@@ -382,7 +382,6 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
     lastCheckedPeer.current = res.anchor;
     return res.next;
   }), []);
-  const invertVisibleChecked = () => setCheckedPeers((current) => invertSelection(visible.map((c) => c.peer), current));
   const canExport = !!data?.chats.length;
   const resultCount = !data ? (loading ? "正在读取会话…" : "尚无会话数据") : unknownInScope > 0
     ? `${visible.length ? `${visible.length} 个已确认` : "尚无已确认结果"} · ${unknownInScope} 个所有权待确认`
@@ -527,8 +526,11 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
                 return next;
               })} /> 全选当前列表</label>
               <span>已选 {checkedPeers.size} 个</span>
-              <button className="btn sm ghost" disabled={!visible.length} onClick={invertVisibleChecked}>反选</button>
-              {checkedPeers.size > 0 && <button className="btn sm ghost" onClick={() => setCheckedPeers(new Set())}>清空</button>}
+              {checkedPeers.size > 0 && (
+                <button type="button" className="online-clear-btn" onClick={() => setCheckedPeers(new Set())}>
+                  清空选择
+                </button>
+              )}
               <button className="btn sm primary" disabled={selectedOnline.length === 0 || ctx.chatsStatus !== "ready"} data-tip={ctx.chatsStatus !== "ready" ? "等待本地聊天列表加载完成，以便安全匹配已有档案" : undefined} onClick={() => setBatchOpen(true)}><CloudDownload size={12} /> 批量归档</button>
             </div>
             <OnlineChatList

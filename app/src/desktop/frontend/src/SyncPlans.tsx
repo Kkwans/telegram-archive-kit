@@ -821,15 +821,6 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
   const visibleSelected = visible.filter((chat) => selected.has(chat.peer)).length;
   const allVisibleSelected = visible.length > 0 && visibleSelected === visible.length;
   const toggleAllVisible = () => setChatsSelected(visible, !allVisibleSelected);
-  const invertAllVisible = () => setDraft((prev) => {
-    const visibleMap = new Map(visible.map((c) => [c.peer, c]));
-    const existing = new Set(prev.targets.map(({ peer }) => peer));
-    const kept = prev.targets.filter(({ peer }) => !visibleMap.has(peer));
-    const additions = visible
-      .filter((c) => !existing.has(c.peer))
-      .map((c) => ({ peer: c.peer, slug: c.localSlug, name: c.name }));
-    return { ...prev, targets: [...kept, ...additions] };
-  });
   const canSave = !libraryChanged && !!draft.name.trim() && validTime && validDays && draft.targets.length > 0 && (!mediaEnabled || draft.mediaKinds.length > 0) && (!!plan || hasSession);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -870,7 +861,6 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
               <label className="task-search"><Search size={14} /><input type="search" aria-label="搜索聊天" placeholder="搜索名称、用户名或 ID" value={query} onChange={(event) => { setQuery(event.target.value); setChatPage(1); }} /></label>
               <Select value={activeFolder ? `folder:${activeFolder.id}` : filter} options={filterOptions} ariaLabel="筛选归档对象" onChange={changeFilter} disabled={saving} />
               <button type="button" className="btn sm ghost plan-select-all" aria-pressed={allVisibleSelected} disabled={!visible.length} onClick={toggleAllVisible}><ListChecks size={14} />{allVisibleSelected ? "取消全选" : "全选"}</button>
-              <button type="button" className="btn sm ghost" disabled={!visible.length} onClick={invertAllVisible}>反选</button>
               <button type="button" className="icon-btn" aria-label="刷新聊天" data-tip="刷新聊天" disabled={!canFetchChats || loading} onClick={() => setRefreshSeq((value) => value + 1)}><RefreshCw size={14} className={loading ? "spin" : ""} /></button>
             </div>
             <div className="plan-chat-list" aria-label="可选择的聊天" ref={chatList}>
