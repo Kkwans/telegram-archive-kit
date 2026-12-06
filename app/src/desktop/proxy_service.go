@@ -153,9 +153,37 @@ type ProxyService struct {
 
 	speedtest     *proxySpeedtestManager
 	monitor       *proxyTrafficMonitor
+	onRouteChange func()
 	delayStopCh   chan struct{}
 	delayWakeCh   chan struct{}
 	delayStopOnce sync.Once
+}
+
+// SetOnRouteChange registers a callback invoked whenever the active proxy node,
+// strategy or core process switches so active downloaders can immediately recycle
+// stale TCP sockets onto the new route.
+func (s *ProxyService) SetOnRouteChange(fn func()) {
+	s.mu.Lock()
+	s.onRouteChange = fn
+	s.mu.Unlock()
+}
+
+func (s *ProxyService) notifyRouteChanged() {
+	s.mu.Lock()
+	fn := s.onRouteChange
+	s.mu.Unlock()
+	if fn != nil {
+		go fn()
+	}
+}
+
+func (s *ProxyService) closeActiveConnections(ctx context.Context) {
+	if running, _ := s.runner.Running(); !running {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _ = s.runner.apiRequest(cctx, http.MethodDelete, "/connections", nil)
 }
 
 const defaultDelayAutoInterval = 30
@@ -475,6 +503,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 					s.mu.Unlock()
 				}
 				s.wakeDelayPoller()
+				s.notifyRouteChanged()
 				return nil
 			}
 		}
@@ -488,6 +517,7 @@ func (s *ProxyService) restartCore(ctx context.Context) error {
 		}
 	}
 	s.wakeDelayPoller()
+	s.notifyRouteChanged()
 	return nil
 }
 
@@ -550,7 +580,9 @@ func (s *ProxyService) applySelection(ctx context.Context, groupName, nodeName s
 	}
 	s.effectiveNode = nodeName
 	s.mu.Unlock()
+	s.closeActiveConnections(ctx)
 	s.wakeDelayPoller()
+	s.notifyRouteChanged()
 	return nil
 }
 

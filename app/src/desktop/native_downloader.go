@@ -29,12 +29,40 @@ type nativeDownloader struct {
 	cacheRootOverride string
 	peerMu            sync.Mutex
 	peerCache         map[string]tg.InputPeerClass
+	poolMu            sync.Mutex
+	activePool        *nativeConnPool
 }
 
 func newNativeDownloader(online *OnlineService) *nativeDownloader {
 	return &nativeDownloader{
 		online:    online,
 		peerCache: make(map[string]tg.InputPeerClass),
+	}
+}
+
+func (d *nativeDownloader) setActivePool(p *nativeConnPool) {
+	d.poolMu.Lock()
+	d.activePool = p
+	d.poolMu.Unlock()
+}
+
+func (d *nativeDownloader) clearActivePool(p *nativeConnPool) {
+	d.poolMu.Lock()
+	if d.activePool == p {
+		d.activePool = nil
+	}
+	d.poolMu.Unlock()
+}
+
+// NotifyProxySwitched recycles all active MTProto download sockets so ongoing
+// chunk transfers immediately reconnect through the newly selected proxy node
+// instead of hanging at 0 B/s on stale sockets.
+func (d *nativeDownloader) NotifyProxySwitched() {
+	d.poolMu.Lock()
+	p := d.activePool
+	d.poolMu.Unlock()
+	if p != nil {
+		p.RecycleAll("proxy-switch")
 	}
 }
 
@@ -59,9 +87,13 @@ const (
 
 type nativeHomeSlot struct {
 	id        int
+	client    *telegram.Client
 	api       *tg.Client
+	cancel    context.CancelFunc
 	sem       chan struct{}
 	inFlight  atomic.Int32
+	timeouts  atomic.Int32
+	dead      atomic.Bool
 	coolUntil atomic.Int64 // unix nanos; brief cooldown after timeout/retryUntilAck
 }
 
@@ -121,8 +153,14 @@ type nativeConnPool struct {
 	homeSlots  []*nativeHomeSlot
 	clients    []*telegram.Client
 	foreign    map[int][]*nativeForeignSlot
+	spawnHome  func()
+	nextHomeID atomic.Int64
 	foreignGen atomic.Uint64
 	rr         atomic.Uint64
+
+	epochMu     sync.RWMutex
+	epochCtx    context.Context
+	epochCancel context.CancelFunc
 
 	foreignInitMu sync.Mutex
 	notify        chan struct{}
@@ -144,13 +182,42 @@ func newNativeConnPoolWithOpener(homeDC int, foreignCap int, opener nativeForeig
 	if foreignCap > maxForeignSlotsPerDC {
 		foreignCap = maxForeignSlotsPerDC
 	}
+	epochCtx, epochCancel := context.WithCancel(context.Background())
 	return &nativeConnPool{
 		homeDC:        homeDC,
 		foreignCap:    foreignCap,
 		initTimeout:   20 * time.Second,
 		foreignOpener: opener,
 		foreign:       make(map[int][]*nativeForeignSlot),
+		epochCtx:      epochCtx,
+		epochCancel:   epochCancel,
 		notify:        make(chan struct{}, 64),
+	}
+}
+
+func (p *nativeConnPool) SetHomeSpawner(fn func()) {
+	p.mu.Lock()
+	p.spawnHome = fn
+	p.mu.Unlock()
+}
+
+func (p *nativeConnPool) EpochContext() context.Context {
+	p.epochMu.RLock()
+	ctx := p.epochCtx
+	p.epochMu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (p *nativeConnPool) rotateEpoch() {
+	p.epochMu.Lock()
+	oldCancel := p.epochCancel
+	p.epochCtx, p.epochCancel = context.WithCancel(context.Background())
+	p.epochMu.Unlock()
+	if oldCancel != nil {
+		oldCancel()
 	}
 }
 
@@ -162,16 +229,22 @@ func (p *nativeConnPool) signal() {
 }
 
 func (p *nativeConnPool) AddHomeClient(c *telegram.Client) {
+	p.AddHomeClientWithCancel(c, nil)
+}
+
+func (p *nativeConnPool) AddHomeClientWithCancel(c *telegram.Client, cancel context.CancelFunc) {
 	if c == nil {
 		return
 	}
+	id := int(p.nextHomeID.Add(1))
 	p.mu.Lock()
-	id := len(p.homeSlots)
 	p.clients = append(p.clients, c)
 	p.homeSlots = append(p.homeSlots, &nativeHomeSlot{
-		id:  id,
-		api: c.API(),
-		sem: make(chan struct{}, maxInFlightPerHomeSocket),
+		id:     id,
+		client: c,
+		api:    c.API(),
+		cancel: cancel,
+		sem:    make(chan struct{}, maxInFlightPerHomeSocket),
 	})
 	count := len(p.homeSlots)
 	p.mu.Unlock()
@@ -180,18 +253,121 @@ func (p *nativeConnPool) AddHomeClient(c *telegram.Client) {
 }
 
 func (p *nativeConnPool) AddHomeAPI(api *tg.Client) {
+	p.AddHomeAPIWithCancel(api, nil)
+}
+
+func (p *nativeConnPool) AddHomeAPIWithCancel(api *tg.Client, cancel context.CancelFunc) {
 	if api == nil {
 		return
 	}
+	id := int(p.nextHomeID.Add(1))
 	p.mu.Lock()
-	id := len(p.homeSlots)
 	p.homeSlots = append(p.homeSlots, &nativeHomeSlot{
-		id:  id,
-		api: api,
-		sem: make(chan struct{}, maxInFlightPerHomeSocket),
+		id:     id,
+		api:    api,
+		cancel: cancel,
+		sem:    make(chan struct{}, maxInFlightPerHomeSocket),
 	})
 	p.mu.Unlock()
 	p.signal()
+}
+
+func (p *nativeConnPool) evictHomeSlot(target *nativeHomeSlot, respawn bool) {
+	if target == nil || !target.dead.CompareAndSwap(false, true) {
+		return
+	}
+	p.mu.Lock()
+	keptSlots := make([]*nativeHomeSlot, 0, len(p.homeSlots))
+	for _, s := range p.homeSlots {
+		if s != target {
+			keptSlots = append(keptSlots, s)
+		}
+	}
+	p.homeSlots = keptSlots
+	if target.client != nil {
+		keptClients := make([]*telegram.Client, 0, len(p.clients))
+		for _, c := range p.clients {
+			if c != target.client {
+				keptClients = append(keptClients, c)
+			}
+		}
+		p.clients = keptClients
+	}
+	spawner := p.spawnHome
+	p.mu.Unlock()
+
+	log.Printf("native-dl: recycling stalled home DC %d slot #%d", p.homeDC, target.id)
+	if target.cancel != nil {
+		target.cancel()
+	}
+	p.signal()
+	if respawn && spawner != nil {
+		go spawner()
+	}
+}
+
+// RecycleAll drops all recyclable home & foreign connections and rotates the
+// request epoch so in-flight RPCs abort immediately and reconnect over the new route.
+func (p *nativeConnPool) RecycleAll(reason string) {
+	p.rotateEpoch()
+
+	p.mu.Lock()
+	var toCancel []context.CancelFunc
+	keptSlots := make([]*nativeHomeSlot, 0, len(p.homeSlots))
+	keptClients := make([]*telegram.Client, 0, len(p.clients))
+	respawnCount := 0
+	coolUntil := time.Now().Add(4 * time.Second).UnixNano()
+	for _, s := range p.homeSlots {
+		if s.cancel != nil {
+			if s.dead.CompareAndSwap(false, true) {
+				toCancel = append(toCancel, s.cancel)
+				respawnCount++
+			}
+			continue
+		}
+		// Primary slot cannot be canceled without ending Download(); cool it
+		// briefly while freshly spawned workers take over on the new proxy node.
+		s.coolUntil.Store(coolUntil)
+		s.timeouts.Store(0)
+		keptSlots = append(keptSlots, s)
+		if s.client != nil {
+			keptClients = append(keptClients, s.client)
+		}
+	}
+	p.homeSlots = keptSlots
+	p.clients = keptClients
+
+	var foreignToClose []*nativeForeignSlot
+	for dc, list := range p.foreign {
+		foreignToClose = append(foreignToClose, list...)
+		delete(p.foreign, dc)
+	}
+	spawner := p.spawnHome
+	p.mu.Unlock()
+
+	log.Printf("native-dl: RecycleAll(%s): canceled %d home workers, closed %d foreign slots, respawning %d",
+		reason, len(toCancel), len(foreignToClose), respawnCount)
+
+	for _, cancel := range toCancel {
+		cancel()
+	}
+	for _, s := range foreignToClose {
+		if s != nil && s.closed.CompareAndSwap(false, true) && s.invoker != nil {
+			go func(inv telegram.CloseInvoker) { _ = inv.Close() }(s.invoker)
+		}
+	}
+	p.signal()
+	if spawner != nil && respawnCount > 0 {
+		for i := 0; i < respawnCount; i++ {
+			delay := time.Duration(i) * 80 * time.Millisecond
+			go func(d time.Duration) {
+				if d > 0 {
+					time.Sleep(d)
+				}
+				spawner()
+			}(delay)
+		}
+	}
 }
 
 func (p *nativeConnPool) HomeSlotCount() int {
@@ -241,6 +417,9 @@ func (p *nativeConnPool) acquireHome(ctx context.Context) (*nativeLease, error) 
 			for pass := 0; pass < 2 && best == nil; pass++ {
 				for i := 0; i < len(slots); i++ {
 					s := slots[(start+i)%len(slots)]
+					if s.dead.Load() {
+						continue
+					}
 					if pass == 0 && s.coolUntil.Load() > nowNano {
 						continue
 					}
@@ -254,6 +433,10 @@ func (p *nativeConnPool) acquireHome(ctx context.Context) (*nativeLease, error) 
 			if best != nil {
 				select {
 				case best.sem <- struct{}{}:
+					if best.dead.Load() {
+						<-best.sem
+						continue
+					}
 					best.inFlight.Add(1)
 					slot := best
 					return &nativeLease{
@@ -268,11 +451,15 @@ func (p *nativeConnPool) acquireHome(ctx context.Context) (*nativeLease, error) 
 						},
 						onSuccess: func() {
 							slot.coolUntil.Store(0)
+							slot.timeouts.Store(0)
 						},
 						onTimeout: func() {
 							// Briefly cool down a slow/stalled socket for 3s so the
 							// retry immediately picks a healthy sibling TCP connection.
 							slot.coolUntil.Store(time.Now().Add(3 * time.Second).UnixNano())
+							if slot.timeouts.Add(1) >= 2 && slot.cancel != nil {
+								p.evictHomeSlot(slot, true)
+							}
 						},
 					}, nil
 				default:
@@ -787,16 +974,41 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 		homeDC := primaryClient.Config().ThisDC
 		connPool := newNativeConnPool(homeDC, primaryClient, min(maxForeignSlotsPerDC, max(2, poolSize/2)))
 		defer connPool.Close()
+		d.setActivePool(connPool)
+		defer d.clearActivePool(connPool)
 
 		// Spin up additional independent TCP worker clients in parallel right away
 		// (staggered slightly) so multi-connection bandwidth ramps to full speed
-		// within ~1 second without delaying initial file start.
+		// within ~1 second without delaying initial file start. Each worker owns
+		// a dedicated cancellable context so stalled sockets or proxy switches can
+		// immediately tear down and respawn clean TCP connections.
 		poolCtx, poolCancel := context.WithCancel(runCtx)
 		var poolWG sync.WaitGroup
 		defer func() {
 			poolCancel()
 			poolWG.Wait()
 		}()
+		spawnWorker := func() {
+			if poolCtx.Err() != nil {
+				return
+			}
+			poolWG.Add(1)
+			go func() {
+				defer poolWG.Done()
+				slotCtx, slotCancel := context.WithCancel(poolCtx)
+				defer slotCancel()
+				wc, werr := newClient()
+				if werr != nil {
+					return
+				}
+				_ = wc.Run(slotCtx, func(wCtx context.Context) error {
+					connPool.AddHomeClientWithCancel(wc, slotCancel)
+					<-wCtx.Done()
+					return nil
+				})
+			}()
+		}
+		connPool.SetHomeSpawner(spawnWorker)
 		for s := 1; s < poolSize; s++ {
 			workerIdx := s
 			poolWG.Add(1)
@@ -809,15 +1021,7 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 						return
 					}
 				}
-				wc, werr := newClient()
-				if werr != nil {
-					return
-				}
-				_ = wc.Run(poolCtx, func(wCtx context.Context) error {
-					connPool.AddHomeClient(wc)
-					<-wCtx.Done()
-					return nil
-				})
+				spawnWorker()
 			}()
 		}
 
@@ -1372,7 +1576,7 @@ func downloadSingleMediaFile(
 	}
 
 	fetchChunk := func(chunkCtx context.Context, offset int64, limit int) ([]byte, error) {
-		maxAttempts := max(4, min(6, req.MaxRetries+2))
+		maxAttempts := max(6, req.MaxRetries+3)
 		chunkTimeout := 20 * time.Second
 		if req.StallSec > 0 {
 			sec := req.StallSec / 2
@@ -1386,10 +1590,12 @@ func downloadSingleMediaFile(
 		}
 
 		var lastErr error
+		routeRecycles := 0
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
 			}
+			epochCtx := pool.EpochContext()
 			loc, dc := getLocDC()
 			lease, aerr := pool.Acquire(chunkCtx, dc)
 			if aerr != nil {
@@ -1405,6 +1611,7 @@ func downloadSingleMediaFile(
 			}
 
 			reqCtx, cancel := context.WithTimeout(chunkCtx, chunkTimeout)
+			stopEpochWatch := context.AfterFunc(epochCtx, cancel)
 			res, uerr := lease.api.UploadGetFile(reqCtx, &tg.UploadGetFileRequest{
 				Precise:      true,
 				CDNSupported: false,
@@ -1412,6 +1619,7 @@ func downloadSingleMediaFile(
 				Offset:       offset,
 				Limit:        limit,
 			})
+			stopEpochWatch()
 			cancel()
 
 			if uerr == nil {
@@ -1428,6 +1636,20 @@ func downloadSingleMediaFile(
 				}
 			}
 			lastErr = uerr
+			// If a proxy node switch recycled the pool, aborting this in-flight
+			// RPC is expected: do not burn retry budget; re-acquire on the new node.
+			if epochCtx.Err() != nil && chunkCtx.Err() == nil && routeRecycles < 8 {
+				lease.Release()
+				routeRecycles++
+				attempt--
+				tracker.SetDetail("代理节点已切换，正在自动重建连接并恢复下载…")
+				select {
+				case <-time.After(250 * time.Millisecond):
+					continue
+				case <-chunkCtx.Done():
+					return nil, chunkCtx.Err()
+				}
+			}
 			isTimeoutLike := errors.Is(uerr, context.DeadlineExceeded) || strings.Contains(uerr.Error(), "retryUntilAck")
 			if isTimeoutLike {
 				lease.ReportTimeout()

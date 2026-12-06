@@ -292,3 +292,138 @@ func TestSanitizeAndFinalMediaFileName(t *testing.T) {
 		t.Fatalf("MessageIDFromFilename failed for %q", noExt)
 	}
 }
+
+func TestNativeConnPoolAutoEvictsStalledHomeSlotAndRespawns(t *testing.T) {
+	pool := newNativeConnPoolWithOpener(5, 2, nil)
+	defer pool.Close()
+
+	var (
+		mu       sync.Mutex
+		canceled bool
+		respawns int
+		doneCh   = make(chan struct{}, 2)
+	)
+	pool.SetHomeSpawner(func() {
+		mu.Lock()
+		respawns++
+		mu.Unlock()
+		pool.AddHomeAPIWithCancel(tg.NewClient(&stubCloseInvoker{label: "respawned"}), func() {})
+		doneCh <- struct{}{}
+	})
+	pool.AddHomeAPIWithCancel(tg.NewClient(&stubCloseInvoker{label: "worker-1"}), func() {
+		mu.Lock()
+		canceled = true
+		mu.Unlock()
+	})
+
+	lease, err := pool.Acquire(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origID := lease.slotID
+	// 1st timeout cools down only; 2nd consecutive timeout evicts, cancels, and respawns.
+	lease.ReportTimeout()
+	mu.Lock()
+	c1 := canceled
+	mu.Unlock()
+	if c1 {
+		t.Fatal("single timeout must not evict home slot")
+	}
+	lease.ReportTimeout()
+	lease.Release()
+
+	select {
+	case <-doneCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected stalled home slot eviction to trigger respawn")
+	}
+	mu.Lock()
+	c2, rc := canceled, respawns
+	mu.Unlock()
+	if !c2 || rc != 1 {
+		t.Fatalf("expected canceled=true respawns=1, got canceled=%v respawns=%d", c2, rc)
+	}
+	next, err := pool.Acquire(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Release()
+	if next.slotID == origID {
+		t.Fatalf("expected new respawned slot ID, still got evicted slot %d", origID)
+	}
+}
+
+func TestNativeConnPoolRecycleAllRotatesEpochAndRespawns(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		foreignInvokers []*stubCloseInvoker
+		workerCancels   int
+		respawnCh       = make(chan struct{}, 4)
+	)
+	pool := newNativeConnPoolWithOpener(5, 2, func(ctx context.Context, dcID int, _ int) (telegram.CloseInvoker, error) {
+		inv := &stubCloseInvoker{label: "foreign"}
+		mu.Lock()
+		foreignInvokers = append(foreignInvokers, inv)
+		mu.Unlock()
+		return inv, nil
+	})
+	defer pool.Close()
+
+	// 1 non-recyclable primary + 2 recyclable workers
+	pool.AddHomeAPI(tg.NewClient(&stubCloseInvoker{label: "primary"}))
+	for i := 0; i < 2; i++ {
+		pool.AddHomeAPIWithCancel(tg.NewClient(&stubCloseInvoker{label: "worker"}), func() {
+			mu.Lock()
+			workerCancels++
+			mu.Unlock()
+		})
+	}
+	pool.SetHomeSpawner(func() {
+		pool.AddHomeAPIWithCancel(tg.NewClient(&stubCloseInvoker{label: "fresh"}), func() {})
+		respawnCh <- struct{}{}
+	})
+
+	fLease, err := pool.Acquire(context.Background(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fLease.Release()
+
+	oldEpoch := pool.EpochContext()
+	if oldEpoch.Err() != nil {
+		t.Fatal("epoch context should be active before RecycleAll")
+	}
+
+	pool.RecycleAll("proxy-switch")
+
+	if oldEpoch.Err() == nil {
+		t.Fatal("RecycleAll must cancel previous epoch context immediately")
+	}
+	if pool.EpochContext().Err() != nil {
+		t.Fatal("new epoch context must be active after RecycleAll")
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-respawnCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for respawn #%d", i+1)
+		}
+	}
+	mu.Lock()
+	wc := workerCancels
+	invs := append([]*stubCloseInvoker(nil), foreignInvokers...)
+	mu.Unlock()
+	if wc != 2 {
+		t.Fatalf("expected 2 worker cancels, got %d", wc)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(invs) > 0 && invs[0].isClosed() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(invs) == 0 || !invs[0].isClosed() {
+		t.Fatal("RecycleAll must close all existing foreign DC slots")
+	}
+}
