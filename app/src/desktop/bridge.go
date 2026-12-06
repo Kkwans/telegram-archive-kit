@@ -28,6 +28,7 @@ import (
 type Bridge struct {
 	facade            *takapp.Facade
 	window            *application.WebviewWindow
+	trayWindow        *application.WebviewWindow
 	profile           *ProfileService
 	online            *OnlineService
 	publication       *webpublish.Controller
@@ -177,7 +178,124 @@ func (b *Bridge) sessionCheck(timeout int) SessionCheckReply {
 	return out
 }
 
-func (b *Bridge) Attach(w *application.WebviewWindow) { b.window = w }
+func (b *Bridge) Attach(w *application.WebviewWindow)           { b.window = w }
+func (b *Bridge) AttachTrayWindow(w *application.WebviewWindow) { b.trayWindow = w }
+
+func (b *Bridge) hideTrayWindow() {
+	if b.trayWindow != nil {
+		b.trayWindow.Hide()
+	}
+}
+
+func (b *Bridge) navigatePage(page string) {
+	b.showWindow()
+	if b.window != nil && page != "" {
+		quoted, _ := json.Marshal(page)
+		b.window.ExecJS(fmt.Sprintf(`window.dispatchEvent(new CustomEvent('tak:navigate', { detail: %s }))`, string(quoted)))
+	}
+}
+
+type TrayStateDTO struct {
+	Version        string `json:"version"`
+	ProxyRunning   bool   `json:"proxyRunning"`
+	ProxyNode      string `json:"proxyNode,omitempty"`
+	RunningTasks   int    `json:"runningTasks"`
+	PubRunning     bool   `json:"pubRunning"`
+	HasCurrentChat bool   `json:"hasCurrentChat"`
+}
+
+func (b *Bridge) trayState() TrayStateDTO {
+	boot := b.facade.Bootstrap()
+	out := TrayStateDTO{
+		Version:        boot.Version,
+		HasCurrentChat: strings.TrimSpace(boot.Current) != "",
+	}
+	if b.proxyService != nil {
+		sum := b.proxyService.Summary()
+		out.ProxyRunning = sum.Running
+		if sum.EffectiveNode != "" {
+			out.ProxyNode = sum.EffectiveNode
+		} else {
+			out.ProxyNode = sum.NodeName
+		}
+	}
+	for _, t := range b.facade.Tasks() {
+		if t.State == "running" || t.State == "retrying" {
+			out.RunningTasks++
+		}
+	}
+	if b.publication != nil {
+		out.PubRunning = b.publication.Requested()
+	}
+	return out
+}
+
+func (b *Bridge) handleTrayAction(ctx context.Context, action string) (any, error) {
+	switch action {
+	case "hide":
+		b.hideTrayWindow()
+		return nil, nil
+	case "showMain":
+		b.hideTrayWindow()
+		b.showWindow()
+		return nil, nil
+	case "openTasks":
+		b.hideTrayWindow()
+		b.navigatePage("tasks")
+		return nil, nil
+	case "openProxy":
+		b.hideTrayWindow()
+		b.navigatePage("proxy")
+		return nil, nil
+	case "toggleProxy":
+		if b.proxyService != nil {
+			next := !b.proxyService.Summary().Running
+			raw, _ := json.Marshal(map[string]bool{"enabled": next})
+			if _, err := b.proxyService.RPC(ctx, "proxySetEnabled", raw); err != nil {
+				return nil, err
+			}
+		}
+		return b.trayState(), nil
+	case "syncCurrent":
+		b.hideTrayWindow()
+		if _, err := b.syncCurrent(); err != nil {
+			b.QueueNotice("同步失败：" + err.Error())
+		} else {
+			b.navigatePage("tasks")
+		}
+		return nil, nil
+	case "openLibrary":
+		b.hideTrayWindow()
+		if err := b.facade.OpenLibrary(""); err != nil {
+			b.QueueNotice("打开归档库失败：" + err.Error())
+		}
+		return nil, nil
+	case "openPublish":
+		b.hideTrayWindow()
+		b.showWebPublication()
+		return nil, nil
+	case "stopPublish":
+		if b.publication != nil && b.publication.Requested() {
+			if err := b.publication.Stop(); err != nil {
+				b.QueueNotice(err.Error())
+				return nil, err
+			}
+		}
+		return b.trayState(), nil
+	case "revealLogs":
+		b.hideTrayWindow()
+		if err := b.facade.RevealLogs(); err != nil {
+			b.QueueNotice("打开日志目录失败：" + err.Error())
+		}
+		return nil, nil
+	case "quit":
+		b.hideTrayWindow()
+		go b.quit()
+		return nil, nil
+	default:
+		return nil, errors.New("未知托盘操作: " + action)
+	}
+}
 
 func (b *Bridge) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -688,6 +806,10 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return nil, nil
 	case "syncCurrent":
 		return b.syncCurrent()
+	case "trayState":
+		return b.trayState(), nil
+	case "trayAction":
+		return b.handleTrayAction(ctx, p.Action)
 	default:
 		return nil, errors.New("未知请求: " + method)
 	}
@@ -953,6 +1075,9 @@ func (b *Bridge) quit() {
 	b.quitOnce.Do(func() {
 		b.captureWindowBounds()
 		b.shuttingDown.Store(true)
+		if b.trayWindow != nil {
+			b.trayWindow.Hide()
+		}
 		if b.window != nil {
 			b.window.Hide()
 		}

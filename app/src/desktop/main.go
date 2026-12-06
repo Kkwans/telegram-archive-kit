@@ -56,6 +56,7 @@ func main() {
 	bridge.proxyService = NewProxyService(facade.ConfigDir(), func() string { return facade.GetSettings().Proxy })
 	facade.SetProxyResolver(bridge.proxyService.ActiveProxyURL)
 	nativeDL := newNativeDownloader(bridge.online)
+	nativeDL.SetProxyResolver(bridge.proxyService.ActiveProxyURL)
 	bridge.proxyService.SetOnRouteChange(nativeDL.NotifyProxySwitched)
 	facade.SetNativeDownloader(nativeDL.Download)
 	bridge.publication = webpublish.NewController(facade.ConfigDir(), facade.PublicationRoot)
@@ -152,41 +153,54 @@ func main() {
 		go bridge.closeWindow()
 	})
 
-	menu := application.NewMenu()
-	menu.Add("显示主窗口").OnClick(func(*application.Context) { bridge.showWindow() })
-	menu.Add("同步当前聊天").OnClick(func(*application.Context) {
-		if _, err := bridge.syncCurrent(); err != nil {
-			bridge.QueueNotice("同步失败：" + err.Error())
-		}
+	trayWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "tray-menu",
+		Title:            "TAK 托盘菜单",
+		Width:            256,
+		Height:           374,
+		Hidden:           true,
+		Frameless:        true,
+		AlwaysOnTop:      true,
+		DisableResize:    true,
+		BackgroundType:   application.BackgroundTypeTranslucent,
+		BackgroundColour: application.NewRGBA(247, 248, 251, 0),
+		URL:              "/?trayMenu=1",
+		Windows: application.WindowsWindow{
+			BackdropType:    application.Acrylic,
+			HiddenOnTaskbar: true,
+		},
 	})
-	menu.Add("打开归档库").OnClick(func(*application.Context) {
-		if err := facade.OpenLibrary(""); err != nil {
-			bridge.QueueNotice("打开归档库失败：" + err.Error())
-		}
+	bridge.AttachTrayWindow(trayWin)
+	trayWin.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		trayWin.Hide()
 	})
-	menu.Add("网页部署").OnClick(func(*application.Context) { bridge.showWebPublication() })
-	menu.Add("停止网页部署").OnClick(func(*application.Context) {
-		if bridge.publication.Requested() {
-			if err := bridge.publication.Stop(); err != nil {
-				bridge.QueueNotice(err.Error())
-			}
+	trayWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if bridge.shuttingDown.Load() {
+			return
 		}
+		e.Cancel()
+		trayWin.Hide()
 	})
-	menu.Add("打开日志目录").OnClick(func(*application.Context) {
-		if err := facade.RevealLogs(); err != nil {
-			bridge.QueueNotice("打开日志目录失败：" + err.Error())
-		}
-	})
-	menu.AddSeparator()
-	menu.Add("退出").OnClick(func(*application.Context) { bridge.quit() })
 
 	tray := app.SystemTray.New()
 	if len(appIcon) > 0 {
 		tray.SetIcon(appIcon)
 	}
 	tray.SetTooltip("Telegram Archive Kit")
-	tray.SetMenu(menu)
-	tray.OnClick(func() { bridge.showWindow() })
+	tray.OnClick(func() {
+		trayWin.Hide()
+		bridge.showWindow()
+	})
+	tray.OnRightClick(func() {
+		if trayWin.IsVisible() {
+			trayWin.Hide()
+			return
+		}
+		_ = tray.PositionWindow(trayWin, 6)
+		trayWin.ExecJS(`window.dispatchEvent(new Event('tak:tray-open'))`)
+		trayWin.Show()
+		trayWin.Focus()
+	})
 	tray.Show()
 	bridge.remoteConnections.start()
 	bridge.proxyService.Start()

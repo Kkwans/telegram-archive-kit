@@ -1,9 +1,12 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { TrayMenuApp } from "./TrayMenuApp";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { call } from "./rpc";
 import "./styles.css";
+
+const isTrayMenu = new URLSearchParams(window.location.search).get("trayMenu") === "1";
 
 window.addEventListener("error", (e) => {
   call("clientLog", { text: `window error: ${e.message} @ ${e.filename}:${e.lineno}` }).catch(() => undefined);
@@ -16,7 +19,7 @@ window.addEventListener("unhandledrejection", (e) => {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <ErrorBoundary>
-      <App />
+      {isTrayMenu ? <TrayMenuApp /> : <App />}
     </ErrorBoundary>
   </React.StrictMode>
 );
