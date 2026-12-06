@@ -1,4 +1,5 @@
 import { AppTooltip } from "./AppTooltip";
+import { ContextMenuHost, openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertTriangle,
@@ -6,7 +7,9 @@ import {
   ArrowRight,
   ArrowUp,
   CheckCircle2,
+  Copy,
   Database,
+  ExternalLink,
   FileJson,
   Folder,
   FolderInput,
@@ -21,8 +24,11 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Power,
+  RefreshCw,
   Search,
   Settings,
+  SlidersHorizontal,
   Square,
   Stethoscope,
   Sun,
@@ -181,6 +187,8 @@ export default function App() {
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>([]);
   const [organizerOpen, setOrganizerOpen] = useState(false);
   const [expandedChatGroups, setExpandedChatGroups] = useState<Set<string>>(new Set());
+  const [sideDrag, setSideDrag] = useState<{ kind: "chat" | "group"; id: string } | null>(null);
+  const [sideDrop, setSideDrop] = useState<{ kind: "chat" | "group"; id: string; pos: "before" | "after" | "into" } | null>(null);
   const { avatars: localAvatars, downloaded: onlineAvatarImages, applyOnlineSnapshot } = useLocalChatAvatars(chats, boot?.libraryKey ?? "", !!boot?.hasSession);
   const [chatsStatus, setChatsStatus] = useState<"loading" | "ready" | "error">("loading");
   const chatsRef = useRef<ChatRow[]>([]);
@@ -889,22 +897,179 @@ export default function App() {
     window.addEventListener("pointerup", up);
   };
 
-  const sidebarChat = (c: ChatRow) => (
-    <button
-      key={c.slug}
-      className={`chat-item ${c.slug === selected && page === "chats" ? "on" : ""}`}
-      onClick={() => { setSelected(c.slug); go("chats"); }}
-      data-tip={sideCollapsed ? chatTooltip(c) : undefined}
-      data-tip-heading={chatDisplayName(c)}
-      aria-label={`${chatDisplayName(c)}，${c.messages} 条消息，${c.media} 个媒体`}
-    >
-      <ChatAvatar name={localAvatars[c.slug]?.name || chatDisplayName(c)} peer={localAvatars[c.slug]?.peer || `local:${c.id || c.slug}`} avatar={localAvatars[c.slug]?.avatar} color={localAvatars[c.slug]?.color} fontFamily={localAvatars[c.slug]?.fontFamily} fontSize={localAvatars[c.slug]?.fontSize} fontColor={localAvatars[c.slug]?.fontColor} fontWeight={localAvatars[c.slug]?.fontWeight} className="sidebar-chat-avatar" />
-      <span className="chat-text">
-        <span className="chat-name">{chatDisplayName(c)}</span>
-        <span className="chat-meta">{c.messages.toLocaleString()} 条 · {c.media.toLocaleString()} 媒体{c.missing > 0 && <span className="warn"> · 缺失 {c.missing}</span>}</span>
-      </span>
-    </button>
-  );
+  const clearSideDrag = () => {
+    setSideDrag(null);
+    setSideDrop(null);
+  };
+
+  const commitChatReorder = (dragSlug: string, targetSlug: string | null, pos: "before" | "after" | "into", targetGroupId: string) => {
+    const libraryKey = boot?.libraryKey ?? "";
+    if (!libraryKey || !dragSlug) return;
+    const prev = chatsRef.current;
+    const dragged = prev.find((c) => c.slug === dragSlug);
+    if (!dragged) return;
+    const moved: ChatRow = dragged.groupId === targetGroupId ? dragged : { ...dragged, groupId: targetGroupId };
+    const without = prev.filter((c) => c.slug !== dragSlug);
+    let next: ChatRow[];
+    if (targetSlug && targetSlug !== dragSlug) {
+      const idx = without.findIndex((c) => c.slug === targetSlug);
+      if (idx < 0) return;
+      const insertAt = pos === "after" ? idx + 1 : idx;
+      next = [...without.slice(0, insertAt), moved, ...without.slice(insertAt)];
+    } else {
+      // Dropped onto a group header: append to the end of that group.
+      let lastIdx = -1;
+      for (let i = 0; i < without.length; i++) {
+        if ((without[i].groupId || "") === targetGroupId) lastIdx = i;
+      }
+      if (lastIdx >= 0) {
+        next = [...without.slice(0, lastIdx + 1), moved, ...without.slice(lastIdx + 1)];
+      } else {
+        next = [...without, moved];
+      }
+      setExpandedChatGroups((cur) => {
+        const copy = new Set(cur);
+        copy.add(targetGroupId);
+        return copy;
+      });
+    }
+    const orderUnchanged = next.length === prev.length && next.every((c, i) => c.slug === prev[i].slug && (c.groupId || "") === (prev[i].groupId || ""));
+    if (orderUnchanged) return;
+    setChats(next);
+    call("editChatOrganization", {
+      libraryKey,
+      action: "reorder-chats",
+      slug: dragSlug,
+      groupId: targetGroupId,
+      slugs: next.map((c) => c.slug),
+    }).catch((e: Error) => {
+      toast(e.message || "保存聊天顺序失败", true);
+      refresh();
+    });
+  };
+
+  const commitGroupReorder = (dragGroupId: string, targetGroupId: string, pos: "before" | "after") => {
+    const libraryKey = boot?.libraryKey ?? "";
+    if (!libraryKey || !dragGroupId || !targetGroupId || dragGroupId === targetGroupId) return;
+    const dragged = chatGroups.find((g) => g.id === dragGroupId);
+    if (!dragged) return;
+    const without = chatGroups.filter((g) => g.id !== dragGroupId);
+    const idx = without.findIndex((g) => g.id === targetGroupId);
+    if (idx < 0) return;
+    const insertAt = pos === "after" ? idx + 1 : idx;
+    const next = [...without.slice(0, insertAt), dragged, ...without.slice(insertAt)];
+    if (next.every((g, i) => g.id === chatGroups[i].id)) return;
+    setChatGroups(next);
+    call("editChatOrganization", {
+      libraryKey,
+      action: "reorder-groups",
+      slugs: next.map((g) => g.id),
+    }).catch((e: Error) => {
+      toast(e.message || "保存分组顺序失败", true);
+      refresh();
+    });
+  };
+
+  const sidebarChat = (c: ChatRow) => {
+    const isDragging = sideDrag?.kind === "chat" && sideDrag.id === c.slug;
+    const dropPos = sideDrop?.kind === "chat" && sideDrop.id === c.slug ? sideDrop.pos : null;
+    return (
+      <button
+        key={c.slug}
+        draggable
+        className={`chat-item ${c.slug === selected && page === "chats" ? "on" : ""}${isDragging ? " is-dragging" : ""}${dropPos === "before" ? " drop-before" : ""}${dropPos === "after" ? " drop-after" : ""}`}
+        onClick={() => { setSelected(c.slug); go("chats"); }}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", `chat:${c.slug}`);
+          setSideDrag({ kind: "chat", id: c.slug });
+        }}
+        onDragOver={(e) => {
+          if (sideDrag?.kind !== "chat" || sideDrag.id === c.slug) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+          setSideDrop((cur) => (cur?.kind === "chat" && cur.id === c.slug && cur.pos === pos ? cur : { kind: "chat", id: c.slug, pos }));
+        }}
+        onDrop={(e) => {
+          if (sideDrag?.kind !== "chat" || sideDrag.id === c.slug) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const pos = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+          const dragId = sideDrag.id;
+          clearSideDrag();
+          commitChatReorder(dragId, c.slug, pos, c.groupId || "");
+        }}
+        onDragEnd={clearSideDrag}
+        onContextMenu={(e) => {
+          const displayName = chatDisplayName(c);
+          const items: ContextMenuItem[] = [
+            { type: "label", label: displayName },
+            {
+              label: "打开聊天",
+              icon: <MessagesSquare size={14} />,
+              onSelect: () => { setSelected(c.slug); go("chats"); },
+            },
+            {
+              label: "同步 / 更新缺失媒体",
+              icon: <RefreshCw size={14} />,
+              onSelect: () => {
+                setSelected(c.slug);
+                setDownloadTarget({
+                  peer: "local:" + c.slug,
+                  name: c.name || displayName,
+                  slug: c.slug,
+                  mode: "sync",
+                });
+              },
+            },
+            { type: "divider" },
+            {
+              label: "打开归档库网页",
+              icon: <ExternalLink size={14} />,
+              onSelect: () => {
+                call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true));
+              },
+            },
+            {
+              label: "在资源管理器中打开目录",
+              icon: <FolderOpen size={14} />,
+              onSelect: () => {
+                call("revealChat", { slug: c.slug }).catch((err: Error) => toast(err.message, true));
+              },
+            },
+            { type: "divider" },
+            {
+              label: "整理分组与外观",
+              icon: <SlidersHorizontal size={14} />,
+              onSelect: () => setOrganizerOpen(true),
+            },
+            {
+              label: "复制聊天名称",
+              icon: <Copy size={14} />,
+              onSelect: () => {
+                navigator.clipboard?.writeText(displayName).then(() => toast("已复制聊天名称")).catch(() => undefined);
+              },
+            },
+          ];
+          openContextMenu(e, items);
+        }}
+        data-tip={sideCollapsed ? chatTooltip(c) : undefined}
+        data-tip-heading={chatDisplayName(c)}
+        aria-label={`${chatDisplayName(c)}，${c.messages} 条消息，${c.media} 个媒体`}
+      >
+        <ChatAvatar name={localAvatars[c.slug]?.name || chatDisplayName(c)} peer={localAvatars[c.slug]?.peer || `local:${c.id || c.slug}`} avatar={localAvatars[c.slug]?.avatar} color={localAvatars[c.slug]?.color} fontFamily={localAvatars[c.slug]?.fontFamily} fontSize={localAvatars[c.slug]?.fontSize} fontColor={localAvatars[c.slug]?.fontColor} fontWeight={localAvatars[c.slug]?.fontWeight} className="sidebar-chat-avatar" />
+        <span className="chat-text">
+          <span className="chat-name">{chatDisplayName(c)}</span>
+          <span className="chat-meta">{c.messages.toLocaleString()} 条 · {c.media.toLocaleString()} 媒体{c.missing > 0 && <span className="warn"> · 缺失 {c.missing}</span>}</span>
+        </span>
+      </button>
+    );
+  };
 
   return (
     <div className="app">
@@ -1015,16 +1180,91 @@ export default function App() {
             ].filter((group) => group.id || group.chats.length > 0).map((group) => {
               const expanded = expandedChatGroups.has(group.id);
               const isUngrouped = !group.id;
+              const isGroupDragging = sideDrag?.kind === "group" && sideDrag.id === group.id;
+              const groupDropPos = sideDrop?.kind === "group" && sideDrop.id === group.id ? sideDrop.pos : null;
               return (
                 <div className={`local-chat-group ${expanded ? "is-expanded" : ""}`} key={group.id || "ungrouped"}>
                   <button
-                    className={`local-chat-group-head ${expanded ? "expanded" : ""}`}
+                    draggable={!isUngrouped}
+                    className={`local-chat-group-head ${expanded ? "expanded" : ""}${isGroupDragging ? " is-dragging" : ""}${groupDropPos === "before" ? " drop-before" : ""}${groupDropPos === "after" ? " drop-after" : ""}${groupDropPos === "into" ? " drop-into" : ""}`}
                     aria-expanded={expanded}
                     onClick={() => setExpandedChatGroups((current) => {
                       const next = new Set(current);
                       if (next.has(group.id)) next.delete(group.id); else next.add(group.id);
                       return next;
                     })}
+                    onDragStart={(e) => {
+                      if (isUngrouped) return;
+                      e.stopPropagation();
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", `group:${group.id}`);
+                      setSideDrag({ kind: "group", id: group.id });
+                    }}
+                    onDragOver={(e) => {
+                      if (!sideDrag) return;
+                      if (sideDrag.kind === "chat") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = "move";
+                        setSideDrop((cur) => (cur?.kind === "group" && cur.id === group.id && cur.pos === "into" ? cur : { kind: "group", id: group.id, pos: "into" }));
+                      } else if (sideDrag.kind === "group" && !isUngrouped && sideDrag.id !== group.id) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = "move";
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pos = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                        setSideDrop((cur) => (cur?.kind === "group" && cur.id === group.id && cur.pos === pos ? cur : { kind: "group", id: group.id, pos }));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!sideDrag) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const currentDrag = sideDrag;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const pos = e.clientY - rect.top < rect.height / 2 ? "before" : "after";
+                      clearSideDrag();
+                      if (currentDrag.kind === "chat") {
+                        commitChatReorder(currentDrag.id, null, "into", group.id);
+                      } else if (currentDrag.kind === "group" && !isUngrouped && currentDrag.id !== group.id) {
+                        commitGroupReorder(currentDrag.id, group.id, pos);
+                      }
+                    }}
+                    onDragEnd={clearSideDrag}
+                    onContextMenu={(e) => {
+                      const allGroupIds = [
+                        ...chatGroups.map((g) => g.id),
+                        ...(chats.some((chat) => !chat.groupId) ? [""] : []),
+                      ];
+                      openContextMenu(e, [
+                        { type: "label", label: `${group.name}（${group.chats.length}）` },
+                        {
+                          label: expanded ? "收起此分组" : "展开此分组",
+                          icon: expanded ? <Folder size={14} /> : <FolderOpen size={14} />,
+                          onSelect: () => setExpandedChatGroups((current) => {
+                            const next = new Set(current);
+                            if (next.has(group.id)) next.delete(group.id); else next.add(group.id);
+                            return next;
+                          }),
+                        },
+                        {
+                          label: "展开全部分组",
+                          icon: <FolderOpen size={14} />,
+                          onSelect: () => setExpandedChatGroups(new Set(allGroupIds)),
+                        },
+                        {
+                          label: "收起全部分组",
+                          icon: <Folder size={14} />,
+                          onSelect: () => setExpandedChatGroups(new Set()),
+                        },
+                        { type: "divider" },
+                        {
+                          label: "管理分组与聊天",
+                          icon: <SlidersHorizontal size={14} />,
+                          onSelect: () => setOrganizerOpen(true),
+                        },
+                      ]);
+                    }}
                   >
                     <span className={`local-chat-group-icon ${isUngrouped ? "muted" : ""}`} aria-hidden="true">
                       {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
@@ -1046,6 +1286,40 @@ export default function App() {
               <button
                 className={`side-proxy-pill ${proxySummary?.running ? "on" : ""}`}
                 onClick={() => go("proxy")}
+                onContextMenu={(e) => {
+                  const runningNow = !!proxySummary?.running;
+                  const nodeLabel = effClean || proxySummary?.nodeName || "";
+                  const items: ContextMenuItem[] = [
+                    {
+                      label: "打开网络代理",
+                      icon: <Network size={14} />,
+                      onSelect: () => go("proxy"),
+                    },
+                    {
+                      label: runningNow ? "关闭独立代理" : "开启独立代理",
+                      icon: <Power size={14} />,
+                      onSelect: () => {
+                        call("proxyToggle", { enabled: !runningNow })
+                          .then(() => {
+                            toast(runningNow ? "已关闭独立代理" : "已开启独立代理");
+                            refresh();
+                          })
+                          .catch((err: Error) => toast(err.message, true));
+                      },
+                    },
+                  ];
+                  if (runningNow && nodeLabel) {
+                    items.push({ type: "divider" });
+                    items.push({
+                      label: "复制当前节点名称",
+                      icon: <Copy size={14} />,
+                      onSelect: () => {
+                        navigator.clipboard?.writeText(nodeLabel).then(() => toast("已复制节点名称")).catch(() => undefined);
+                      },
+                    });
+                  }
+                  openContextMenu(e, items);
+                }}
                 data-tip-heading={pTip.heading}
                 data-tip={pTip.body}
                 aria-label="网络代理状态"
@@ -1278,6 +1552,8 @@ export default function App() {
           toast={toast}
         />
       )}
+
+      <ContextMenuHost />
     </div>
   );
 }

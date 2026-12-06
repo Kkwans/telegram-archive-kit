@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import {
   Activity,
   ArrowLeft,
@@ -9,6 +10,7 @@ import {
   ChartPie,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   AlertTriangle,
   Pause,
@@ -560,9 +562,10 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
   const failed = task.state === "failed";
   const partial = task.state === "partial";
   const paused = task.state === "paused";
+  const retrying = task.state === "retrying";
   const stopped = task.state === "stopped";
   const pausing = pauseRequested && running;
-  const warning = partial || paused;
+  const warning = partial || paused || retrying;
   const noop = noNewMedia(task);
   const elapsed = taskElapsed(task);
   const percent = task.state === "done" ? 100 : Math.max(0, Math.min(100, task.percent));
@@ -858,7 +861,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
           aria-valuemax={preparing ? undefined : 100}
           style={running && !preparing ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
         >
-          {preparing ? <Loader2 size={26} className="spin" /> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
+          {preparing ? <Loader2 size={26} className="spin" /> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
         </div>
         <div className="download-hero-main">
           <span className="download-hero-kicker">{planned ? "计划同步" : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
@@ -893,7 +896,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         )}
         {!running && (
           <span className="download-hero-watermark" aria-hidden="true">
-            {stopped ? <Square size={126} strokeWidth={1.4} /> : partial ? <AlertTriangle size={126} strokeWidth={1.4} /> : paused ? <Pause size={126} strokeWidth={1.4} /> : failed ? <X size={132} strokeWidth={1.4} /> : <Check size={144} strokeWidth={1.4} />}
+            {stopped ? <Square size={126} strokeWidth={1.4} /> : retrying ? <RefreshCw size={126} strokeWidth={1.4} /> : partial ? <AlertTriangle size={126} strokeWidth={1.4} /> : paused ? <Pause size={126} strokeWidth={1.4} /> : failed ? <X size={132} strokeWidth={1.4} /> : <Check size={144} strokeWidth={1.4} />}
           </span>
         )}
       </section>
@@ -1847,6 +1850,33 @@ export function TasksPage({
                         e.preventDefault();
                         void openTask(t);
                       }
+                    }}
+                    onContextMenu={(e) => {
+                      const canDelete = t.state !== "running" && t.state !== "retrying";
+                      const items: ContextMenuItem[] = [
+                        { type: "label", label: taskTitle(t) },
+                        {
+                          label: "查看任务详情",
+                          icon: <Activity size={14} />,
+                          onSelect: () => void openTask(t),
+                        },
+                        {
+                          label: "复制任务 ID",
+                          icon: <Copy size={14} />,
+                          onSelect: () => {
+                            navigator.clipboard?.writeText(t.id).then(() => toast("已复制任务 ID")).catch(() => undefined);
+                          },
+                        },
+                        { type: "divider" },
+                        {
+                          label: "删除任务记录",
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          disabled: !canDelete,
+                          onSelect: () => removeRecord(t),
+                        },
+                      ];
+                      openContextMenu(e, items);
                     }}
                     data-tip="点击查看任务详情"
                   >

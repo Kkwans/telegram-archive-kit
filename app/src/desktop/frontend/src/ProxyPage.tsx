@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { openContextMenu } from "./ContextMenu";
 import {
   Activity,
   AlertTriangle,
@@ -10,6 +11,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   Edit3,
   FileUp,
@@ -1050,8 +1052,8 @@ export function ProxyPage({
     }
   };
 
-  const testNode = async (node: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const testNode = async (node: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     setDelays((prev) => {
       const next = { ...prev };
       delete next[node];
@@ -2460,6 +2462,30 @@ export function ProxyPage({
                             e.preventDefault();
                             void selectNode(currentGroupObj?.name || "", n.name);
                           }
+                        }}
+                        onContextMenu={(e) => {
+                          openContextMenu(e, [
+                            { type: "label", label: stripFlagEmoji(n.name) || n.name },
+                            {
+                              label: isSelected ? "重新应用此节点" : "切换到此节点",
+                              icon: <Check size={14} />,
+                              onSelect: () => void selectNode(currentGroupObj?.name || "", n.name),
+                            },
+                            {
+                              label: "测试节点延迟",
+                              icon: <Zap size={14} />,
+                              disabled: testing,
+                              onSelect: () => void testNode(n.name),
+                            },
+                            { type: "divider" },
+                            {
+                              label: "复制节点名称",
+                              icon: <Copy size={14} />,
+                              onSelect: () => {
+                                navigator.clipboard?.writeText(n.name).then(() => toast("已复制节点名称")).catch(() => undefined);
+                              },
+                            },
+                          ]);
                         }}
                       >
                         <div className="proxy-node-title" title={n.name}>

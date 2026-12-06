@@ -1,5 +1,6 @@
 import { Fragment, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { openContextMenu } from "./ContextMenu";
 import {
   ArrowDownToLine,
   ArrowDownWideNarrow,
@@ -1594,7 +1595,36 @@ export function MediaGallery({ ctx, chat, onSummary }: {
                   ].filter(Boolean).join(" · ");
                   return (
                   <button key={displayed.version + ":" + item.rel} className={"media-tile " + item.kind} data-tip={tip}
-                    onClick={() => openItem(item)} disabled={loading || searchPending}>
+                    onClick={() => openItem(item)}
+                    onContextMenu={(e) => {
+                      openContextMenu(e, [
+                        { type: "label", label: item.name },
+                        {
+                          label: "预览",
+                          icon: <Eye size={14} />,
+                          onSelect: () => openItem(item),
+                        },
+                        {
+                          label: "用系统默认程序打开",
+                          icon: <ExternalLink size={14} />,
+                          onSelect: () => openExternal(item),
+                        },
+                        {
+                          label: "在资源管理器中定位",
+                          icon: <LocateFixed size={14} />,
+                          onSelect: () => reveal(item),
+                        },
+                        { type: "divider" },
+                        {
+                          label: "复制文件名",
+                          icon: <Copy size={14} />,
+                          onSelect: () => {
+                            navigator.clipboard?.writeText(item.name).then(() => toast("已复制文件名")).catch(() => undefined);
+                          },
+                        },
+                      ]);
+                    }}
+                    disabled={loading || searchPending}>
                     <GalleryImage key={src} src={src} kind={item.kind} performanceMode={performanceMode} limiter={limiter} suspended={Boolean(viewer || audioItem)} />
                     {item.kind === "video" && <span className="media-play"><Play size={14} fill="currentColor" /></span>}
                     {durLabel && <span className="media-dur-badge">{durLabel}</span>}
@@ -1606,7 +1636,30 @@ export function MediaGallery({ ctx, chat, onSummary }: {
               {files.length > 0 && <div className="file-block">
                 <div className="file-block-head"><h4>文档与其它文件</h4><span>本页 {files.length} 个</span></div>
                 <div className="file-list">
-                  {files.map((f) => <div className="file-row" key={f.rel}>
+                  {files.map((f) => <div className="file-row" key={f.rel}
+                    onContextMenu={(e) => {
+                      openContextMenu(e, [
+                        { type: "label", label: f.name },
+                        {
+                          label: "用系统默认程序打开",
+                          icon: <ExternalLink size={14} />,
+                          onSelect: () => openExternal(f),
+                        },
+                        {
+                          label: "在资源管理器中定位",
+                          icon: <LocateFixed size={14} />,
+                          onSelect: () => reveal(f),
+                        },
+                        { type: "divider" },
+                        {
+                          label: "复制文件名",
+                          icon: <Copy size={14} />,
+                          onSelect: () => {
+                            navigator.clipboard?.writeText(f.name).then(() => toast("已复制文件名")).catch(() => undefined);
+                          },
+                        },
+                      ]);
+                    }}>
                     <span className={"file-ext ext-" + fileExt(f.name).slice(0, 4)}>{fileExt(f.name).toUpperCase().slice(0, 4) || "FILE"}</span>
                     <div className="file-info"><b data-tip={f.name}>{f.name}</b><span>{f.id ? "消息 #" + f.id + " · " : ""}{bytes(f.size)}</span></div>
                     <div className="file-actions">

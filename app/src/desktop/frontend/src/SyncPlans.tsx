@@ -546,7 +546,7 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
         <header><div><h3>本轮运行结果</h3><p><time>{runDate(run)}</time> · {runTrigger(run)}{elapsed > 0 && ` · 耗时 ${duration(elapsed).replace(/h/g, " 小时").replace(/m/g, " 分").replace(/s/g, " 秒")}`}</p></div>
           <Status state={run.state} label={run.state === "failed" && failedCount ? `${failedCount} 个聊天失败` : undefined} />
         </header>
-        {(message || run.retryAt) && <div className="plan-inline-notice plan-run-notice" role="status">
+        {(message || run.retryAt) && <div className={`plan-inline-notice plan-run-notice${run.state === "failed" ? " is-failed" : run.state === "retrying" ? " is-warn" : ""}`} role="status">
           <AlertCircle size={16} /><span>{message}{run.retryAt && ` 下次重试 ${when(run.retryAt, "待排程")}。`}</span>
           {recovery && <button id="sync-plan-recovery" type="button" className="btn sm ghost" onClick={() => { selectRun(run.id); recovery.open(); }}>{recovery.label} <ArrowUpRight size={13} /></button>}
         </div>}
@@ -639,18 +639,35 @@ function TargetTable({
       const statusText = target.state === "retrying" && target.retryCount
         ? `重试 ${target.retryCount}/${maxRetries}`
         : undefined;
+      const isAbnormalState = target.state === "failed" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped";
+      const reasonText = (target.message || task?.error || "").trim();
+      const reasonHeading = target.state === "failed"
+        ? "失败原因"
+        : target.state === "retrying"
+          ? "重试原因"
+          : target.state === "blocked"
+            ? "等待原因"
+            : target.state === "skipped"
+              ? "跳过原因"
+              : undefined;
+      const statusTip = isAbnormalState
+        ? (reasonText || (target.state === "failed" ? "同步执行失败（未记录详细错误，点击可查看任务详情）" : undefined))
+        : undefined;
+      const rowTip = statusTip
+        ? (canOpen ? `${statusTip}\n点击查看该聊天的任务详情` : statusTip)
+        : (canOpen ? "查看该聊天的任务详情" : undefined);
       return <tr key={target.peer} className={canOpen ? "plan-target-open" : ""} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
         if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); open();
-      }} data-tip={canOpen ? "查看该聊天的任务详情" : undefined}>
-        <td><div className="plan-target-name"><b data-tip={target.state === "failed" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped" ? target.message : undefined}>{target.name || target.peer}</b></div></td>
+      }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
+        <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b></div></td>
         <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
         <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>
         <td className="num">{taskBytes > 0 ? bytes(taskBytes) : "—"}</td>
         <td className={`num ${target.missing ? "warn" : ""}`}>{target.missing?.toLocaleString() ?? "—"}</td>
         <td className="num">{task?.elapsedMs ? duration(task.elapsedMs) : "—"}</td>
         <td>{when(target.lastSuccessAt, "—")}</td>
-        <td>{target.state ? <Status state={target.state} label={statusText} /> : "—"}</td>
+        <td data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.state ? <Status state={target.state} label={statusText} /> : "—"}</td>
         {showActions && (
           <td className="plan-target-action-cell" onClick={(e) => e.stopPropagation()}>
             {canSkipThis ? (
