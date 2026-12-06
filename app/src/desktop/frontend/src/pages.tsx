@@ -20,6 +20,7 @@ import {
   Download,
   FolderOpen,
   HardDrive,
+  HelpCircle,
   Image as ImageIcon,
   ChevronDown,
   ChevronLeft,
@@ -58,6 +59,8 @@ import {
   AlertTriangle,
   Pause,
   Play,
+  Power,
+  SlidersHorizontal,
   Sparkles,
   QrCode,
   RefreshCw,
@@ -69,6 +72,7 @@ import {
   Wifi,
   WifiOff,
   X,
+  Zap,
 } from "lucide-react";
 import Artplayer from "artplayer";
 import { pinyin } from "pinyin-pro";
@@ -122,6 +126,8 @@ export interface PageCtx {
   history: { now: number; avg: number }[];
   refresh: () => void;
   openChatOrganizer: () => void;
+  pendingDetailSlug?: string;
+  clearPendingDetailSlug?: () => void;
   applyOnlineSnapshot: (chats: OnlineChat[]) => void;
   onlineAvatarImages: Record<string, string>;
   localAvatars: Record<string, LocalChatAvatar>;
@@ -3637,6 +3643,16 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   };
 
   useEffect(() => {
+    const slug = ctx.pendingDetailSlug;
+    if (!slug) return;
+    const match = chats.find((c) => c.slug === slug);
+    if (match) {
+      showDetail(match);
+      ctx.clearPendingDetailSlug?.();
+    }
+  }, [ctx.pendingDetailSlug, chats]);
+
+  useEffect(() => {
     if (detailLibraryKey && detailLibraryKey !== boot?.libraryKey) setDetailChat(null);
   }, [boot?.libraryKey, detailLibraryKey]);
 
@@ -4381,6 +4397,55 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         e.preventDefault();
                         toggleSel(c.slug);
                       }
+                    }}
+                    onContextMenu={(e) => {
+                      const displayName = chatDisplayName(c);
+                      openContextMenu(e, [
+                        { type: "label", label: displayName },
+                        {
+                          label: "查看详情",
+                          icon: <Info size={14} />,
+                          onSelect: () => showDetail(c),
+                        },
+                        {
+                          label: "打开聊天",
+                          icon: <MessagesSquare size={14} />,
+                          onSelect: () => { setSelected(c.slug); go("chats"); },
+                        },
+                        {
+                          label: "打开归档库网页",
+                          icon: <ExternalLink size={14} />,
+                          onSelect: () => call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true)),
+                        },
+                        {
+                          label: "在资源管理器中打开目录",
+                          icon: <FolderOpen size={14} />,
+                          onSelect: () => call("revealChat", { slug: c.slug }).catch((err: Error) => toast(err.message, true)),
+                        },
+                        { type: "divider" },
+                        {
+                          label: "核对完整性",
+                          icon: <ShieldCheck size={14} />,
+                          onSelect: () => verifyChat(c),
+                        },
+                        {
+                          label: "复制聊天名称",
+                          icon: <Copy size={14} />,
+                          onSelect: () => copyText(displayName, "聊天名称"),
+                        },
+                        ...(c.id ? [{
+                          label: "复制 Chat ID",
+                          icon: <Copy size={14} />,
+                          onSelect: () => copyText(String(c.id), "Chat ID"),
+                        }] : []),
+                        { type: "divider" },
+                        {
+                          label: "删除归档",
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          onSelect: () => removeChat(c),
+                        },
+                      ]);
                     }}
                     data-tip="点击查看聊天详情"
                   >
@@ -5144,23 +5209,82 @@ interface SettingsForm {
   version: string;
 }
 
-function SettingsField({ label, hint, children, wide, liveHint }: { label: string; hint?: string; children: ReactNode; wide?: boolean; liveHint?: boolean }) {
+function SettingsRow({
+  label,
+  tip,
+  meta,
+  children,
+}: {
+  label: string;
+  tip?: string;
+  meta?: string;
+  children: ReactNode;
+}) {
   return (
-    <div className={`field ${wide ? "wide" : ""}`}>
-      <label>{label}</label>
-      <div className="field-control">{children}</div>
-      {hint && <span className="hint" aria-live={liveHint ? "polite" : undefined}>{hint}</span>}
+    <div className="srow">
+      <div className="srow-info">
+        <div className="srow-title">
+          <span>{label}</span>
+          {tip && (
+            <span className="srow-help" data-tip={tip} aria-label={tip} tabIndex={0}>
+              <HelpCircle size={13} />
+            </span>
+          )}
+        </div>
+        {meta && <span className="srow-meta">{meta}</span>}
+      </div>
+      <div className="srow-ctrl">{children}</div>
     </div>
   );
 }
 
-function SettingsToggle({ checked, onChange, title, desc, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; title: string; desc: string; disabled?: boolean }) {
+function SettingsUnitInput({
+  value,
+  onChange,
+  min,
+  max,
+  step = 1,
+  unit,
+  ariaLabel,
+}: {
+  value: number;
+  onChange: (next: number) => void;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  ariaLabel?: string;
+}) {
   return (
-    <label className="switch-row">
-      <span>
-        <b>{title}</b>
-        <em>{desc}</em>
-      </span>
+    <div className={`snum ${unit ? "has-unit" : ""}`}>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        aria-label={ariaLabel}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      {unit && <span className="snum-unit">{unit}</span>}
+    </div>
+  );
+}
+
+function SettingsToggle({ checked, onChange, title, desc, tip, disabled = false }: { checked: boolean; onChange: (v: boolean) => void; title: string; desc?: string; tip?: string; disabled?: boolean }) {
+  return (
+    <label className="srow srow-toggle">
+      <div className="srow-info">
+        <div className="srow-title">
+          <span>{title}</span>
+          {tip && (
+            <span className="srow-help" data-tip={tip} aria-label={tip} tabIndex={0} onClick={(e) => e.preventDefault()}>
+              <HelpCircle size={13} />
+            </span>
+          )}
+        </div>
+        {desc && <span className="srow-meta">{desc}</span>}
+      </div>
       <span className={`switch ${checked ? "on" : ""}`}>
         <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
         <i />
@@ -5198,16 +5322,32 @@ function SyncPlanStartupSettings({ toast }: { toast: PageCtx["toast"] }) {
     }
   };
 
-  return <section className="settings-card plan-startup">
-    <header><div><h3>启动与后台</h3></div></header>
-    <SettingsToggle checked={!!data?.launchOnLogin} disabled={busy || !data || !!data.launchOnLoginError}
-      onChange={(enabled) => void toggle(enabled)} title="登录 Windows 后自动启动 TAK"
-      desc="登录后在托盘启动 TAK，恢复同步计划和当前档案库的自动重连。" />
-    {(error || data?.launchOnLoginError) && <div className="plan-startup-error plan-inline-notice" role="alert">
-      <span>{error || data?.launchOnLoginError}</span>
-      <button type="button" className="btn sm ghost" onClick={() => { setError(""); setRetry((value) => value + 1); }}>重新读取</button>
-    </div>}
-  </section>;
+  return (
+    <section className="sgroup">
+      <div className="sgroup-head">
+        <span className="sgroup-icon"><Power size={15} /></span>
+        <div className="sgroup-copy">
+          <h3>启动与后台</h3>
+          <p>控制开机自启与后台托盘驻留行为</p>
+        </div>
+      </div>
+      <div className="sgroup-body">
+        <SettingsToggle
+          checked={!!data?.launchOnLogin}
+          disabled={busy || !data || !!data.launchOnLoginError}
+          onChange={(enabled) => void toggle(enabled)}
+          title="登录 Windows 后自动启动 TAK"
+          tip="登录后静默启动至右下角系统托盘，自动恢复定时同步计划与当前档案库重连。"
+        />
+        {(error || data?.launchOnLoginError) && (
+          <div className="plan-startup-error plan-inline-notice" role="alert">
+            <span>{error || data?.launchOnLoginError}</span>
+            <button type="button" className="btn sm ghost" onClick={() => { setError(""); setRetry((value) => value + 1); }}>重新读取</button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
 }
 
 export function SettingsPage({ ctx }: { ctx: PageCtx }) {
@@ -5220,7 +5360,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   const selectedPolicy = policyDraft?.key === libraryKey ? policyDraft.value : browsePolicy;
   const mediaPageSize = useSyncExternalStore(subscribeMediaPageSize, readMediaPageSize);
   const policyEffective = browsePerformanceMode(browsePolicy, libraryKind) ? "性能优先" : "体验优先";
-  const libraryKindLabel = libraryKind === "local" ? "本地库" : libraryKind === "remote" ? "网络库" : "库位置类型未知";
+  const libraryKindLabel = libraryKind === "local" ? "本地库" : libraryKind === "remote" ? "网络库" : "未知位置";
   const [form, setForm] = useState<SettingsForm | null>(null);
   const [original, setOriginal] = useState<SettingsForm | null>(null);
   const [saving, setSaving] = useState(false);
@@ -5239,8 +5379,11 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
 
   if (!form) {
     return (
-      <section className="settings-card settings-loading">
-        <header><div><h3>正在读取设置</h3><p>正在读取本机配置与可用参数…</p></div></header>
+      <section className="sgroup settings-loading">
+        <div className="sgroup-head">
+          <span className="sgroup-icon"><SlidersHorizontal size={15} /></span>
+          <div className="sgroup-copy"><h3>正在读取设置</h3><p>正在读取本机配置与可用参数…</p></div>
+        </div>
         <div className="account-skeleton">
           {Array.from({ length: 6 }).map((_, i) => <div key={i}><span className="skeleton-line w-80" /><span className="skeleton-line w-260" /></div>)}
         </div>
@@ -5286,11 +5429,11 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   };
 
   return (
-    <>
+    <div className="settings-page">
       <div className="page-head">
         <div>
           <h1>系统设置</h1>
-          <p>下载参数会用于下一轮同步；保存后立即写入配置文件</p>
+          <p>按模块管理下载引擎、网络容错、播放器与界面偏好</p>
         </div>
         <div className="actions">
           <button className="btn ghost" onClick={load} disabled={saving}>
@@ -5302,213 +5445,257 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
         </div>
       </div>
 
-      <SyncPlanStartupSettings toast={toast} />
+      <div className="settings-stack">
+        <SyncPlanStartupSettings toast={toast} />
 
-      <section className="settings-card">
-        <header>
-          <div>
-            <h3>下载性能</h3>
-            <p>默认 2 × 4 是 Telegram 友好的稳定参数；过高容易触发限流或卡死。</p>
+        <section className="sgroup">
+          <div className="sgroup-head">
+            <span className="sgroup-icon"><Zap size={15} /></span>
+            <div className="sgroup-copy">
+              <h3>下载引擎与并发</h3>
+              <p>控制多文件并行度与分片续传参数，悬停问号查看调优建议</p>
+            </div>
+            <span className="settings-badge">{form.concurrent} 文件 × {form.threads} 线程</span>
           </div>
-          <span className="settings-badge">并发 × 线程</span>
-        </header>
-        <div className="settings-grid">
-          <SettingsField label="下载引擎" hint="内置分块续传引擎会在本地缓存分片位图，大文件暂停/断网/重启后可无缝续传；如遇特殊外部导入库可切回 tdl.exe 兼容模式。" wide>
-            <Select
-              ariaLabel="下载引擎"
-              value={form.downloadEngine || "builtin"}
-              onChange={(v) => set("downloadEngine", v)}
-              options={[
-                { value: "builtin", label: "内置分块续传引擎（推荐 · 暂停不丢进度）" },
-                { value: "tdl", label: "外部 tdl.exe 引擎（传统兼容模式）" },
-              ]}
-            />
-          </SettingsField>
-          <SettingsField label="并发文件任务" hint="同时下载多少个文件（1–8）">
-            <input type="number" min={1} max={8} value={form.concurrent} onChange={(e) => set("concurrent", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="单文件线程" hint="一个文件内部并行分片数（1–16）">
-            <input type="number" min={1} max={16} value={form.threads} onChange={(e) => set("threads", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="重试传输策略" hint="反复卡住时如何调整并发参数">
-            <Select
-              ariaLabel="重试传输策略"
-              value={form.transferAdjustment}
-              onChange={(v) => set("transferAdjustment", v)}
-              options={[
-                { value: "increase", label: "逐步增加线程（推荐）" },
-                { value: "increase-both", label: "线程和并发一起增加（试验）" },
-                { value: "decrease", label: "逐步降低线程" },
-                { value: "keep", label: "保持原配置" },
-              ]}
-            />
-          </SettingsField>
-          <SettingsField label="最大修复轮数" hint="一次同步中最多进行几轮补漏（1–10）">
-            <input type="number" min={1} max={10} value={form.maxRepairPasses} onChange={(e) => set("maxRepairPasses", Number(e.target.value))} />
-          </SettingsField>
-        </div>
-      </section>
-
-      <section className="settings-card">
-        <header>
-          <div>
-            <h3>网络与稳定性</h3>
-            <p>网络波动时的恢复窗口与看门狗；遇到大面积卡死可先恢复默认再排查代理。</p>
+          <div className="sgroup-body">
+            <SettingsRow
+              label="下载引擎"
+              tip="内置分块续传引擎会在本地缓存分片位图，大文件暂停/断网/切换节点/重启后无缝续传；如遇特殊外部导入库可切回 tdl.exe 兼容模式。"
+            >
+              <div className="sctrl-lg">
+                <Select
+                  ariaLabel="下载引擎"
+                  value={form.downloadEngine || "builtin"}
+                  onChange={(v) => set("downloadEngine", v)}
+                  options={[
+                    { value: "builtin", label: "内置分块续传引擎（推荐）" },
+                    { value: "tdl", label: "外部 tdl.exe（传统兼容）" },
+                  ]}
+                />
+              </div>
+            </SettingsRow>
+            <SettingsRow label="并发文件任务" tip="同时下载的文件数量（1–8），默认 2–4 对 Telegram 最稳定；过高易触发限流。">
+              <SettingsUnitInput ariaLabel="并发文件任务" min={1} max={8} value={form.concurrent} onChange={(v) => set("concurrent", v)} unit="个" />
+            </SettingsRow>
+            <SettingsRow label="单文件分片线程" tip="单个文件内部并行请求的分片数（1–16），推荐 4。">
+              <SettingsUnitInput ariaLabel="单文件分片线程" min={1} max={16} value={form.threads} onChange={(v) => set("threads", v)} unit="线程" />
+            </SettingsRow>
+            <SettingsRow label="重试传输策略" tip="反复卡住重试时，自动调整并发与线程的策略。">
+              <div className="sctrl-md">
+                <Select
+                  ariaLabel="重试传输策略"
+                  value={form.transferAdjustment}
+                  onChange={(v) => set("transferAdjustment", v)}
+                  options={[
+                    { value: "increase", label: "逐步增加线程（推荐）" },
+                    { value: "increase-both", label: "线程和并发一起增加" },
+                    { value: "decrease", label: "逐步降低线程" },
+                    { value: "keep", label: "保持原配置" },
+                  ]}
+                />
+              </div>
+            </SettingsRow>
+            <SettingsRow label="最大修复轮数" tip="单次同步任务中最多自动执行几轮缺失媒体补漏（1–10）。">
+              <SettingsUnitInput ariaLabel="最大修复轮数" min={1} max={10} value={form.maxRepairPasses} onChange={(v) => set("maxRepairPasses", v)} unit="轮" />
+            </SettingsRow>
           </div>
-        </header>
-        <div className="settings-grid">
-          <SettingsField label="网络自动恢复窗口（分钟）" hint="网络断开后持续尝试的时间（1–180）">
-            <input type="number" min={1} max={180} value={form.networkRetryMinutes} onChange={(e) => set("networkRetryMinutes", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="未知错误自动重试" hint="非网络类错误的自动重试次数（0–10）">
-            <input type="number" min={0} max={10} value={form.unknownRetryCount} onChange={(e) => set("unknownRetryCount", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="无进展暂缓阈值（秒）" hint="多久没有真实进度就把文件暂缓（30–600）">
-            <input type="number" min={30} max={600} value={form.stallTimeoutSeconds} onChange={(e) => set("stallTimeoutSeconds", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="疑难文件重试次数" hint="对反复卡住的文件最多重试几次（1–10）">
-            <input type="number" min={1} max={10} value={form.stalledFileRetries} onChange={(e) => set("stalledFileRetries", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="代理" hint="留空表示系统 / TUN / 直连；示例 socks5://127.0.0.1:1080">
-            <input type="text" value={form.proxy} placeholder="留空表示系统 / TUN / 直连" onChange={(e) => set("proxy", e.target.value)} />
-          </SettingsField>
-          <SettingsField label="重连超时" hint="tdl 的连接重建等待时间，例如 5m">
-            <input type="text" value={form.reconnectTimeout} onChange={(e) => set("reconnectTimeout", e.target.value)} />
-          </SettingsField>
-        </div>
-      </section>
+        </section>
 
-      <section className="settings-card">
-        <header>
-          <div>
-            <h3>媒体播放器</h3>
-            <p>这些参数用于内置图片 / 视频查看器；视频快捷键与播放列表会立即生效。</p>
+        <section className="sgroup">
+          <div className="sgroup-head">
+            <span className="sgroup-icon"><ShieldCheck size={15} /></span>
+            <div className="sgroup-copy">
+              <h3>网络与容错</h3>
+              <p>断网自动等待、卡死看门狗与自定义回退代理</p>
+            </div>
           </div>
-          <span className="settings-badge">快捷键</span>
-        </header>
-        <div className="settings-grid">
-          <SettingsField label="左右键快进步长（秒）" hint="短按 ← / → 前进或后退的秒数（1–60）">
-            <input type="number" min={1} max={60} value={form.videoSeekSeconds} onChange={(e) => set("videoSeekSeconds", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="长按左右键倍速" hint="按住 ← / → 后临时倍速，松开恢复（1.1–10.0）">
-            <input type="number" min={1.1} max={10} step={0.1} value={form.videoLongPressRate} onChange={(e) => set("videoLongPressRate", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="长按触发时间（毫秒）" hint="按住左右键多久后进入长按倍速（150–1000）">
-            <input type="number" min={150} max={1000} step={50} value={form.videoLongPressDelayMs} onChange={(e) => set("videoLongPressDelayMs", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="音量上限（%）" hint="↑ / ↓ 可调到的最大音量，超过 100% 使用 Web Audio 增益（100–300）">
-            <input type="number" min={100} max={300} step={10} value={form.videoMaxVolume} onChange={(e) => set("videoMaxVolume", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="音量按键步进（%）" hint="按一次 ↑ / ↓ 调整的音量幅度（1–50）">
-            <input type="number" min={1} max={50} step={1} value={form.videoVolumeStep} onChange={(e) => set("videoVolumeStep", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="速度曲线默认时间窗（秒）" hint="下载中心曲线默认窗口（60–900 秒），也可在页面内临时切换">
-            <input type="number" min={60} max={900} step={30} value={form.speedWindowSeconds} onChange={(e) => set("speedWindowSeconds", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField wide label="视频容器比例" hint="原始比例会按视频实际宽高自适应；固定比例可能产生黑边">
-            <Select
-              ariaLabel="视频容器比例"
-              value={form.videoFrameAspect}
-              onChange={(v) => set("videoFrameAspect", v)}
-              options={[
-                { value: "original", label: "原始比例（推荐）" },
-                { value: "16:9", label: "固定 16 : 9" },
-                { value: "4:3", label: "固定 4 : 3" },
-              ]}
-            />
-          </SettingsField>
-
-        </div>
-      </section>
-
-      <section className="settings-card">
-        <header>
-          <div>
-            <h3>构建、账号与界面</h3>
-            <p>缩略图会占用额外磁盘与 CPU；tdl Namespace 对应一套独立的 Telegram 会话。</p>
+          <div className="sgroup-body">
+            <SettingsRow label="回退代理地址" tip="当未启用内置独立代理时使用；留空表示跟随系统 / TUN / 直连。示例：socks5://127.0.0.1:1080">
+              <input className="sinput sctrl-lg" type="text" value={form.proxy} placeholder="留空表示系统 / 直连" onChange={(e) => set("proxy", e.target.value)} />
+            </SettingsRow>
+            <SettingsRow label="网络自动恢复窗口" tip="网络中断后持续等待自动恢复的最长时间（1–180 分钟）。">
+              <SettingsUnitInput ariaLabel="网络自动恢复窗口" min={1} max={180} value={form.networkRetryMinutes} onChange={(v) => set("networkRetryMinutes", v)} unit="分钟" />
+            </SettingsRow>
+            <SettingsRow label="无进展暂缓阈值" tip="超过该时长没有任何字节进展则将当前文件暂缓并重试（30–600 秒）。">
+              <SettingsUnitInput ariaLabel="无进展暂缓阈值" min={30} max={600} value={form.stallTimeoutSeconds} onChange={(v) => set("stallTimeoutSeconds", v)} unit="秒" />
+            </SettingsRow>
+            <SettingsRow label="疑难文件重试次数" tip="对反复超时卡住的文件最多重试几次（1–10）。">
+              <SettingsUnitInput ariaLabel="疑难文件重试次数" min={1} max={10} value={form.stalledFileRetries} onChange={(v) => set("stalledFileRetries", v)} unit="次" />
+            </SettingsRow>
+            <SettingsRow label="未知错误自动重试" tip="非网络类异常触发自动重试的次数上限（0–10）。">
+              <SettingsUnitInput ariaLabel="未知错误自动重试" min={0} max={10} value={form.unknownRetryCount} onChange={(v) => set("unknownRetryCount", v)} unit="次" />
+            </SettingsRow>
+            <SettingsRow label="重连超时" tip="tdl 引擎的连接重建等待时长，例如 60s 或 5m。">
+              <input className="sinput sctrl-sm mono" type="text" value={form.reconnectTimeout} onChange={(e) => set("reconnectTimeout", e.target.value)} />
+            </SettingsRow>
           </div>
-        </header>
-        <div className="settings-grid">
-          <SettingsField label="tdl Namespace" hint="不同 namespace 的登录会话互相隔离">
-            <input type="text" value={form.tdlNamespace} onChange={(e) => set("tdlNamespace", e.target.value)} />
-          </SettingsField>
-          <SettingsField label="通知停留时间（秒）" hint="成功、失败、警告与普通通知自动消失的时间（1–10 秒，默认 3 秒）">
-            <input type="number" min={1} max={10} step={1} value={form.toastSeconds} onChange={(e) => set("toastSeconds", Number(e.target.value))} />
-          </SettingsField>
-          <SettingsField label="弹窗与通知居中位置" hint="设置弹窗和通知相对主内容区（不含侧栏）或整个窗口的居中位置。">
-            <Select ariaLabel="弹窗与通知居中位置" value={overlayScope} options={[{ value: "main", label: "主内容区" }, { value: "window", label: "整个窗口" }]} onChange={(value) => {
-              setOverlayScope(value);
-              localStorage.setItem("tak-overlay-scope", value);
-              document.documentElement.dataset.overlayScope = value;
-            }} />
-          </SettingsField>
-          <SettingsField label="查看器背景" hint="动态取色（半透明）保留当前画面的色彩与玻璃感；动态取色（不透明）使用封面主色；磨砂模糊直接虚化打开查看器前的页面">
-            <Select
-              ariaLabel="查看器背景"
-              value={form.viewerBackdrop}
-              onChange={(v) => set("viewerBackdrop", v)}
-              options={[
-                { value: "ambient", label: "动态取色（半透明）" },
-                { value: "solid", label: "动态取色（不透明）" },
-                { value: "frosted", label: "磨砂模糊" },
-              ]}
-            />
-          </SettingsField>
-          <SettingsField label="媒体浏览策略" liveHint hint={libraryKey
-            ? `${libraryKindLabel} · 当前生效：${policyEffective}。体验优先预取下一页和相邻视频，性能优先只加载需要的页面和可见缩略图。点击保存设置后生效。`
-            : "正在识别当前档案库…"}>
-            <Select ariaLabel="媒体浏览策略" value={selectedPolicy} disabled={!libraryKey || saving}
-              options={[{ value: "auto", label: "自动" }, { value: "experience", label: "体验优先" }, { value: "performance", label: "性能优先" }]}
-              onChange={(value) => setPolicyDraft({ key: libraryKey, value: value as BrowsePolicy })} />
-          </SettingsField>
-          <SettingsField label="媒体每页条数" hint="默认 50 条。输入 1–200 的整数，按回车或离开输入框后生效。">
-            <input key={mediaPageSize} type="number" min={1} max={maxMediaPageSize} step={1}
-              aria-label="媒体每页条数" defaultValue={mediaPageSize}
-              onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-              onBlur={(event) => {
-                const input = event.currentTarget;
-                const value = input.valueAsNumber;
-                if (!validMediaPageSize(value)) {
-                  input.value = String(mediaPageSize);
-                  toast("媒体每页条数需为 1–200 的整数。", true);
-                  return;
-                }
-                if (value === mediaPageSize) return;
-                try {
-                  localStorage.setItem(mediaPageSizeKey, String(value));
-                  window.dispatchEvent(new Event(mediaPageSizeChanged));
-                } catch {
-                  input.value = String(mediaPageSize);
-                  toast("无法保存媒体每页条数，请检查本机存储。", true);
-                }
-              }} />
-          </SettingsField>
-          <div className="switch-grid">
+        </section>
+
+        <section className="sgroup">
+          <div className="sgroup-head">
+            <span className="sgroup-icon"><Video size={15} /></span>
+            <div className="sgroup-copy">
+              <h3>媒体查看器与播放器</h3>
+              <p>控制视频快进、长按倍速、音量增益与画布外观</p>
+            </div>
+          </div>
+          <div className="sgroup-body">
+            <SettingsRow label="左右键快进步长" tip="短按 ← / → 键快退或快进的秒数（1–60 秒）。">
+              <SettingsUnitInput ariaLabel="左右键快进步长" min={1} max={60} value={form.videoSeekSeconds} onChange={(v) => set("videoSeekSeconds", v)} unit="秒" />
+            </SettingsRow>
+            <SettingsRow label="长按左右键倍速" tip="按住 ← / → 键临时加速倍率，松开自动恢复（1.1–10.0 倍）。">
+              <SettingsUnitInput ariaLabel="长按左右键倍速" min={1.1} max={10} step={0.1} value={form.videoLongPressRate} onChange={(v) => set("videoLongPressRate", v)} unit="倍" />
+            </SettingsRow>
+            <SettingsRow label="长按触发时间" tip="按住左右键持续多久后进入倍速模式（150–1000 毫秒）。">
+              <SettingsUnitInput ariaLabel="长按触发时间" min={150} max={1000} step={50} value={form.videoLongPressDelayMs} onChange={(v) => set("videoLongPressDelayMs", v)} unit="ms" />
+            </SettingsRow>
+            <SettingsRow label="音量上限" tip="↑ / ↓ 可调节的最大音量（100–300%），超过 100% 自动启用 Web Audio 增益。">
+              <SettingsUnitInput ariaLabel="音量上限" min={100} max={300} step={10} value={form.videoMaxVolume} onChange={(v) => set("videoMaxVolume", v)} unit="%" />
+            </SettingsRow>
+            <SettingsRow label="音量按键步进" tip="每按一次 ↑ / ↓ 增减的音量百分比（1–50%）。">
+              <SettingsUnitInput ariaLabel="音量按键步进" min={1} max={50} value={form.videoVolumeStep} onChange={(v) => set("videoVolumeStep", v)} unit="%" />
+            </SettingsRow>
+            <SettingsRow label="视频容器比例" tip="原始比例按视频实际宽高自适应；固定比例会居中裁剪或留黑边。">
+              <div className="sctrl-md">
+                <Select
+                  ariaLabel="视频容器比例"
+                  value={form.videoFrameAspect}
+                  onChange={(v) => set("videoFrameAspect", v)}
+                  options={[
+                    { value: "original", label: "原始比例（推荐）" },
+                    { value: "16:9", label: "固定 16 : 9" },
+                    { value: "4:3", label: "固定 4 : 3" },
+                  ]}
+                />
+              </div>
+            </SettingsRow>
+            <SettingsRow label="查看器背景风格" tip="动态取色（半透明）融合封面色与毛玻璃；不透明使用纯主色；磨砂模糊虚化底层页面。">
+              <div className="sctrl-md">
+                <Select
+                  ariaLabel="查看器背景"
+                  value={form.viewerBackdrop}
+                  onChange={(v) => set("viewerBackdrop", v)}
+                  options={[
+                    { value: "ambient", label: "动态取色（半透明）" },
+                    { value: "solid", label: "动态取色（不透明）" },
+                    { value: "frosted", label: "磨砂模糊" },
+                  ]}
+                />
+              </div>
+            </SettingsRow>
+          </div>
+        </section>
+
+        <section className="sgroup">
+          <div className="sgroup-head">
+            <span className="sgroup-icon"><SlidersHorizontal size={15} /></span>
+            <div className="sgroup-copy">
+              <h3>浏览、构建与界面</h3>
+              <p>媒体分页、网页构建、会话 Namespace 与通知偏好</p>
+            </div>
+          </div>
+          <div className="sgroup-body">
+            <SettingsRow
+              label="媒体浏览策略"
+              meta={libraryKey ? `${libraryKindLabel} · 当前生效：${policyEffective}` : "正在识别当前档案库…"}
+              tip="体验优先会预取下一页和相邻视频；性能优先仅加载当前可见缩略图，适合远程挂载盘。点击保存后生效。"
+            >
+              <div className="sctrl-md">
+                <Select
+                  ariaLabel="媒体浏览策略"
+                  value={selectedPolicy}
+                  disabled={!libraryKey || saving}
+                  options={[
+                    { value: "auto", label: "自动" },
+                    { value: "experience", label: "体验优先" },
+                    { value: "performance", label: "性能优先" },
+                  ]}
+                  onChange={(value) => setPolicyDraft({ key: libraryKey, value: value as BrowsePolicy })}
+                />
+              </div>
+            </SettingsRow>
+            <SettingsRow label="媒体每页条数" tip="默认 50 条（1–200 整数），按回车或失焦后立即生效。">
+              <div className="snum has-unit">
+                <input
+                  key={mediaPageSize}
+                  type="number"
+                  min={1}
+                  max={maxMediaPageSize}
+                  step={1}
+                  aria-label="媒体每页条数"
+                  defaultValue={mediaPageSize}
+                  onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                  onBlur={(event) => {
+                    const input = event.currentTarget;
+                    const value = input.valueAsNumber;
+                    if (!validMediaPageSize(value)) {
+                      input.value = String(mediaPageSize);
+                      toast("媒体每页条数需为 1–200 的整数。", true);
+                      return;
+                    }
+                    if (value === mediaPageSize) return;
+                    try {
+                      localStorage.setItem(mediaPageSizeKey, String(value));
+                      window.dispatchEvent(new Event(mediaPageSizeChanged));
+                    } catch {
+                      input.value = String(mediaPageSize);
+                      toast("无法保存媒体每页条数，请检查本机存储。", true);
+                    }
+                  }}
+                />
+                <span className="snum-unit">条</span>
+              </div>
+            </SettingsRow>
+            <SettingsRow label="tdl Namespace" tip="不同 namespace 对应独立的 Telegram 登录会话，互相隔离。">
+              <input className="sinput sctrl-md mono" type="text" value={form.tdlNamespace} onChange={(e) => set("tdlNamespace", e.target.value)} />
+            </SettingsRow>
+            <SettingsRow label="通知停留时间" tip="普通、成功、警告与错误气泡自动消失前的停留秒数（1–10 秒）。">
+              <SettingsUnitInput ariaLabel="通知停留时间" min={1} max={10} value={form.toastSeconds} onChange={(v) => set("toastSeconds", v)} unit="秒" />
+            </SettingsRow>
+            <SettingsRow label="弹窗与通知居中基准" tip="决定模态框与提示气泡相对主内容区还是整个窗口居中显示。">
+              <div className="sctrl-md">
+                <Select
+                  ariaLabel="弹窗与通知居中位置"
+                  value={overlayScope}
+                  options={[{ value: "main", label: "主内容区" }, { value: "window", label: "整个窗口" }]}
+                  onChange={(value) => {
+                    setOverlayScope(value);
+                    localStorage.setItem("tak-overlay-scope", value);
+                    document.documentElement.dataset.overlayScope = value;
+                  }}
+                />
+              </div>
+            </SettingsRow>
             <SettingsToggle
               checked={form.generateThumbnails}
               onChange={(v) => set("generateThumbnails", v)}
-              title="生成图片 / 视频封面"
-              desc="构建时生成 720px 缩略图与视频封面，提升媒体网格加载速度"
+              title="生成图片 / 视频封面缩略图"
+              tip="网页构建时生成 720px 缩略图与视频封面，显著提升大媒体库浏览流畅度，会占用少量额外空间。"
             />
             <SettingsToggle
               checked={form.openAfterBuild}
               onChange={(v) => set("openAfterBuild", v)}
-              title="构建完成后自动打开归档库"
-              desc="只影响网页构建，不影响下载任务"
+              title="构建完成后自动打开归档库网页"
+              tip="仅对手动网页构建生效，不影响后台下载与同步计划。"
             />
           </div>
-        </div>
-        <div className="settings-foot">
-          <span className={dirty ? "warn" : "muted"}>{dirty ? "有未保存的修改" : "所有修改已保存"}</span>
-          <button className="btn ghost" onClick={load} disabled={saving}>
-            <RotateCcw size={12} /> 还原
+        </section>
+      </div>
+
+      {dirty && (
+        <div className="settings-sticky-bar" role="status">
+          <span className="settings-sticky-dot" aria-hidden="true" />
+          <span>有未保存的设置更改</span>
+          <span className="spacer" />
+          <button className="btn sm ghost" onClick={load} disabled={saving}>
+            <RotateCcw size={12} /> 放弃更改
           </button>
-          <button className="btn primary" onClick={save} disabled={saving || !dirty}>
+          <button className="btn sm primary" onClick={save} disabled={saving}>
             <Save size={12} /> {saving ? "正在保存…" : "保存设置"}
           </button>
         </div>
-      </section>
-    </>
+      )}
+    </div>
   );
 }
 

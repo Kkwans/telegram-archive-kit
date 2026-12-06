@@ -1,8 +1,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openContextMenu } from "./ContextMenu";
 import {
   AlertCircle,
   CheckCircle2,
   CloudDownload,
+  Copy,
   Crown,
   FolderOpen,
   Hash,
@@ -92,6 +94,37 @@ const OnlineChatRow = memo(function OnlineChatRow({
         aria-pressed={selected}
         className={`online-row ${selected ? "on" : ""}`}
         onClick={() => onSelect(c.peer)}
+        onContextMenu={(e) => {
+          openContextMenu(e, [
+            { type: "label", label: c.name },
+            {
+              label: "查看该聊天",
+              icon: <MessageSquare size={14} />,
+              onSelect: () => onSelect(c.peer),
+            },
+            {
+              label: checked ? "取消勾选" : "勾选此聊天",
+              icon: <CheckCircle2 size={14} />,
+              onSelect: () => onToggle(c.peer, false),
+            },
+            { type: "divider" },
+            {
+              label: "复制聊天名称",
+              icon: <Copy size={14} />,
+              onSelect: () => void navigator.clipboard?.writeText(c.name),
+            },
+            {
+              label: "复制 Chat ID",
+              icon: <Copy size={14} />,
+              onSelect: () => void navigator.clipboard?.writeText(String(c.id)),
+            },
+            ...(c.username ? [{
+              label: `复制 @${c.username}`,
+              icon: <Copy size={14} />,
+              onSelect: () => void navigator.clipboard?.writeText(`@${c.username}`),
+            }] : []),
+          ]);
+        }}
       >
         <ChatAvatar name={c.name} peer={c.peer} avatar={c.avatar} />
         <span className="online-row-main">

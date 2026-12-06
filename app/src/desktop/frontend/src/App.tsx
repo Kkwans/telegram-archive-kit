@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Edit3,
   ExternalLink,
   FileJson,
   Folder,
@@ -186,6 +187,9 @@ export default function App() {
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>([]);
   const [organizerOpen, setOrganizerOpen] = useState(false);
+  const [pendingDetailSlug, setPendingDetailSlug] = useState("");
+  const [renamingGroupId, setRenamingGroupId] = useState("");
+  const [renamingGroupName, setRenamingGroupName] = useState("");
   const [expandedChatGroups, setExpandedChatGroups] = useState<Set<string>>(new Set());
   const [sideDrag, setSideDrag] = useState<{ kind: "chat" | "group"; id: string } | null>(null);
   const [sideDrop, setSideDrop] = useState<{ kind: "chat" | "group"; id: string; pos: "before" | "after" | "into" } | null>(null);
@@ -603,8 +607,16 @@ export default function App() {
   }, [page, selected]);
   useEffect(() => {
     const open = () => go("publish");
+    const onNavigate = (e: Event) => {
+      const target = (e as CustomEvent<string>).detail;
+      if (typeof target === "string" && target) go(target);
+    };
     window.addEventListener("tak:show-web-publication", open);
-    return () => window.removeEventListener("tak:show-web-publication", open);
+    window.addEventListener("tak:navigate", onNavigate);
+    return () => {
+      window.removeEventListener("tak:show-web-publication", open);
+      window.removeEventListener("tak:navigate", onNavigate);
+    };
   }, [go]);
   useLayoutEffect(() => {
     const saved = galleryReturn.current;
@@ -657,6 +669,8 @@ export default function App() {
       history,
       refresh,
       openChatOrganizer: () => setOrganizerOpen(true),
+      pendingDetailSlug,
+      clearPendingDetailSlug: () => setPendingDetailSlug(""),
       applyOnlineSnapshot,
       onlineAvatarImages,
       localAvatars,
@@ -948,6 +962,24 @@ export default function App() {
     });
   };
 
+  const submitGroupRename = async (groupId: string, rawName: string) => {
+    const name = rawName.trim();
+    const libraryKey = boot?.libraryKey ?? "";
+    setRenamingGroupId("");
+    if (!libraryKey || !groupId || !name) return;
+    const prev = chatGroups.find((g) => g.id === groupId);
+    if (!prev || prev.name === name) return;
+    setChatGroups((cur) => cur.map((g) => (g.id === groupId ? { ...g, name } : g)));
+    try {
+      await call("editChatOrganization", { libraryKey, action: "rename", groupId, name });
+      toast(`分组已重命名为「${name}」`);
+      refresh();
+    } catch (e) {
+      toast((e as Error).message || "重命名分组失败", true);
+      refresh();
+    }
+  };
+
   const commitGroupReorder = (dragGroupId: string, targetGroupId: string, pos: "before" | "after") => {
     const libraryKey = boot?.libraryKey ?? "";
     if (!libraryKey || !dragGroupId || !targetGroupId || dragGroupId === targetGroupId) return;
@@ -1013,6 +1045,11 @@ export default function App() {
               label: "打开聊天",
               icon: <MessagesSquare size={14} />,
               onSelect: () => { setSelected(c.slug); go("chats"); },
+            },
+            {
+              label: "查看详情",
+              icon: <Info size={14} />,
+              onSelect: () => { setPendingDetailSlug(c.slug); go("library"); },
             },
             {
               label: "同步 / 更新缺失媒体",
@@ -1182,8 +1219,37 @@ export default function App() {
               const isUngrouped = !group.id;
               const isGroupDragging = sideDrag?.kind === "group" && sideDrag.id === group.id;
               const groupDropPos = sideDrop?.kind === "group" && sideDrop.id === group.id ? sideDrop.pos : null;
+              const isRenamingThis = !isUngrouped && renamingGroupId === group.id;
               return (
                 <div className={`local-chat-group ${expanded ? "is-expanded" : ""}`} key={group.id || "ungrouped"}>
+                  {isRenamingThis ? (
+                    <form
+                      className="local-chat-group-rename"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitGroupRename(group.id, renamingGroupName);
+                      }}
+                    >
+                      <span className="local-chat-group-icon" aria-hidden="true">
+                        {expanded ? <FolderOpen size={16} /> : <Folder size={16} />}
+                      </span>
+                      <input
+                        autoFocus
+                        value={renamingGroupName}
+                        maxLength={80}
+                        aria-label="重命名分组"
+                        onFocus={(e) => e.currentTarget.select()}
+                        onChange={(e) => setRenamingGroupName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setRenamingGroupId("");
+                          }
+                        }}
+                        onBlur={() => void submitGroupRename(group.id, renamingGroupName)}
+                      />
+                    </form>
+                  ) : (
                   <button
                     draggable={!isUngrouped}
                     className={`local-chat-group-head ${expanded ? "expanded" : ""}${isGroupDragging ? " is-dragging" : ""}${groupDropPos === "before" ? " drop-before" : ""}${groupDropPos === "after" ? " drop-after" : ""}${groupDropPos === "into" ? " drop-into" : ""}`}
@@ -1236,7 +1302,7 @@ export default function App() {
                         ...chatGroups.map((g) => g.id),
                         ...(chats.some((chat) => !chat.groupId) ? [""] : []),
                       ];
-                      openContextMenu(e, [
+                      const menuItems: ContextMenuItem[] = [
                         { type: "label", label: `${group.name}（${group.chats.length}）` },
                         {
                           label: expanded ? "收起此分组" : "展开此分组",
@@ -1247,6 +1313,15 @@ export default function App() {
                             return next;
                           }),
                         },
+                        ...(!isUngrouped ? [{
+                          label: "重命名分组",
+                          icon: <Edit3 size={14} />,
+                          onSelect: () => {
+                            setRenamingGroupId(group.id);
+                            setRenamingGroupName(group.name);
+                          },
+                        }] : []),
+                        { type: "divider" },
                         {
                           label: "展开全部分组",
                           icon: <FolderOpen size={14} />,
@@ -1263,7 +1338,8 @@ export default function App() {
                           icon: <SlidersHorizontal size={14} />,
                           onSelect: () => setOrganizerOpen(true),
                         },
-                      ]);
+                      ];
+                      openContextMenu(e, menuItems);
                     }}
                   >
                     <span className={`local-chat-group-icon ${isUngrouped ? "muted" : ""}`} aria-hidden="true">
@@ -1272,6 +1348,7 @@ export default function App() {
                     <span className="local-chat-group-name">{group.name}</span>
                     <small className="local-chat-group-count">{group.chats.length}</small>
                   </button>
+                  )}
                   {expanded && <div className="local-chat-group-items">{group.chats.map(sidebarChat)}</div>}
                 </div>
               );
@@ -1299,7 +1376,7 @@ export default function App() {
                       label: runningNow ? "关闭独立代理" : "开启独立代理",
                       icon: <Power size={14} />,
                       onSelect: () => {
-                        call("proxyToggle", { enabled: !runningNow })
+                        call("proxySetEnabled", { enabled: !runningNow })
                           .then(() => {
                             toast(runningNow ? "已关闭独立代理" : "已开启独立代理");
                             refresh();
