@@ -126,8 +126,6 @@ export interface PageCtx {
   history: { now: number; avg: number }[];
   refresh: () => void;
   openChatOrganizer: () => void;
-  pendingDetailSlug?: string;
-  clearPendingDetailSlug?: () => void;
   applyOnlineSnapshot: (chats: OnlineChat[]) => void;
   onlineAvatarImages: Record<string, string>;
   localAvatars: Record<string, LocalChatAvatar>;
@@ -3643,16 +3641,6 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   };
 
   useEffect(() => {
-    const slug = ctx.pendingDetailSlug;
-    if (!slug) return;
-    const match = chats.find((c) => c.slug === slug);
-    if (match) {
-      showDetail(match);
-      ctx.clearPendingDetailSlug?.();
-    }
-  }, [ctx.pendingDetailSlug, chats]);
-
-  useEffect(() => {
     if (detailLibraryKey && detailLibraryKey !== boot?.libraryKey) setDetailChat(null);
   }, [boot?.libraryKey, detailLibraryKey]);
 
@@ -5350,6 +5338,209 @@ function SyncPlanStartupSettings({ toast }: { toast: PageCtx["toast"] }) {
   );
 }
 
+export function ChatDetailModal({
+  chat,
+  ctx,
+  onClose,
+}: {
+  chat: ChatRow;
+  ctx: PageCtx;
+  onClose: () => void;
+}) {
+  const { boot, toast, setSelected, go, refresh, applyMediaSummary } = ctx;
+  const libraryKey = boot?.libraryKey ?? "";
+  const [detailChat, setDetailChat] = useState<ChatRow>(chat);
+  const [loading, setLoading] = useState(false);
+  const [stale, setStale] = useState(false);
+  const [error, setError] = useState("");
+  const [cancelled, setCancelled] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const reqRef = useRef<AbortController | null>(null);
+  const forceRef = useRef(false);
+
+  useEffect(() => {
+    setDetailChat(chat);
+  }, [chat]);
+
+  useEffect(() => {
+    if (!detailChat.slug || !libraryKey) return;
+    const controller = new AbortController();
+    reqRef.current = controller;
+    const force = forceRef.current;
+    forceRef.current = false;
+    setLoading(true);
+    setError("");
+    setCancelled(false);
+    call<MediaPage>(
+      "chatMedia",
+      { slug: detailChat.slug, kind: "all", sort: "newest", query: "", page: 1, version: "", refresh: force, libraryKey },
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setDetailChat((cur) => (cur.slug === detailChat.slug ? rowWithSummary(cur, result.summary) : cur));
+        setStale(result.stale);
+        applyMediaSummary?.(libraryKey, detailChat.slug, result.summary);
+        setLoading(false);
+        if (reqRef.current === controller) reqRef.current = null;
+      })
+      .catch((e: Error) => {
+        if (controller.signal.aborted) return;
+        setError(e.message || "读取媒体统计失败");
+        setLoading(false);
+        if (reqRef.current === controller) reqRef.current = null;
+      });
+    return () => {
+      controller.abort();
+      if (reqRef.current === controller) reqRef.current = null;
+    };
+  }, [detailChat.slug, libraryKey, reload]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const copyText = (text: string, label: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => toast(`${label}已复制`)).catch(() => toast("复制失败", true));
+  };
+
+  const verify = async () => {
+    try {
+      const r = await call<{ messages: number; mediaTotal: number; mediaMissing: number; issues?: string[] }>("verifyChat", { slug: detailChat.slug });
+      if (r.mediaMissing === 0 && (!r.issues || r.issues.length === 0)) {
+        toast(`核对完成：${r.messages.toLocaleString()} 条消息，${r.mediaTotal.toLocaleString()} 个媒体完整`, "success");
+      } else {
+        toast(`核对完成：缺失 ${r.mediaMissing} 个媒体${r.issues?.length ? `，${r.issues.length} 项异常` : ""}`, "warning");
+      }
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
+  };
+
+  const doDelete = async () => {
+    setDeleting(true);
+    try {
+      await call("deleteChat", { slug: detailChat.slug });
+      toast(`已删除「${chatDisplayName(detailChat)}」归档`);
+      setDeleteConfirm(false);
+      onClose();
+      refresh();
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const av = ctx.localAvatars[detailChat.slug];
+  return createPortal(
+    <>
+      <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+        <div className="modal chat-detail-modal" role="dialog" aria-modal="true" aria-labelledby="sidebar-chat-detail-title">
+          <div className="chat-detail-head">
+            <ChatAvatar
+              name={av?.name || chatDisplayName(detailChat)}
+              peer={av?.peer || `local:${detailChat.id || detailChat.slug}`}
+              avatar={av?.avatar}
+              color={av?.color}
+              fontFamily={av?.fontFamily}
+              fontSize={av?.fontSize}
+              fontColor={av?.fontColor}
+              fontWeight={av?.fontWeight}
+              className="detail-chat-avatar"
+            />
+            <div className="chat-detail-id">
+              <h2 id="sidebar-chat-detail-title">{chatDisplayName(detailChat)}</h2>
+              <p>{detailChat.type || "聊天"} · ID {detailChat.id || "--"}</p>
+            </div>
+            <button className="icon-btn lg" aria-label="关闭聊天详情" onClick={onClose}>
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="chat-detail-grid">
+            {detailChat.displayName && <div className="chat-detail-tile"><span>原始聊天名称</span><b>{detailChat.name}</b></div>}
+            <div className="chat-detail-tile"><span>Chat ID</span><b className="mono">{detailChat.id || "--"}</b></div>
+            <div className="chat-detail-tile"><span>工作区目录</span><b className="mono" data-tip={detailChat.dir}>{detailChat.slug}</b></div>
+            <div className="chat-detail-tile"><span>消息</span><b>{detailChat.messages.toLocaleString()}</b></div>
+            <div className="chat-detail-tile">
+              <span>媒体文件</span>
+              <b>{detailChat.mediaReady ? detailChat.media.toLocaleString() : "待核对"}{detailChat.missing > 0 && <em> · 缺 {detailChat.missing}</em>}</b>
+            </div>
+            <div className="chat-detail-tile"><span>最早消息</span><b>{dateTime(detailChat.firstTs)}</b></div>
+            <div className="chat-detail-tile"><span>最新消息</span><b>{dateTime(detailChat.lastTs)}</b></div>
+            <div className="chat-detail-tile"><span>最近更新</span><b>{dateTime(detailChat.updatedAt)}</b></div>
+            <div className="chat-detail-tile"><span>网页</span><b>{detailChat.pages} 页</b></div>
+            <div className="chat-detail-tile"><span>官方 ChatExport</span><b>{detailChat.official} 份</b></div>
+            <div className="chat-detail-tile"><span>生成器</span><b>TelegramArchiveKit {boot?.version || "5.0"}</b></div>
+          </div>
+
+          <div className="chat-detail-media">
+            <div className="chat-detail-media-head">
+              <span><HardDrive size={13} /> 媒体占用</span>
+              <b>{detailChat.mediaReady ? bytes(detailChat.totalBytes ?? 0) : "待核对"}</b>
+              <em>{detailChat.mediaReady ? `共 ${detailChat.media.toLocaleString()} 个` : "正在读取统计"}</em>
+            </div>
+            <MediaTypeGrid row={detailChat} />
+            {(loading || stale || error || cancelled) && (
+              <div className="chat-detail-media-status" role="status">
+                {loading ? "正在读取媒体统计…" : cancelled ? "已取消读取媒体统计。" : error ? `读取媒体统计失败：${error}` : "显示已保存的媒体快照，数据可能已变化。"}
+                {loading ? (
+                  <button className="btn sm ghost" onClick={() => { reqRef.current?.abort(); reqRef.current = null; setLoading(false); setCancelled(true); }}>取消读取</button>
+                ) : (
+                  <button className="btn sm ghost" onClick={() => { forceRef.current = stale; setReload((n) => n + 1); }}>{stale && !cancelled ? "重新核对" : "重试"}</button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="chat-detail-actions">
+            <button className="btn ghost" onClick={() => copyText(detailChat.dir, "归档目录")}>
+              <Copy size={12} /> 复制路径
+            </button>
+            <button className="btn ghost" onClick={() => call("revealChat", { slug: detailChat.slug }).catch((e: Error) => toast(e.message, true))}>
+              <FolderOpen size={12} /> 打开目录
+            </button>
+            <button className="btn ghost" onClick={() => void verify()}>
+              <ShieldCheck size={12} /> 核对完整性
+            </button>
+            <button className="btn ghost" onClick={() => call("startRefreshWeb", { slug: detailChat.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
+              <RefreshCw size={12} /> 重建网页
+            </button>
+            <button className="btn danger" onClick={() => setDeleteConfirm(true)}>
+              <Trash2 size={12} /> 删除归档
+            </button>
+            <span className="spacer" />
+            <button className="btn primary" onClick={() => { onClose(); setSelected(detailChat.slug); go("chats"); }}>
+              <ArrowUpRight size={12} /> 打开聊天
+            </button>
+          </div>
+        </div>
+      </div>
+      {deleteConfirm && (
+        <ConfirmDialog
+          open={deleteConfirm}
+          title={`删除「${chatDisplayName(detailChat)}」归档？`}
+          message="将从当前档案库永久移除该聊天的本地工作区目录与已归档媒体，无法撤销。"
+          confirmLabel={deleting ? "正在删除…" : "确认删除"}
+          danger
+          onConfirm={() => { if (!deleting) void doDelete(); }}
+          onCancel={() => { if (!deleting) setDeleteConfirm(false); }}
+        />
+      )}
+    </>,
+    document.body,
+  );
+}
+
 export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   const { toast, applyPrefs, setToastSeconds } = ctx;
   const [overlayScope, setOverlayScope] = useState(() => localStorage.getItem("tak-overlay-scope") === "window" ? "window" : "main");
@@ -5448,6 +5639,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
       <div className="settings-stack">
         <SyncPlanStartupSettings toast={toast} />
 
+        <div className="settings-bento">
         <section className="sgroup">
           <div className="sgroup-head">
             <span className="sgroup-icon"><Zap size={15} /></span>
@@ -5680,6 +5872,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
             />
           </div>
         </section>
+        </div>
       </div>
 
       {dirty && (

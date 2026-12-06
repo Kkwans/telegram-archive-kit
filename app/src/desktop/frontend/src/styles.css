@@ -3602,8 +3602,8 @@ html[data-theme="dark"] .media-type-card { background: rgba(255, 255, 255, .05);
 .plan-row-actions .icon-btn:disabled, .saved-connection-actions .icon-btn:disabled { opacity: .5; cursor: not-allowed; }
 .plan-inline-notice { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); background: var(--surface); line-height: 1.5; }
 .plan-inline-notice > svg { flex: 0 0 auto; color: var(--warn); }
-.plan-inline-notice.is-failed { border-color: color-mix(in srgb, var(--bad) 26%, var(--line)); background: color-mix(in srgb, var(--bad) 6%, var(--surface)); color: color-mix(in srgb, var(--bad) 78%, var(--text)); }
-.plan-inline-notice.is-failed > svg { color: var(--bad); }
+.plan-inline-notice.is-failed { border-color: color-mix(in srgb, var(--danger) 28%, var(--line)); background: color-mix(in srgb, var(--danger) 7%, var(--surface)); color: color-mix(in srgb, var(--danger) 82%, var(--text)); }
+.plan-inline-notice.is-failed > svg { color: var(--danger); }
 .plan-inline-notice.is-warn { border-color: color-mix(in srgb, var(--warn) 32%, var(--line)); background: color-mix(in srgb, var(--warn) 7%, var(--surface)); color: color-mix(in srgb, var(--warn) 82%, var(--text)); }
 .plan-inline-notice.is-warn > svg { color: var(--warn); }
 .plan-inline-notice > span { flex: 1; overflow-wrap: anywhere; }
@@ -5290,10 +5290,10 @@ html[data-theme="dark"] .ctx-menu {
   background: var(--accent-soft);
   color: var(--accent);
 }
-.ctx-menu-item.danger { color: var(--bad); }
+.ctx-menu-item.danger { color: var(--danger); }
 .ctx-menu-item.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 12%, transparent);
-  color: var(--bad);
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
 }
 .ctx-menu-item:disabled {
   opacity: .42;
@@ -5326,14 +5326,25 @@ html[data-theme="dark"] .ctx-menu {
 .settings-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 920px;
+  gap: 14px;
+  width: 100%;
   padding-bottom: 24px;
 }
 .settings-stack {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+.settings-bento {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 1040px) {
+  .settings-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .sgroup {
   border: 1px solid var(--line);
@@ -5499,9 +5510,9 @@ html[data-theme="dark"] .ctx-menu {
   background: var(--surface);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
 }
-.sctrl-sm { width: 116px; }
-.sctrl-md { width: 210px; }
-.sctrl-lg { width: 268px; }
+.sctrl-sm { width: 112px; }
+.sctrl-md { width: 186px; }
+.sctrl-lg { width: 224px; }
 .sctrl-md .select, .sctrl-lg .select,
 .sctrl-md .select-btn, .sctrl-lg .select-btn {
   width: 100%;
@@ -5729,11 +5740,11 @@ html[data-theme="dark"] .tray-popup {
   cursor: default;
 }
 .tray-item.danger {
-  color: var(--bad);
+  color: var(--danger);
 }
 .tray-item.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 12%, transparent);
-  color: var(--bad);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
 }
 .tray-item-icon {
   width: 15px;
@@ -5798,9 +5809,9 @@ html[data-theme="dark"] .tray-popup {
   height: 24px;
   padding: 0 8px;
   border-radius: 99px;
-  border: 1px solid color-mix(in srgb, var(--bad) 36%, var(--line));
-  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
-  color: var(--bad);
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--line));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
   font: inherit;
   font-size: 11px;
   font-weight: 560;

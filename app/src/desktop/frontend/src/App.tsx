@@ -42,7 +42,7 @@ import type { Bootstrap, ChatGroup, ChatRow, DesktopState, DoneState, DownloadSt
 import { chatDisplayName } from "./chatDisplay";
 import { ChatOrganizationDialog } from "./ChatOrganizationDialog";
 import { ChatAvatar, useLocalChatAvatars } from "./ChatAvatar";
-import { Account, Chats, Diagnostics, Home, Library, SettingsPage, type PageCtx } from "./pages";
+import { Account, ChatDetailModal, Chats, Diagnostics, Home, Library, SettingsPage, type PageCtx } from "./pages";
 import { TasksPage } from "./TaskCenter";
 import type { SyncPlanLocation } from "./SyncPlans";
 import { OnlineChatsPage } from "./OnlineChats";
@@ -187,7 +187,7 @@ export default function App() {
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [chatGroups, setChatGroups] = useState<ChatGroup[]>([]);
   const [organizerOpen, setOrganizerOpen] = useState(false);
-  const [pendingDetailSlug, setPendingDetailSlug] = useState("");
+  const [sidebarDetailSlug, setSidebarDetailSlug] = useState("");
   const [renamingGroupId, setRenamingGroupId] = useState("");
   const [renamingGroupName, setRenamingGroupName] = useState("");
   const [expandedChatGroups, setExpandedChatGroups] = useState<Set<string>>(new Set());
@@ -669,8 +669,6 @@ export default function App() {
       history,
       refresh,
       openChatOrganizer: () => setOrganizerOpen(true),
-      pendingDetailSlug,
-      clearPendingDetailSlug: () => setPendingDetailSlug(""),
       applyOnlineSnapshot,
       onlineAvatarImages,
       localAvatars,
@@ -1049,7 +1047,7 @@ export default function App() {
             {
               label: "查看详情",
               icon: <Info size={14} />,
-              onSelect: () => { setPendingDetailSlug(c.slug); go("library"); },
+              onSelect: () => setSidebarDetailSlug(c.slug),
             },
             {
               label: "同步 / 更新缺失媒体",
@@ -1620,6 +1618,13 @@ export default function App() {
       )}
 
       {organizerOpen && boot?.libraryKey && <ChatOrganizationDialog chats={chats} groups={chatGroups} avatars={localAvatars} libraryKey={boot.libraryKey} refresh={refresh} onClose={() => setOrganizerOpen(false)} toast={toast} />}
+
+      {(() => {
+        if (!sidebarDetailSlug) return null;
+        const targetChat = chats.find((c) => c.slug === sidebarDetailSlug);
+        if (!targetChat) return null;
+        return <ChatDetailModal chat={targetChat} ctx={ctx} onClose={() => setSidebarDetailSlug("")} />;
+      })()}
 
       {downloadTarget && (
         <OnlineUpdateDialog
