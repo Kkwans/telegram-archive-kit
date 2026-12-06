@@ -343,10 +343,21 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     );
     const yOf = (val: number) => 100 - Math.min(1, Math.max(0, val / max)) * 100;
 
-    const nowPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.now) }));
-    const avgPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.avg) }));
+    interface PlottedPoint {
+      x: number;
+      nowY: number;
+      avgY: number;
+      now: number;
+      avg: number;
+      peakNow: number;
+      at: number;
+      startAt: number;
+      endAt: number;
+      count: number;
+    }
 
     const PAUSE_GAP_MS = 12_000;
+    const TARGET_FULL_WIDTH_POINTS = 140;
     const segments: Array<{
       nowLine: string;
       nowArea: string;
@@ -355,9 +366,88 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       singleAvg?: { x: number; y: number };
     }> = [];
     const bands: Array<{ kind: SpeedBandKind; x1: number; x2: number; startAt: number; endAt: number }> = [];
+    const plottedPoints: PlottedPoint[] = [];
 
     const isNonTransferPhase = (p?: string) =>
       p === "preparing" || p === "paused" || p === "reconnecting" || p === "retrying" || p === "building";
+
+    const downsampleRange = (s: number, e: number): PlottedPoint[] => {
+      const rawLen = e - s;
+      if (rawLen <= 0) return [];
+      const segWidthPct = Math.max(0.5, xs[e - 1] - xs[s]);
+      const targetCount = Math.max(10, Math.round((segWidthPct / 100) * TARGET_FULL_WIDTH_POINTS));
+      if (rawLen <= targetCount) {
+        const out: PlottedPoint[] = [];
+        for (let i = s; i < e; i++) {
+          const item = samples[i];
+          const at = item.at || first + span * (xs[i] / 100);
+          out.push({
+            x: xs[i],
+            nowY: yOf(item.now),
+            avgY: yOf(item.avg),
+            now: item.now,
+            avg: item.avg,
+            peakNow: item.now,
+            at,
+            startAt: at,
+            endAt: at,
+            count: 1,
+          });
+        }
+        return out;
+      }
+
+      const buckets: PlottedPoint[] = [];
+      for (let b = 0; b < targetCount; b++) {
+        const bStart = s + Math.floor((b * rawLen) / targetCount);
+        const bEnd = Math.max(bStart + 1, s + Math.floor(((b + 1) * rawLen) / targetCount));
+        let sumX = 0;
+        let sumNow = 0;
+        let sumAvg = 0;
+        let sumAt = 0;
+        let peakNow = 0;
+        const count = bEnd - bStart;
+        for (let i = bStart; i < bEnd; i++) {
+          const item = samples[i];
+          sumX += xs[i];
+          sumNow += item.now;
+          sumAvg += item.avg;
+          sumAt += item.at || first + span * (xs[i] / 100);
+          if (item.now > peakNow) peakNow = item.now;
+        }
+        const firstAt = samples[bStart].at || first + span * (xs[bStart] / 100);
+        const lastAt = samples[bEnd - 1].at || first + span * (xs[bEnd - 1] / 100);
+        const x = b === 0 ? xs[s] : b === targetCount - 1 ? xs[e - 1] : sumX / count;
+        const at = b === 0 ? firstAt : b === targetCount - 1 ? lastAt : Math.round(sumAt / count);
+        const nowVal = sumNow / count;
+        const avgVal = sumAvg / count;
+        buckets.push({
+          x,
+          nowY: yOf(nowVal),
+          avgY: yOf(avgVal),
+          now: nowVal,
+          avg: avgVal,
+          peakNow,
+          at,
+          startAt: firstAt,
+          endAt: lastAt,
+          count,
+        });
+      }
+
+      if (rawLen / targetCount >= 2.2 && buckets.length >= 5) {
+        const smoothed = buckets.map((pt) => pt.now);
+        for (let i = 1; i < buckets.length - 1; i++) {
+          smoothed[i] = buckets[i - 1].now * 0.2 + buckets[i].now * 0.6 + buckets[i + 1].now * 0.2;
+        }
+        for (let i = 1; i < buckets.length - 1; i++) {
+          buckets[i].now = smoothed[i];
+          buckets[i].nowY = yOf(smoothed[i]);
+        }
+      }
+
+      return buckets;
+    };
 
     let segStart = 0;
     const pushSegment = (start: number, end: number) => {
@@ -367,8 +457,11 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       while (s < end && isNonTransferPhase(samples[s].phase) && samples[s].now === 0) s++;
       let e = end;
       while (e > s && isNonTransferPhase(samples[e - 1].phase) && samples[e - 1].now === 0) e--;
-      const sn = nowPts.slice(s, e);
-      const sa = avgPts.slice(s, e);
+      const pts = downsampleRange(s, e);
+      if (!pts.length) return;
+      for (const p of pts) plottedPoints.push(p);
+      const sn = pts.map((p) => ({ x: p.x, y: p.nowY }));
+      const sa = pts.map((p) => ({ x: p.x, y: p.avgY }));
       if (sn.length >= 2) {
         segments.push({
           nowLine: buildSmoothLinePath(sn, 0, 100),
@@ -420,9 +513,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       max,
       first,
       span,
-      xs,
-      nowPts,
-      avgPts,
+      plottedPoints,
       segments,
       bands,
     };
@@ -445,10 +536,14 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
         return;
       }
     }
+    if (!geometry.plottedPoints.length) {
+      setHover(null);
+      return;
+    }
     let best = 0;
     let bestDiff = Infinity;
-    for (let i = 0; i < geometry.xs.length; i++) {
-      const diff = Math.abs(geometry.xs[i] - targetX);
+    for (let i = 0; i < geometry.plottedPoints.length; i++) {
+      const diff = Math.abs(geometry.plottedPoints[i].x - targetX);
       if (diff < bestDiff) {
         bestDiff = diff;
         best = i;
@@ -456,15 +551,18 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     }
     setHover({ kind: "sample", index: best });
   };
-  const hoveringSample = hover?.kind === "sample" && samples[hover.index] ? samples[hover.index] : null;
-  const hoverX = hover?.kind === "sample" ? geometry.xs[hover.index] : hover?.kind === "band" ? hover.x : 0;
-  const hoverNowY = hover?.kind === "sample" ? geometry.nowPts[hover.index]?.y ?? 100 : 100;
-  const hoverAvgY = hover?.kind === "sample" ? geometry.avgPts[hover.index]?.y ?? 100 : 100;
-  const hoverTime = hoveringSample
-    ? (hoveringSample.at || geometry.first + geometry.span * (hoverX / 100))
+  const hoveringPoint = hover?.kind === "sample" && geometry.plottedPoints[hover.index] ? geometry.plottedPoints[hover.index] : null;
+  const hoverX = hoveringPoint ? hoveringPoint.x : hover?.kind === "band" ? hover.x : 0;
+  const hoverNowY = hoveringPoint ? hoveringPoint.nowY : 100;
+  const hoverAvgY = hoveringPoint ? hoveringPoint.avgY : 100;
+  const hoverTime = hoveringPoint
+    ? hoveringPoint.at
     : hover?.kind === "band"
       ? hover.at
       : 0;
+  const hoverTitle = hoveringPoint && hoveringPoint.count > 1 && clockText(hoveringPoint.startAt) !== clockText(hoveringPoint.endAt)
+    ? `${clockText(hoveringPoint.startAt)} – ${clockText(hoveringPoint.endAt)}`
+    : clockText(hoverTime);
   const tipPosition = hoverX > 68 ? "flip" : hoverX < 28 ? "start" : "";
 
   return (
@@ -535,15 +633,18 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
               </span>
             ))}
           </div>
-          {hoveringSample && (
+          {hoveringPoint && (
             <>
               <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
               <div className="speed-point now" style={{ left: `${hoverX}%`, top: `${hoverNowY}%` }} />
               <div className="speed-point avg" style={{ left: `${hoverX}%`, top: `${hoverAvgY}%` }} />
               <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
-                <b>{clockText(hoverTime)}</b>
-                <span><i className="now" /> 实时 <em>{rate(hoveringSample.now)}</em></span>
-                <span><i className="avg" /> 平均 <em>{rate(hoveringSample.avg)}</em></span>
+                <b>{hoverTitle}</b>
+                <span><i className="now" /> {hoveringPoint.count > 1 ? "区间速率" : "实时"} <em>{rate(hoveringPoint.now)}</em></span>
+                {hoveringPoint.count > 1 && hoveringPoint.peakNow > hoveringPoint.now * 1.15 && (
+                  <span className="speed-tip-muted">区间峰值 <em>{rate(hoveringPoint.peakNow)}</em></span>
+                )}
+                <span><i className="avg" /> 平均 <em>{rate(hoveringPoint.avg)}</em></span>
               </div>
             </>
           )}

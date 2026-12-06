@@ -5666,31 +5666,31 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   };
 
   const tabs = [
-    { key: "download", label: "下载与网络", icon: Zap },
-    { key: "media", label: "媒体与界面", icon: Video },
-    { key: "general", label: "常规与启动", icon: SlidersHorizontal },
-    { key: "maintenance", label: "日志与缓存", icon: HardDrive },
+    { key: "download", label: "下载与网络", desc: "下载引擎、并发与容错", icon: Zap },
+    { key: "media", label: "媒体与界面", desc: "播放器、画布与构建", icon: Video },
+    { key: "general", label: "常规与启动", desc: "启动行为、托盘与会话", icon: SlidersHorizontal },
+    { key: "maintenance", label: "日志与缓存", desc: "定时清理与空间释放", icon: HardDrive },
   ] as const;
 
   return (
     <div className="settings-page">
-      <div className="settings-shell">
-        <div className="page-head">
-          <div>
-            <h1>系统设置</h1>
-            <p>悬停设置项名称可查看详细说明</p>
-          </div>
-          <div className="actions">
-            <button className="btn ghost" onClick={load} disabled={saving}>
-              <RotateCcw size={13} /> 重新读取
-            </button>
-            <button className="btn primary" onClick={save} disabled={saving || !dirty}>
-              <Save size={13} /> {saving ? "正在保存…" : dirty ? "保存设置" : "已保存"}
-            </button>
-          </div>
+      <div className="page-head">
+        <div>
+          <h1>系统设置</h1>
+          <p>悬停设置项名称可查看详细说明</p>
         </div>
+        <div className="actions">
+          <button className="btn ghost" onClick={load} disabled={saving}>
+            <RotateCcw size={13} /> 重新读取
+          </button>
+          <button className="btn primary" onClick={save} disabled={saving || !dirty}>
+            <Save size={13} /> {saving ? "正在保存…" : dirty ? "保存设置" : "已保存"}
+          </button>
+        </div>
+      </div>
 
-        <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+      <div className="settings-layout">
+        <aside className="settings-nav" role="tablist" aria-orientation="vertical" aria-label="设置分类">
           {tabs.map((item) => {
             const Icon = item.icon;
             return (
@@ -5699,16 +5699,20 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
                 type="button"
                 role="tab"
                 aria-selected={tab === item.key}
-                className={`settings-tab${tab === item.key ? " on" : ""}`}
+                className={`settings-nav-item${tab === item.key ? " on" : ""}`}
                 onClick={() => setTab(item.key)}
               >
-                <Icon size={14} />
-                <span>{item.label}</span>
+                <span className="settings-nav-icon"><Icon size={15} /></span>
+                <span className="settings-nav-copy">
+                  <b>{item.label}</b>
+                  <small>{item.desc}</small>
+                </span>
               </button>
             );
           })}
-        </nav>
+        </aside>
 
+        <div className="settings-content">
         <div className="settings-stack">
           {tab === "download" && (
             <>
@@ -6098,6 +6102,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
             </button>
           </div>
         )}
+        </div>
       </div>
     </div>
   );
