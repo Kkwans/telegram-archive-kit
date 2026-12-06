@@ -45,6 +45,7 @@ type Bridge struct {
 	pending *PendingInput
 	notice  *Notice
 	dialog  *PickedDialog
+	nav     *PendingNav
 	seq     int64
 
 	previewMu         sync.Mutex
@@ -114,12 +115,20 @@ type PendingInput struct {
 	Source  string   `json:"source,omitempty"`
 }
 
+// PendingNav carries a tray/host page navigation request so the frontend
+// reliably switches pages even when waking from a hidden/minimized window.
+type PendingNav struct {
+	Seq  int64  `json:"seq"`
+	Page string `json:"page"`
+}
+
 // stateReply flattens DesktopState and adds the pending drop.
 type stateReply struct {
 	takapp.DesktopState
 	Pending *PendingInput    `json:"pending,omitempty"`
 	Notice  *Notice          `json:"notice,omitempty"`
 	Dialog  *PickedDialog    `json:"dialog,omitempty"`
+	Nav     *PendingNav      `json:"nav,omitempty"`
 	Proxy   *ProxySummaryDTO `json:"proxy,omitempty"`
 }
 
@@ -188,6 +197,12 @@ func (b *Bridge) hideTrayWindow() {
 }
 
 func (b *Bridge) navigatePage(page string) {
+	if page != "" {
+		b.mu.Lock()
+		b.seq++
+		b.nav = &PendingNav{Seq: b.seq, Page: page}
+		b.mu.Unlock()
+	}
 	b.showWindow()
 	if b.window != nil && page != "" {
 		quoted, _ := json.Marshal(page)
@@ -272,7 +287,7 @@ func (b *Bridge) handleTrayAction(ctx context.Context, action string) (any, erro
 		return nil, nil
 	case "openPublish":
 		b.hideTrayWindow()
-		b.showWebPublication()
+		b.navigatePage("publish")
 		return nil, nil
 	case "stopPublish":
 		if b.publication != nil && b.publication.Requested() {
@@ -408,6 +423,8 @@ type apiParams struct {
 	Version             string                   `json:"version"`
 	Refresh             bool                     `json:"refresh"`
 	LibraryKey          string                   `json:"libraryKey"`
+	Target              string                   `json:"target"`
+	OlderThanHours      int                      `json:"olderThanHours"`
 	AvatarColor         string                   `json:"avatarColor"`
 	AvatarData          string                   `json:"avatarData"`
 	AvatarFont          string                   `json:"avatarFont"`
@@ -810,6 +827,10 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return b.trayState(), nil
 	case "trayAction":
 		return b.handleTrayAction(ctx, p.Action)
+	case "maintenanceStats":
+		return b.maintenanceStats(), nil
+	case "maintenanceClean":
+		return b.cleanMaintenance(p.Target, p.OlderThanHours), nil
 	default:
 		return nil, errors.New("未知请求: " + method)
 	}
@@ -826,6 +847,7 @@ func (b *Bridge) stateReply() stateReply {
 	out.Pending = b.pending
 	out.Notice = b.notice
 	out.Dialog = b.dialog
+	out.Nav = b.nav
 	b.mu.Unlock()
 	b.updateTaskbar(st)
 	return out

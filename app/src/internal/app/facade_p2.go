@@ -176,6 +176,8 @@ type SettingsDTO struct {
 	SpeedWindowSeconds    int     `json:"speedWindowSeconds"`
 	ViewerBackdrop        string  `json:"viewerBackdrop"`
 	ToastSeconds          int     `json:"toastSeconds"`
+	AutoCleanLogs         bool    `json:"autoCleanLogs"`
+	LogRetentionHours     int     `json:"logRetentionHours"`
 	Version               string  `json:"version"`
 }
 
@@ -800,10 +802,26 @@ func (f *Facade) GetSettings() SettingsDTO {
 		DownloadEngine: downloadEngineOrDefault(s.DownloadEngine),
 		VideoSeekSeconds: s.VideoSeekSeconds, VideoLongPressRate: s.VideoLongPressRate, VideoLongPressDelayMS: s.VideoLongPressDelayMS,
 		VideoMaxVolume: s.VideoMaxVolume, VideoVolumeStep: s.VideoVolumeStep, VideoFrameAspect: s.VideoFrameAspect, SpeedWindowSeconds: s.SpeedWindowSeconds,
-		ViewerBackdrop: s.ViewerBackdrop,
-		ToastSeconds:   toastSecondsOrDefault(s.ToastSeconds),
-		Version:        version,
+		ViewerBackdrop:    s.ViewerBackdrop,
+		ToastSeconds:      toastSecondsOrDefault(s.ToastSeconds),
+		AutoCleanLogs:     autoCleanLogsOrDefault(s.AutoCleanLogs),
+		LogRetentionHours: logRetentionHoursOrDefault(s.LogRetentionHours),
+		Version:           version,
 	}
+}
+
+func autoCleanLogsOrDefault(v *bool) bool {
+	if v == nil {
+		return true
+	}
+	return *v
+}
+
+func logRetentionHoursOrDefault(v int) int {
+	if v < 1 || v > 8760 {
+		return 72
+	}
+	return v
 }
 
 func toastSecondsOrDefault(v int) int {
@@ -903,6 +921,9 @@ func (f *Facade) SetSettings(dto SettingsDTO) (SettingsDTO, error) {
 	s.SpeedWindowSeconds = dto.SpeedWindowSeconds
 	s.ViewerBackdrop = dto.ViewerBackdrop
 	s.ToastSeconds = dto.ToastSeconds
+	autoClean := dto.AutoCleanLogs
+	s.AutoCleanLogs = &autoClean
+	s.LogRetentionHours = logRetentionHoursOrDefault(dto.LogRetentionHours)
 	if strings.TrimSpace(dto.TdlNamespace) != "" {
 		s.TdlNamespace = strings.TrimSpace(dto.TdlNamespace)
 	}

@@ -206,12 +206,15 @@ type Settings struct {
 	SpeedWindowSeconds     int      `json:"speed_window_seconds,omitempty"`
 	ViewerBackdrop         string   `json:"viewer_backdrop,omitempty"`
 	ToastSeconds           int      `json:"toast_seconds,omitempty"`
+	AutoCleanLogs          *bool    `json:"auto_clean_logs,omitempty"`
+	LogRetentionHours      int      `json:"log_retention_hours,omitempty"`
 	LastRemoteRoot         string   `json:"last_remote_root,omitempty"`
 	LastRemoteKind         string   `json:"last_remote_kind,omitempty"`
 	ExpectedLibraryID      string   `json:"expected_library_id,omitempty"`
 }
 
 func DefaultSettings() Settings {
+	autoCleanLogs := true
 	return Settings{
 		SchemaVersion:         985,
 		TdlNamespace:          DefaultNamespace,
@@ -237,5 +240,7 @@ func DefaultSettings() Settings {
 		SpeedWindowSeconds:    180,
 		ViewerBackdrop:        "ambient",
 		ToastSeconds:          3,
+		AutoCleanLogs:         &autoCleanLogs,
+		LogRetentionHours:     72,
 	}
 }
