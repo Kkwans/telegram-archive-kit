@@ -8,14 +8,58 @@ import (
 )
 
 var (
-	dwmapi                = windows.NewLazySystemDLL("dwmapi.dll")
-	dwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
-	getWindowLong         = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowLongW")
-	getForegroundWindow   = windows.NewLazySystemDLL("user32.dll").NewProc("GetForegroundWindow")
-	procGetCursorPos      = user32.NewProc("GetCursorPos")
-	procMonitorFromPoint  = user32.NewProc("MonitorFromPoint")
-	procGetMonitorInfoW   = user32.NewProc("GetMonitorInfoW")
+	dwmapi                  = windows.NewLazySystemDLL("dwmapi.dll")
+	dwmSetWindowAttribute   = dwmapi.NewProc("DwmSetWindowAttribute")
+	getWindowLong           = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowLongW")
+	setWindowLong           = windows.NewLazySystemDLL("user32.dll").NewProc("SetWindowLongW")
+	getForegroundWindow     = windows.NewLazySystemDLL("user32.dll").NewProc("GetForegroundWindow")
+	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procGetCursorPos        = user32.NewProc("GetCursorPos")
+	procMonitorFromPoint    = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW     = user32.NewProc("GetMonitorInfoW")
 )
+
+// prepareTrayPopupWindow strips WS_CAPTION / WS_SYSMENU / sizing borders so
+// Windows never draws a native close ("×") button in the top-right corner of
+// the frameless tray popup, while enabling Win11 DWM rounded corners.
+func prepareTrayPopupWindow(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	hwnd := uintptr(w.NativeWindow())
+	if hwnd == 0 {
+		return
+	}
+	const (
+		wsCaption     = 0x00C00000
+		wsSysMenu     = 0x00080000
+		wsThickFrame  = 0x00040000
+		wsMinimizeBox = 0x00020000
+		wsMaximizeBox = 0x00010000
+		wsPopup       = 0x80000000
+		swpFrameChg   = 0x0020
+	)
+	gwlStyle := ^uintptr(15) // GWL_STYLE = -16
+	style, _, _ := getWindowLong.Call(hwnd, gwlStyle)
+	clean := (style &^ (wsCaption | wsSysMenu | wsThickFrame | wsMinimizeBox | wsMaximizeBox)) | wsPopup
+	if clean != style {
+		setWindowLong.Call(hwnd, gwlStyle, clean)
+		procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoActivate|swpNoMove|swpNoSize|swpFrameChg)
+	}
+	// DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2
+	round := int32(2)
+	dwmSetWindowAttribute.Call(hwnd, 33, uintptr(unsafe.Pointer(&round)), unsafe.Sizeof(round))
+}
+
+func focusTrayPopupWindow(w *application.WebviewWindow) {
+	if w == nil {
+		return
+	}
+	hwnd := uintptr(w.NativeWindow())
+	if hwnd != 0 {
+		procSetForegroundWindow.Call(hwnd)
+	}
+}
 
 type winPoint struct {
 	X int32

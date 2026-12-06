@@ -226,6 +226,7 @@ export default function App() {
   const toastSeconds = useRef(3);
   const toastTimers = useRef(new Map<number, number>());
   const lastNotice = useRef(0);
+  const lastNav = useRef(0);
   const lastPending = useRef(0);
   const lastDialog = useRef(0);
   const desktopContent = useRef("");
@@ -318,6 +319,10 @@ export default function App() {
       lastNotice.current = st.notice.seq;
       if (st.notice.text) toast(st.notice.text, true);
       call("ackNotice", { seq: st.notice.seq }).catch(() => undefined);
+    }
+    if (st.nav && st.nav.seq !== lastNav.current) {
+      lastNav.current = st.nav.seq;
+      if (st.nav.page) setPage(st.nav.page);
     }
     if (st.pending && st.pending.seq !== lastPending.current) {
       lastPending.current = st.pending.seq;

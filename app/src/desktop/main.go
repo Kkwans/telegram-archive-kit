@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -175,7 +177,12 @@ func main() {
 		},
 	})
 	bridge.AttachTrayWindow(trayWin)
+	var trayOpenedAt atomic.Int64
 	trayWin.OnWindowEvent(events.Common.WindowLostFocus, func(*application.WindowEvent) {
+		// Ignore transient focus handoff from Shell_TrayWnd right after right-clicking the tray icon.
+		if time.Now().UnixMilli()-trayOpenedAt.Load() < 380 {
+			return
+		}
 		trayWin.Hide()
 	})
 	trayWin.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -196,20 +203,24 @@ func main() {
 		bridge.showWindow()
 	})
 	tray.OnRightClick(func() {
-		if trayWin.IsVisible() {
+		if trayWin.IsVisible() && time.Now().UnixMilli()-trayOpenedAt.Load() >= 380 {
 			trayWin.Hide()
 			return
 		}
+		prepareTrayPopupWindow(trayWin)
 		if !positionWindowNearCursor(trayWin, trayMenuWidth, trayMenuHeight) {
 			_ = tray.PositionWindow(trayWin, 6)
 		}
+		trayOpenedAt.Store(time.Now().UnixMilli())
 		trayWin.ExecJS(`window.dispatchEvent(new Event('tak:tray-open'))`)
 		trayWin.Show()
+		focusTrayPopupWindow(trayWin)
 		trayWin.Focus()
 	})
 	tray.Show()
 	bridge.remoteConnections.start()
 	bridge.proxyService.Start()
+	bridge.startLogCleaner()
 	if bridge.syncPlans != nil {
 		bridge.syncPlans.Start()
 	}

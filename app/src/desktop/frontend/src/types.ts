@@ -662,6 +662,7 @@ export interface DesktopState {
   pending?: PendingInput;
   notice?: Notice;
   dialog?: PickedDialog;
+  nav?: { seq: number; page: string };
   proxy?: ProxySummary;
   tasks: TaskInfo[];
   running: boolean;
