@@ -5715,7 +5715,8 @@ html[data-theme="dark"] .tray-popup {
 .tray-popup-brand span {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding-left: 3px;
   font-size: 11px;
   color: var(--muted);
   overflow: hidden;

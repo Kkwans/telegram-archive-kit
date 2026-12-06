@@ -7,8 +7,6 @@ import {
   LogOut,
   Monitor,
   Network,
-  Power,
-  RefreshCw,
   Square,
 } from "lucide-react";
 import { call } from "./rpc";
@@ -108,40 +106,15 @@ export function TrayMenuApp() {
           <span className="tray-item-text">任务中心</span>
           {!!state?.runningTasks && <span className="tray-badge accent">{state.runningTasks}</span>}
         </button>
-        <div className="tray-item-split">
-          <button type="button" className="tray-item" role="menuitem" onClick={() => void act("openProxy")}>
-            <span className="tray-item-icon"><Network size={14} /></span>
-            <span className="tray-item-text">网络代理</span>
-          </button>
-          <button
-            type="button"
-            className={`tray-pill-toggle ${state?.proxyRunning ? "on" : ""}`}
-            disabled={busy === "toggleProxy"}
-            onClick={(e) => {
-              e.stopPropagation();
-              void act("toggleProxy");
-            }}
-            title={state?.proxyRunning ? "点击关闭独立代理" : "点击开启独立代理"}
-          >
-            <Power size={11} />
-            <span>{state?.proxyRunning ? "已开" : "已关"}</span>
-          </button>
-        </div>
+        <button type="button" className="tray-item" role="menuitem" onClick={() => void act("openProxy")}>
+          <span className="tray-item-icon"><Network size={14} /></span>
+          <span className="tray-item-text">网络代理</span>
+        </button>
       </div>
 
       <div className="tray-divider" role="separator" />
 
       <div className="tray-popup-group">
-        <button
-          type="button"
-          className="tray-item"
-          role="menuitem"
-          disabled={state ? !state.hasCurrentChat : false}
-          onClick={() => void act("syncCurrent")}
-        >
-          <span className="tray-item-icon"><RefreshCw size={14} /></span>
-          <span className="tray-item-text">同步当前聊天</span>
-        </button>
         <button type="button" className="tray-item" role="menuitem" onClick={() => void act("openLibrary")}>
           <span className="tray-item-icon"><ExternalLink size={14} /></span>
           <span className="tray-item-text">打开归档库网页</span>
