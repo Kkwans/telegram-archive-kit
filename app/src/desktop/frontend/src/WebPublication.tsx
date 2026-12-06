@@ -513,7 +513,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                 disabled={!status.library}
                 onClick={() => call("openLibrary", { slug: ctx.selected || "" }).catch((e: Error) => ctx.toast(e.message, true))}
               >
-                <FolderOpen size={14} /> 打开本地网页
+                <Globe size={14} /> 打开档案库网页
               </button>
               <button type="button" className="btn ghost" onClick={() => navigate("settings")}>
                 <Settings2 size={14} /> 部署设置

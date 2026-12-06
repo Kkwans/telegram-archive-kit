@@ -767,6 +767,13 @@ func (f *Facade) RevealChat(slug string) error {
 	return openFolder(f.a.workspaceDir(slug))
 }
 
+func (f *Facade) RevealLibrary() error {
+	if strings.TrimSpace(f.a.Settings.LibraryRoot) == "" {
+		return errors.New("当前尚未选择档案库目录")
+	}
+	return osMkdirAndOpen(f.a.Settings.LibraryRoot)
+}
+
 func (f *Facade) RevealLogs() error {
 	return osMkdirAndOpen(f.a.logsDir())
 }

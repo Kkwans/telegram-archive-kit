@@ -282,7 +282,13 @@ func (b *Bridge) handleTrayAction(ctx context.Context, action string) (any, erro
 	case "openLibrary":
 		b.hideTrayWindow()
 		if err := b.facade.OpenLibrary(""); err != nil {
-			b.QueueNotice("打开归档库失败：" + err.Error())
+			b.QueueNotice("打开档案库网页失败：" + err.Error())
+		}
+		return nil, nil
+	case "revealLibrary":
+		b.hideTrayWindow()
+		if err := b.facade.RevealLibrary(); err != nil {
+			b.QueueNotice("打开档案库目录失败：" + err.Error())
 		}
 		return nil, nil
 	case "openPublish":

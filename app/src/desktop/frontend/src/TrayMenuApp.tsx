@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ExternalLink,
   FolderOpen,
   Globe,
   ListTodo,
   LogOut,
   Monitor,
   Network,
-  Square,
 } from "lucide-react";
 import { call } from "./rpc";
 
@@ -37,7 +35,6 @@ function cleanNodeName(raw?: string): string {
 
 export function TrayMenuApp() {
   const [state, setState] = useState<TrayState | null>(null);
-  const [busy, setBusy] = useState("");
 
   const refresh = useCallback(() => {
     syncThemeFromStorage();
@@ -68,7 +65,6 @@ export function TrayMenuApp() {
   }, [refresh]);
 
   const act = async (action: string) => {
-    setBusy(action);
     try {
       const res = await call<TrayState | null>("trayAction", { action });
       if (res && typeof res === "object" && "version" in res) {
@@ -76,8 +72,6 @@ export function TrayMenuApp() {
       }
     } catch {
       // ignore; main window notice handles errors
-    } finally {
-      setBusy("");
     }
   };
 
@@ -116,34 +110,12 @@ export function TrayMenuApp() {
 
       <div className="tray-popup-group">
         <button type="button" className="tray-item" role="menuitem" onClick={() => void act("openLibrary")}>
-          <span className="tray-item-icon"><ExternalLink size={14} /></span>
-          <span className="tray-item-text">打开归档库网页</span>
+          <span className="tray-item-icon"><Globe size={14} /></span>
+          <span className="tray-item-text">打开档案库网页</span>
         </button>
-        <div className="tray-item-split">
-          <button type="button" className="tray-item" role="menuitem" onClick={() => void act("openPublish")}>
-            <span className="tray-item-icon"><Globe size={14} /></span>
-            <span className="tray-item-text">网页部署</span>
-            {state?.pubRunning && <span className="tray-badge ok">运行中</span>}
-          </button>
-          {state?.pubRunning && (
-            <button
-              type="button"
-              className="tray-pill-stop"
-              disabled={busy === "stopPublish"}
-              onClick={(e) => {
-                e.stopPropagation();
-                void act("stopPublish");
-              }}
-              title="停止网页部署"
-            >
-              <Square size={10} />
-              <span>停止</span>
-            </button>
-          )}
-        </div>
-        <button type="button" className="tray-item" role="menuitem" onClick={() => void act("revealLogs")}>
+        <button type="button" className="tray-item" role="menuitem" onClick={() => void act("revealLibrary")}>
           <span className="tray-item-icon"><FolderOpen size={14} /></span>
-          <span className="tray-item-text">打开日志目录</span>
+          <span className="tray-item-text">打开档案库目录</span>
         </button>
       </div>
 

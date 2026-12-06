@@ -19,6 +19,7 @@ import {
   FolderInput,
   FolderOpen,
   GitMerge,
+  Globe,
   Image as ImageIcon,
   ListTodo,
   Loader2,
@@ -346,6 +347,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     interface PlottedPoint {
       x: number;
       nowY: number;
+      peakY: number;
       avgY: number;
       now: number;
       avg: number;
@@ -361,6 +363,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const segments: Array<{
       nowLine: string;
       nowArea: string;
+      peakLine: string;
       avgLine: string;
       singleNow?: { x: number; y: number };
       singleAvg?: { x: number; y: number };
@@ -384,6 +387,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
           out.push({
             x: xs[i],
             nowY: yOf(item.now),
+            peakY: yOf(item.now),
             avgY: yOf(item.avg),
             now: item.now,
             avg: item.avg,
@@ -424,6 +428,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
         buckets.push({
           x,
           nowY: yOf(nowVal),
+          peakY: yOf(peakNow),
           avgY: yOf(avgVal),
           now: nowVal,
           avg: avgVal,
@@ -443,6 +448,10 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
         for (let i = 1; i < buckets.length - 1; i++) {
           buckets[i].now = smoothed[i];
           buckets[i].nowY = yOf(smoothed[i]);
+          if (buckets[i].peakNow < smoothed[i]) {
+            buckets[i].peakNow = smoothed[i];
+            buckets[i].peakY = yOf(smoothed[i]);
+          }
         }
       }
 
@@ -461,17 +470,21 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       if (!pts.length) return;
       for (const p of pts) plottedPoints.push(p);
       const sn = pts.map((p) => ({ x: p.x, y: p.nowY }));
+      const sp = pts.map((p) => ({ x: p.x, y: p.peakY }));
       const sa = pts.map((p) => ({ x: p.x, y: p.avgY }));
+      const hasBuckets = pts.some((p) => p.count > 1);
       if (sn.length >= 2) {
         segments.push({
           nowLine: buildSmoothLinePath(sn, 0, 100),
           nowArea: buildSmoothAreaPath(sn, 100, 0, 100),
+          peakLine: hasBuckets ? buildSmoothLinePath(sp, 0, 100) : "",
           avgLine: buildSmoothLinePath(sa, 0, 100),
         });
       } else if (sn.length === 1) {
         segments.push({
           nowLine: "",
           nowArea: "",
+          peakLine: "",
           avgLine: "",
           singleNow: sn[0],
           singleAvg: sa[0],
@@ -554,6 +567,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
   const hoveringPoint = hover?.kind === "sample" && geometry.plottedPoints[hover.index] ? geometry.plottedPoints[hover.index] : null;
   const hoverX = hoveringPoint ? hoveringPoint.x : hover?.kind === "band" ? hover.x : 0;
   const hoverNowY = hoveringPoint ? hoveringPoint.nowY : 100;
+  const hoverPeakY = hoveringPoint ? hoveringPoint.peakY : 100;
   const hoverAvgY = hoveringPoint ? hoveringPoint.avgY : 100;
   const hoverTime = hoveringPoint
     ? hoveringPoint.at
@@ -608,6 +622,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
             {geometry.segments.map((seg, idx) => (
               <g key={`seg-${idx}`}>
                 {seg.nowArea && <path className="now-area" d={seg.nowArea} fill={`url(#${gradId})`} />}
+                {seg.peakLine && <path className="peak" d={seg.peakLine} vectorEffect="non-scaling-stroke" />}
                 {seg.avgLine && <path className="avg" d={seg.avgLine} vectorEffect="non-scaling-stroke" />}
                 {seg.nowLine && <path className="now" d={seg.nowLine} vectorEffect="non-scaling-stroke" />}
               </g>
@@ -636,13 +651,14 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
           {hoveringPoint && (
             <>
               <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
+              {hoveringPoint.count > 1 && <div className="speed-point peak" style={{ left: `${hoverX}%`, top: `${hoverPeakY}%` }} />}
               <div className="speed-point now" style={{ left: `${hoverX}%`, top: `${hoverNowY}%` }} />
               <div className="speed-point avg" style={{ left: `${hoverX}%`, top: `${hoverAvgY}%` }} />
               <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
                 <b>{hoverTitle}</b>
                 <span><i className="now" /> {hoveringPoint.count > 1 ? "区间速率" : "实时"} <em>{rate(hoveringPoint.now)}</em></span>
-                {hoveringPoint.count > 1 && hoveringPoint.peakNow > hoveringPoint.now * 1.15 && (
-                  <span className="speed-tip-muted">区间峰值 <em>{rate(hoveringPoint.peakNow)}</em></span>
+                {hoveringPoint.count > 1 && (
+                  <span><i className="peak" /> 区间峰值 <em>{rate(hoveringPoint.peakNow)}</em></span>
                 )}
                 <span><i className="avg" /> 平均 <em>{rate(hoveringPoint.avg)}</em></span>
               </div>
@@ -963,7 +979,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
               className="btn ghost"
               onClick={() => call("openLibrary", { slug: task.slug }).catch((e: Error) => toast(e.message, true))}
             >
-              <FolderOpen size={13} /> 打开归档库
+              <Globe size={13} /> 打开档案库网页
             </button>
           )}
           {!planned && (running || paused || (partial && !batchTask)) && (
@@ -1314,6 +1330,11 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
           <div className="task-speed-head-right">
             <span className="chart-legend">
               <i className="now" /> 实时
+              {(task.series?.length ?? 0) > 140 && (
+                <>
+                  <i className="peak" /> 峰值
+                </>
+              )}
               <i className="avg" /> 平均
             </span>
             <div className="proxy-seg task-speed-window" role="radiogroup" aria-label="速度曲线时间窗口">

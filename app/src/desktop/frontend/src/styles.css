@@ -1338,6 +1338,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 /* download center */
 .chart-legend { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 10.5px; color: var(--faint); }
 .chart-legend i { width: 14px; height: 2px; display: inline-block; background: var(--accent); }
+.chart-legend i.peak { background: #10b981; opacity: .82; }
 .chart-legend i.avg { height: 0; border-top: 2px dashed var(--faint); background: none; }
 .chart-legend-samples { color: var(--faint); font-variant-numeric: tabular-nums; }
 .chart-window { width: 132px; }
@@ -1600,6 +1601,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .speed-plot svg { position: relative; z-index: 1; display: block; width: 100%; height: 100%; overflow: visible; }
 .speed-plot .grid { stroke: var(--line); stroke-dasharray: 3 3; stroke-width: 1; }
 .speed-plot .now { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+.speed-plot .peak { fill: none; stroke: #10b981; stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; opacity: .68; }
 .speed-plot .avg { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .82; }
 .speed-x-axis { position: absolute; left: 0; right: 0; bottom: -24px; height: 18px; }
 .speed-x-axis span { position: absolute; transform: translateX(-50%); font-size: 10.5px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -1611,6 +1613,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
   border: 2px solid var(--surface); box-shadow: 0 1px 4px rgba(15, 22, 40, .2); pointer-events: none; z-index: 2;
 }
 .speed-point.now { background: var(--accent); }
+.speed-point.peak { background: #10b981; width: 7px; height: 7px; }
 .speed-point.avg { background: var(--faint); }
 .speed-tip {
   position: absolute; top: 6px; transform: translateX(-50%); z-index: 3;
@@ -1628,6 +1631,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .speed-tip em { font-style: normal; font-weight: 640; color: var(--text); margin-left: auto; padding-left: 8px; }
 .speed-tip i { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
 .speed-tip i.now { background: var(--accent); }
+.speed-tip i.peak { background: #10b981; }
 .speed-tip i.avg { background: var(--faint); }
 .speed-hint { margin-top: 6px; text-align: right; font-size: 10.5px; color: var(--faint); }
 @media (max-width: 900px) {

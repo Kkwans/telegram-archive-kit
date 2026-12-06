@@ -36,6 +36,7 @@ import {
   FolderTree,
   File,
   GitMerge,
+  Globe,
   Info,
   Keyboard,
   Minimize2,
@@ -293,7 +294,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
               onClick={() => boot && call("openLibrary", { slug: syncSlug || selected || chats[0]?.slug || "" }).catch((e: Error) => toast(e.message, true))}
               disabled={!boot?.libraryRoot}
             >
-              <FolderOpen size={14} /> 打开归档库
+              <Globe size={14} /> 打开档案库网页
             </button>
             <button className="btn ghost" onClick={importJSON}>
               <Download size={14} /> 导入 result.json
@@ -771,7 +772,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
               <FolderOpen size={12} /> 打开目录
             </button>
             <button className="btn sm ghost" onClick={() => call("openLibrary", { slug: current.slug })}>
-              <ArrowUpRight size={12} /> 打开归档库
+              <Globe size={12} /> 打开档案库网页
             </button>
             <button className="btn sm ghost" onClick={exportChat}>
               <ArrowDownToLine size={12} /> 导出到另一库
@@ -4309,7 +4310,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
               disabled={!boot?.libraryRoot}
               onClick={() => boot && call("openLibrary", { slug: selected || "" }).catch((e: Error) => toast(e.message, true))}
             >
-              <FolderOpen size={12} /> 打开档案库
+              <Globe size={12} /> 打开档案库网页
             </button>
           </div>
         </div>
@@ -4401,8 +4402,8 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                           onSelect: () => { setSelected(c.slug); go("chats"); },
                         },
                         {
-                          label: "打开归档库网页",
-                          icon: <ExternalLink size={14} />,
+                          label: "打开档案库网页",
+                          icon: <Globe size={14} />,
                           onSelect: () => call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true)),
                         },
                         {
@@ -5927,7 +5928,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
                   <SettingsToggle
                     checked={form.openAfterBuild}
                     onChange={(v) => set("openAfterBuild", v)}
-                    title="构建完成后自动打开归档库网页"
+                    title="构建完成后自动打开档案库网页"
                     tip="仅对手动网页构建生效，不影响后台下载与同步计划。"
                   />
                 </div>

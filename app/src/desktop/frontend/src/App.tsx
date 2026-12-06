@@ -773,7 +773,7 @@ export default function App() {
       });
       actions.push({
         id: "act-open",
-        label: "打开当前聊天的归档库网页",
+        label: "打开当前聊天的档案库网页",
         hint: "浏览器",
         section: "操作",
         run: () => call("openLibrary", { slug: selected }).catch((e: Error) => toast(e.message, true)),
@@ -1069,8 +1069,8 @@ export default function App() {
             },
             { type: "divider" },
             {
-              label: "打开归档库网页",
-              icon: <ExternalLink size={14} />,
+              label: "打开档案库网页",
+              icon: <Globe size={14} />,
               onSelect: () => {
                 call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true));
               },
