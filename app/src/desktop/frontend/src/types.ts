@@ -332,6 +332,8 @@ export interface TaskInfo {
   filesTotal?: number;
   detail?: string;
   state: "running" | "retrying" | "done" | "failed" | "partial" | "paused" | "stopped";
+  phase?: string;
+  preparePercent?: number;
   percent: number;
   avgSpeed?: number;
   speedNow?: number;
@@ -361,6 +363,7 @@ export interface SpeedPoint {
   at: number;
   now: number;
   avg: number;
+  phase?: string;
 }
 
 export interface TaskDetail extends TaskInfo {

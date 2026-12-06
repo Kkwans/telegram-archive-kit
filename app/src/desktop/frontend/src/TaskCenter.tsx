@@ -268,7 +268,34 @@ const SPEED_WINDOW_PRESETS = [
   { value: 1800, label: "30 分钟" },
   { value: 3600, label: "1 小时" },
   { value: 7200, label: "2 小时" },
+  { value: 0, label: "完整" },
 ];
+
+type SpeedBandKind = "preparing" | "paused" | "reconnecting" | "retrying";
+
+function bandMeta(kind: SpeedBandKind): { label: string; tipTitle: string } {
+  switch (kind) {
+    case "preparing":
+      return { label: "准备中", tipTitle: "准备阶段（扫描 / 初始化）" };
+    case "reconnecting":
+      return { label: "重连网络", tipTitle: "代理切换 / 网络重连中" };
+    case "retrying":
+      return { label: "等待重试", tipTitle: "错误等待重试" };
+    default:
+      return { label: "已暂停", tipTitle: "任务暂停 / 无采样" };
+  }
+}
+
+function classifyBandKind(phase: string | undefined, prevNow: number, prevAvg: number, isOpeningGap: boolean): SpeedBandKind {
+  if (phase === "preparing" || phase === "building") return "preparing";
+  if (phase === "reconnecting") return "reconnecting";
+  if (phase === "retrying") return "retrying";
+  if (phase === "paused") return "paused";
+  // Backwards-compatible fallback for older saved tasks without phase tags:
+  // an opening 0 B/s gap before any data transferred is preparation, not pause.
+  if (isOpeningGap && prevNow === 0 && prevAvg === 0) return "preparing";
+  return "paused";
+}
 
 function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: number }) {
   const allSamples = task.series ?? [];
@@ -280,7 +307,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const filtered = allSamples.filter((s) => !s.at || s.at >= cutoff);
     return filtered.length >= 2 ? filtered : allSamples.slice(-2);
   }, [allSamples, windowSec]);
-  const [hover, setHover] = useState<{ kind: "sample"; index: number } | { kind: "pause"; x: number; at: number; startAt: number; endAt: number } | null>(null);
+  const [hover, setHover] = useState<{ kind: "sample"; index: number } | { kind: "band"; bandKind: SpeedBandKind; x: number; at: number; startAt: number; endAt: number } | null>(null);
   const ceilingRef = useRef<{ taskId: string; windowSec: number; value: number }>({ taskId: task.id, windowSec, value: 0 });
   const gradId = useMemo(() => `taskSpeedGrad-${task.id.replace(/[^a-zA-Z0-9_-]/g, "") || "cur"}`, [task.id]);
 
@@ -301,8 +328,6 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const last = samples[samples.length - 1].at || task.finishedAt || Date.now();
     const span = Math.max(1, last - first);
 
-    // Use real sample timestamps when monotonically increasing so pauses or
-    // retry intervals never misalign plotted points with X-axis time ticks.
     let monotonicTime = first > 0 && last > first;
     if (monotonicTime) {
       for (let i = 1; i < samples.length; i++) {
@@ -321,8 +346,6 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const nowPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.now) }));
     const avgPts = samples.map((s, i) => ({ x: xs[i], y: yOf(s.avg) }));
 
-    // Break the curve across pause / idle gaps (>= 12s without samples) so
-    // paused periods show 0 / empty instead of a false interpolated slope.
     const PAUSE_GAP_MS = 12_000;
     const segments: Array<{
       nowLine: string;
@@ -331,12 +354,21 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       singleNow?: { x: number; y: number };
       singleAvg?: { x: number; y: number };
     }> = [];
-    const gaps: Array<{ x1: number; x2: number; startAt: number; endAt: number }> = [];
+    const bands: Array<{ kind: SpeedBandKind; x1: number; x2: number; startAt: number; endAt: number }> = [];
+
+    const isNonTransferPhase = (p?: string) =>
+      p === "preparing" || p === "paused" || p === "reconnecting" || p === "retrying" || p === "building";
 
     let segStart = 0;
     const pushSegment = (start: number, end: number) => {
-      const sn = nowPts.slice(start, end);
-      const sa = avgPts.slice(start, end);
+      // Trim non-transfer phase points out of active speed curves so they render
+      // as clean semantic status bands instead of flat 0 B/s lines.
+      let s = start;
+      while (s < end && isNonTransferPhase(samples[s].phase) && samples[s].now === 0) s++;
+      let e = end;
+      while (e > s && isNonTransferPhase(samples[e - 1].phase) && samples[e - 1].now === 0) e--;
+      const sn = nowPts.slice(s, e);
+      const sa = avgPts.slice(s, e);
       if (sn.length >= 2) {
         segments.push({
           nowLine: buildSmoothLinePath(sn, 0, 100),
@@ -354,15 +386,31 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       }
     };
 
+    const pushBand = (kind: SpeedBandKind, x1: number, x2: number, startAt: number, endAt: number) => {
+      if (x2 <= x1) return;
+      const lastBand = bands[bands.length - 1];
+      if (lastBand && lastBand.kind === kind && Math.abs(lastBand.x2 - x1) < 0.6) {
+        lastBand.x2 = x2;
+        lastBand.endAt = endAt;
+        return;
+      }
+      bands.push({ kind, x1, x2, startAt, endAt });
+    };
+
+    let hasTransferred = false;
     for (let i = 1; i < samples.length; i++) {
-      if (monotonicTime && samples[i].at - samples[i - 1].at >= PAUSE_GAP_MS) {
+      const prev = samples[i - 1];
+      const cur = samples[i];
+      if (prev.now > 0) hasTransferred = true;
+      const dt = monotonicTime ? cur.at - prev.at : 0;
+      const prevNonTransfer = isNonTransferPhase(prev.phase) && prev.now === 0;
+      if (prevNonTransfer) {
+        if (i - 1 > segStart) pushSegment(segStart, i - 1);
+        pushBand(classifyBandKind(prev.phase, prev.now, prev.avg, !hasTransferred), xs[i - 1], xs[i], prev.at, cur.at);
+        segStart = i;
+      } else if (monotonicTime && dt >= PAUSE_GAP_MS) {
         pushSegment(segStart, i);
-        gaps.push({
-          x1: xs[i - 1],
-          x2: xs[i],
-          startAt: samples[i - 1].at,
-          endAt: samples[i].at,
-        });
+        pushBand(classifyBandKind(prev.phase, prev.now, prev.avg, !hasTransferred), xs[i - 1], xs[i], prev.at, cur.at);
         segStart = i;
       }
     }
@@ -376,7 +424,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       nowPts,
       avgPts,
       segments,
-      gaps,
+      bands,
     };
   }, [samples, task.id, task.startedAt, task.finishedAt, task.state, windowSec]);
 
@@ -389,11 +437,11 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const rect = event.currentTarget.getBoundingClientRect();
     if (!rect.width) return;
     const targetX = Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100));
-    for (const gap of geometry.gaps) {
-      const pad = Math.min(0.8, (gap.x2 - gap.x1) * 0.15);
-      if (targetX > gap.x1 + pad && targetX < gap.x2 - pad) {
+    for (const band of geometry.bands) {
+      const pad = Math.min(0.8, (band.x2 - band.x1) * 0.15);
+      if (targetX > band.x1 + pad && targetX < band.x2 - pad) {
         const at = geometry.first + geometry.span * (targetX / 100);
-        setHover({ kind: "pause", x: targetX, at, startAt: gap.startAt, endAt: gap.endAt });
+        setHover({ kind: "band", bandKind: band.kind, x: targetX, at, startAt: band.startAt, endAt: band.endAt });
         return;
       }
     }
@@ -409,12 +457,12 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     setHover({ kind: "sample", index: best });
   };
   const hoveringSample = hover?.kind === "sample" && samples[hover.index] ? samples[hover.index] : null;
-  const hoverX = hover?.kind === "sample" ? geometry.xs[hover.index] : hover?.kind === "pause" ? hover.x : 0;
+  const hoverX = hover?.kind === "sample" ? geometry.xs[hover.index] : hover?.kind === "band" ? hover.x : 0;
   const hoverNowY = hover?.kind === "sample" ? geometry.nowPts[hover.index]?.y ?? 100 : 100;
   const hoverAvgY = hover?.kind === "sample" ? geometry.avgPts[hover.index]?.y ?? 100 : 100;
   const hoverTime = hoveringSample
     ? (hoveringSample.at || geometry.first + geometry.span * (hoverX / 100))
-    : hover?.kind === "pause"
+    : hover?.kind === "band"
       ? hover.at
       : 0;
   const tipPosition = hoverX > 68 ? "flip" : hoverX < 28 ? "start" : "";
@@ -428,21 +476,22 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
           ))}
         </div>
         <div className="speed-plot" onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
-          {geometry.gaps.map((g, idx) => {
+          {geometry.bands.map((g, idx) => {
             const widthPct = Math.max(0.25, g.x2 - g.x1);
             const showDuration = widthPct >= 18;
             const showPill = widthPct >= 8;
+            const meta = bandMeta(g.kind);
             return (
               <div
-                key={`pause-band-${idx}`}
-                className="speed-pause-band"
+                key={`status-band-${idx}`}
+                className={`speed-pause-band kind-${g.kind}`}
                 style={{ left: `${g.x1}%`, width: `${widthPct}%` }}
                 aria-hidden="true"
               >
                 {showPill && (
-                  <span className="speed-pause-pill">
-                    <Pause size={10} />
-                    <span>{showDuration ? `已暂停 · ${duration(g.endAt - g.startAt)}` : "已暂停"}</span>
+                  <span className={`speed-pause-pill kind-${g.kind}`}>
+                    {g.kind === "preparing" ? <Loader2 size={10} /> : g.kind === "reconnecting" || g.kind === "retrying" ? <RefreshCw size={10} /> : <Pause size={10} />}
+                    <span>{showDuration ? `${meta.label} · ${duration(g.endAt - g.startAt)}` : meta.label}</span>
                   </span>
                 )}
               </div>
@@ -498,13 +547,13 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
               </div>
             </>
           )}
-          {hover?.kind === "pause" && (
+          {hover?.kind === "band" && (
             <>
               <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
               <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
                 <b>{clockText(hoverTime)}</b>
-                <span>暂停 / 无采样 <em>0 B/s</em></span>
-                <span className="speed-tip-muted">间隔 {duration(hover.endAt - hover.startAt)}</span>
+                <span>{bandMeta(hover.bandKind).tipTitle} <em>0 B/s</em></span>
+                <span className="speed-tip-muted">持续 {duration(hover.endAt - hover.startAt)}</span>
               </div>
             </>
           )}
@@ -558,7 +607,9 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
   // compact summary layout without transfer modules.
   const showTransfer = meta.group === "download" && !batchTask;
   const running = task.state === "running";
-  const preparing = planned && running && !task.planKnown;
+  const preparing = running && (task.phase === "preparing" || (planned && !task.planKnown));
+  const reconnecting = running && task.phase === "reconnecting";
+  const preparePct = Math.max(0, Math.min(100, task.preparePercent ?? 0));
   const failed = task.state === "failed";
   const partial = task.state === "partial";
   const paused = task.state === "paused";
@@ -854,26 +905,35 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
       <section className={`download-hero ${running ? "running" : stopped ? "stopped" : warning ? "warning" : failed ? "failed" : "done"}`}>
         <div
           className="download-hero-icon"
-          role={preparing ? "status" : "progressbar"}
-          aria-label={preparing ? "正在准备下载" : undefined}
-          aria-valuenow={preparing ? undefined : Math.round(percent)}
-          aria-valuemin={preparing ? undefined : 0}
-          aria-valuemax={preparing ? undefined : 100}
-          style={running && !preparing ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
+          role="progressbar"
+          aria-label={preparing ? `准备阶段 ${preparePct}%` : undefined}
+          aria-valuenow={Math.round(preparing ? preparePct : percent)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          style={running ? { background: `conic-gradient(${preparing ? "var(--info, #0ea5e9)" : "var(--accent)"} ${preparing ? Math.max(4, preparePct) : percent}%, var(--surface-3) ${preparing ? Math.max(4, preparePct) : percent}% 100%)` } : undefined}
         >
-          {preparing ? <Loader2 size={26} className="spin" /> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
+          {preparing ? <b>{preparePct}%</b> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
         </div>
         <div className="download-hero-main">
-          <span className="download-hero-kicker">{planned ? "计划同步" : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
+          <span className="download-hero-kicker">{planned ? (preparing ? "计划同步 · 准备阶段" : "计划同步") : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
           <div className="download-hero-title">
             <h2>{batchTask || task.kind === "import-official-batch" ? task.title : task.chat || taskTitle(task)}</h2>
           </div>
           {preparing ? (
-            <p className="download-hero-desc">{task.detail || "正在读取聊天与媒体信息"}</p>
+            <div className="download-hero-prep">
+              <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 准备阶段 {preparePct}%</span>
+              <span className="download-prep-detail">{task.detail || "正在连接 Telegram 并扫描增量消息…"}</span>
+            </div>
           ) : running && showTransfer ? (
             <div className="download-hero-configline">
               <span className="download-config-chip">并发 <b>{concurrent}</b> 个文件</span>
               <span className="download-config-chip">每文件 <b>{threads}</b> 线程</span>
+              {reconnecting && (
+                <span className="download-prep-pill tone-reconnecting"><RefreshCw size={12} className="spin" /> {task.detail || "正在自动重建连接并恢复下载…"}</span>
+              )}
+              {!reconnecting && task.detail && task.bytes === 0 && (
+                <span className="download-prep-detail">{task.detail}</span>
+              )}
             </div>
           ) : (
             <p className={`download-hero-desc ${failed ? "bad" : warning ? "warn" : ""}`} data-tip={result}>{displayResult}</p>

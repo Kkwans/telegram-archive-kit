@@ -136,8 +136,16 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if err = started(task.snapshot().ID); err != nil {
 		return result, err
 	}
+	task.setPhase("preparing", 8, "正在连接 Telegram 并初始化同步…")
 	rep := &eventReporter{opID: op.id, emit: f.send}
-	input, err := prepare(ctx, func(stage string) { rep.Phase(ctx, "preflight", stage, name) })
+	prepPct := 12
+	input, err := prepare(ctx, func(stage string) {
+		rep.Phase(ctx, "preflight", stage, name)
+		if prepPct < 48 {
+			prepPct += 6
+		}
+		task.setPhase("preparing", prepPct, stage)
+	})
 	if err != nil {
 		return result, err
 	}
@@ -149,6 +157,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	task.setInfo(input.ChatID, "sync-plan", "", "", input.Added, 0)
 	if input.Source != "" {
+		task.setPhase("preparing", 55, "正在导入并合并新消息记录…")
 		meta, _, importErr := a.importResultJSONWithIdentity(input.Source, false, true)
 		if importErr != nil {
 			return result, importErr
@@ -163,6 +172,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	task.setSlug(result.Slug)
 
 	if len(input.MediaKinds) > 0 {
+		task.setPhase("preparing", 68, "正在扫描档案库缺失媒体…")
 		scanCtx, cancelScan := context.WithTimeout(ctx, plannedArchiveScanTimeout)
 		result.Pending, err = a.plannedMissingIDsContext(scanCtx, result.Slug, input)
 		cancelScan()
@@ -173,23 +183,29 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if err = committed(result); err != nil {
 		return result, err
 	}
-	build := func() error {
+	build := func(phase string, pct int) error {
+		task.setPhase(phase, pct, "正在更新聊天网页索引…")
 		rep.Phase(ctx, "build", "正在更新网页", name)
 		buildCtx, cancelBuild := context.WithTimeout(ctx, plannedArchiveBuildTimeout)
 		defer cancelBuild()
 		_, e := a.buildWorkspaceModeWithProgressCtx(buildCtx, result.Slug, true, func(p OperationProgress) {
 			f.send("tak:operation", OperationDTO{OpID: op.id, Phase: "build", Stage: p.Stage, Detail: p.Detail, Current: p.Current, Total: p.Total, Unit: p.Unit})
+			if p.Detail != "" {
+				task.setPhase(phase, pct, "正在更新网页 · "+p.Detail)
+			}
 		})
 		return plannedArchiveTimeoutError(e)
 	}
 	if input.Source != "" || input.Rebuild {
-		if err = build(); err != nil {
+		if err = build("preparing", 80); err != nil {
 			return result, err
 		}
 	}
 	if len(result.Pending) == 0 {
+		task.setPhase("downloading", 100, "准备完成，无新增缺失媒体")
 		return result, nil
 	}
+	task.setPhase("preparing", 90, fmt.Sprintf("正在规划 %d 个缺失媒体的下载清单…", len(result.Pending)))
 	only := make(map[string]bool, len(result.Pending))
 	for _, id := range result.Pending {
 		only[id] = true
@@ -206,6 +222,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	task.setDownloadPlan(mediaPlan.Total, mediaPlan.KnownBytes, mediaPlan.Images, mediaPlan.Videos, mediaPlan.Audio, mediaPlan.Files+mediaPlan.Other)
 	task.setDownloadBaseline(0, 0, 0, 0, 0, 0)
+	task.setPhase("downloading", 100, fmt.Sprintf("准备完成，开始下载 %d 个媒体", mediaPlan.Total))
 	if free := platform.FreeSpaceBytes(a.workspaceDir(result.Slug)); free > 0 && mediaPlan.KnownBytes > 0 && uint64(mediaPlan.KnownBytes)+uint64(downloadSpaceReserve) > free {
 		return result, ErrPlanSpace
 	}
@@ -217,6 +234,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	// The persisted candidate set remains available if either the download or
 	// the follow-up filesystem reconciliation is interrupted.
+	task.setPhase("building", 100, "正在校验已下载媒体并收尾…")
 	scanCtx, cancelScan = context.WithTimeout(ctx, plannedArchiveScanTimeout)
 	pending, pendingErr := a.plannedMissingIDsContext(scanCtx, result.Slug, PlannedArchiveInput{MediaKinds: input.MediaKinds, NewMedia: result.Pending})
 	cancelScan()
@@ -227,7 +245,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if checkpointErr := committed(result); checkpointErr != nil {
 		return result, errors.Join(err, checkpointErr)
 	}
-	buildErr := build()
+	buildErr := build("building", 100)
 	if err == nil && len(result.Pending) != 0 {
 		err = &PartialMediaError{Count: len(result.Pending)}
 	}

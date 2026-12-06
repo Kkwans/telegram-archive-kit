@@ -546,3 +546,34 @@ func TestReusablePlanTaskTracksRetriesUntilExhausted(t *testing.T) {
 		t.Fatalf("expected 1 single logical task record across all retries, got %d", len(f.Tasks()))
 	}
 }
+
+func TestAppendSeriesPointLockedPreservesFullLifecycle(t *testing.T) {
+	task := &backgroundTask{}
+	startAt := int64(1_700_000_000_000)
+	// Simulate 5 hours of 2-second sampling (9000 points > 3600 cap).
+	for i := 0; i < 9000; i++ {
+		phase := ""
+		if i < 15 {
+			phase = "preparing"
+		}
+		task.appendSeriesPointLocked(SpeedPoint{
+			At:    startAt + int64(i)*2000,
+			Now:   float64((i % 50) * 100_000),
+			Avg:   1_500_000,
+			Phase: phase,
+		})
+	}
+	if len(task.series) > 3600 {
+		t.Fatalf("expected bounded series <= 3600 points, got %d", len(task.series))
+	}
+	first := task.series[0]
+	last := task.series[len(task.series)-1]
+	// Opening timestamp must stay near task start (not truncated to last 2 hours).
+	if first.At-startAt > 120_000 {
+		t.Fatalf("full lifecycle start lost: first.At=%d vs startAt=%d", first.At, startAt)
+	}
+	expectedEnd := startAt + 8999*2000
+	if last.At != expectedEnd {
+		t.Fatalf("latest high-res sample mismatch: got %d want %d", last.At, expectedEnd)
+	}
+}

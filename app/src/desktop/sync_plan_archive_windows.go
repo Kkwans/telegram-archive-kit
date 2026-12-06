@@ -154,11 +154,6 @@ func (b *Bridge) executeSyncPlan(ctx context.Context, plan SyncPlan, target Sync
 	if err := b.checkSyncPlanLocal(plan); err != nil {
 		return out, err
 	}
-	if cp.Stage == "fetched" || cp.Stage == "staged" || cp.Stage == "committed" {
-		if err := b.checkSyncPlan(ctx, plan); err != nil {
-			return out, err
-		}
-	}
 	dir := b.planStageDir(plan, target, cp)
 	taskResult, err := b.facade.RunPlannedArchive(ctx, plan.LibraryID, plan.ID, plan.ActiveRunID, plan.Name+" · "+target.Name, target.Name, cp.TaskID,
 		func(taskID string) error {
@@ -200,6 +195,7 @@ func (b *Bridge) discardPlanStage(plan SyncPlan, target SyncPlanTarget, cp SyncP
 }
 
 func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target SyncPlanTarget, dir string, cp *SyncPlanCheckpoint, save func(SyncPlanCheckpoint) error, stage func(string)) (takapp.PlannedArchiveInput, error) {
+	stage("正在解析 Telegram 聊天信息…")
 	chat, err := b.resolveOnlineChatContext(ctx, target.Peer, 20*time.Second)
 	if err != nil {
 		return takapp.PlannedArchiveInput{}, err
@@ -210,6 +206,7 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 		NewMedia: cp.PendingMedia, Added: cp.AddedMessages, Rebuild: cp.Stage == "committed",
 	}
 	if target.Slug != "" && cp.Cursor == 0 {
+		stage("正在核对本地归档基线…")
 		_, maxID, err := b.facade.PlanArchiveBaseline(input.ChatID, input.ChatType)
 		if err != nil {
 			return input, err
@@ -251,7 +248,10 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 		}
 		accountID, _ := strconv.ParseInt(plan.AccountID, 10, 64)
 		scan := &plannedMessageScan{Account: accountID, Offset: cp.Offset, Since: since}
+		fetchedMsgs := 0
 		scan.Page = func(messages []map[string]any, next, high int, finished bool) error {
+			fetchedMsgs += len(messages)
+			stage(fmt.Sprintf("正在拉取 Telegram 新消息（已获取 %d 条）…", fetchedMsgs))
 			if len(messages) > 0 {
 				page, err := json.Marshal(messages)
 				if err != nil {
@@ -269,12 +269,13 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 			return save(*cp)
 		}
 		if cp.Stage != "fetched" {
-			stage("正在获取 Telegram 消息")
+			stage("正在拉取 Telegram 新消息…")
 			_, _, _, err = b.online.scanMessages(ctx, plan.Namespace, b.facade.EffectiveProxy(), chat, 300*time.Second, cp.Cursor, 0, nil, scan)
 			if err != nil {
 				return input, err
 			}
 		}
+		stage("正在整理并校验新增消息与媒体…")
 		existing, readErr := b.facade.PlanArchiveMessageIDs(input.ChatID, input.ChatType)
 		if readErr != nil {
 			return input, readErr

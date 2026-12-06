@@ -102,6 +102,8 @@ type TaskDTO struct {
 	FilesTotal          int                `json:"filesTotal,omitempty"`
 	Detail              string             `json:"detail,omitempty"`
 	State               string             `json:"state"` // running|done|failed
+	Phase               string             `json:"phase,omitempty"` // preparing|downloading|reconnecting|retrying|building
+	PreparePercent      int                `json:"preparePercent,omitempty"`
 	Percent             int                `json:"percent"`
 	AvgSpeed            float64            `json:"avgSpeed,omitempty"`
 	SpeedNow            float64            `json:"speedNow,omitempty"`
@@ -127,9 +129,10 @@ type TaskDTO struct {
 
 // SpeedPoint is one persisted sample of a download task's speed curve.
 type SpeedPoint struct {
-	At  int64   `json:"at"`
-	Now float64 `json:"now"`
-	Avg float64 `json:"avg"`
+	At    int64   `json:"at"`
+	Now   float64 `json:"now"`
+	Avg   float64 `json:"avg"`
+	Phase string  `json:"phase,omitempty"`
 }
 
 // TaskDetailDTO adds the full speed series; it is only fetched on demand so
@@ -371,6 +374,79 @@ func (t *backgroundTask) fileProgress(done, total int) {
 	t.mu.Unlock()
 }
 
+func (t *backgroundTask) setPhase(phase string, preparePercent int, detail string) {
+	t.mu.Lock()
+	if phase != "" {
+		t.dto.Phase = phase
+	}
+	if preparePercent >= 0 {
+		if preparePercent > 100 {
+			preparePercent = 100
+		}
+		if preparePercent > t.dto.PreparePercent || phase == "preparing" {
+			t.dto.PreparePercent = preparePercent
+		}
+	}
+	if detail != "" {
+		t.dto.Detail = detail
+	}
+	now := time.Now()
+	if phase != "" && phase != "downloading" {
+		if len(t.series) == 0 || t.series[len(t.series)-1].Phase != phase || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond {
+			t.lastSampleAt = now
+			t.appendSeriesPointLocked(SpeedPoint{At: now.UnixMilli(), Now: 0, Avg: t.dto.AvgSpeed, Phase: phase})
+		}
+	}
+	t.mu.Unlock()
+}
+
+// appendSeriesPointLocked appends a point while keeping the full task lifecycle
+// bounded to <= 3600 points: when full, older history beyond the most recent
+// 900 samples (~30m) is downsampled 2:1 instead of truncated, so the "完整" tab
+// always spans from task start to completion even on 10+ hour runs.
+func (t *backgroundTask) appendSeriesPointLocked(pt SpeedPoint) {
+	const (
+		maxSeriesPoints = 3600
+		recentHighRes   = 900
+	)
+	t.series = append(t.series, pt)
+	if len(t.series) <= maxSeriesPoints {
+		return
+	}
+	headLen := len(t.series) - recentHighRes
+	if headLen < 2 {
+		t.series = t.series[len(t.series)-maxSeriesPoints:]
+		return
+	}
+	compacted := make([]SpeedPoint, 0, headLen/2+recentHighRes+1)
+	for i := 0; i < headLen; i += 2 {
+		a := t.series[i]
+		if i+1 >= headLen {
+			compacted = append(compacted, a)
+			break
+		}
+		b := t.series[i+1]
+		phase := a.Phase
+		if b.Phase != "" && b.Phase != phase {
+			// Preserve non-empty phase transitions rather than merging across them.
+			compacted = append(compacted, a, b)
+			continue
+		}
+		nowVal := a.Now
+		if b.Now > nowVal {
+			nowVal = b.Now
+		}
+		compacted = append(compacted, SpeedPoint{
+			At:    (a.At + b.At) / 2,
+			Now:   nowVal,
+			Avg:   (a.Avg + b.Avg) / 2,
+			Phase: phase,
+		})
+	}
+	compacted = append(compacted, t.series[headLen:]...)
+	t.series = compacted
+}
+
 func (t *backgroundTask) update(percent int, detail string) {
 	t.mu.Lock()
 	if percent >= 0 {
@@ -401,6 +477,27 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 		if s.Total > 0 {
 			t.dto.Detail = fmt.Sprintf("%s · %d/%d 个媒体", s.State, s.Done, s.Total)
 		}
+	}
+	pointPhase := ""
+	stateText := strings.TrimSpace(s.State)
+	switch {
+	case strings.Contains(stateText, "重连") || strings.Contains(stateText, "重建连接") || strings.Contains(stateText, "代理"):
+		t.dto.Phase = "reconnecting"
+		pointPhase = "reconnecting"
+	case strings.Contains(stateText, "重试") || strings.Contains(stateText, "限流"):
+		t.dto.Phase = "retrying"
+		pointPhase = "retrying"
+	case stateText == "正在连接" || stateText == "准备下载":
+		if !t.dto.PlanKnown {
+			t.dto.Phase = "preparing"
+			pointPhase = "preparing"
+		} else {
+			t.dto.Phase = "downloading"
+			t.dto.PreparePercent = 100
+		}
+	default:
+		t.dto.Phase = "downloading"
+		t.dto.PreparePercent = 100
 	}
 	t.dto.AvgSpeed = s.SpeedAvg
 	t.dto.SpeedNow = s.SpeedNow
@@ -436,14 +533,10 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 		t.dto.ElapsedMs = s.ElapsedMs
 	}
 	now := time.Now()
-	// Sample every 2 seconds and retain up to 3600 points (= 2 full hours) so the
-	// Task Detail speed chart can switch smoothly between 5m and 2h windows.
-	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond {
+	// Sample every 2 seconds and retain full lifecycle via progressive older-history compaction.
+	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond || (pointPhase != "" && t.series[len(t.series)-1].Phase != pointPhase) {
 		t.lastSampleAt = now
-		t.series = append(t.series, SpeedPoint{At: now.UnixMilli(), Now: s.SpeedNow, Avg: s.SpeedAvg})
-		if len(t.series) > 3600 {
-			t.series = t.series[len(t.series)-3600:]
-		}
+		t.appendSeriesPointLocked(SpeedPoint{At: now.UnixMilli(), Now: s.SpeedNow, Avg: s.SpeedAvg, Phase: pointPhase})
 	}
 }
 
@@ -528,8 +621,10 @@ func (t *backgroundTask) pauseWithOptions(preserveActive bool) {
 		t.active = frozen
 	}
 	t.dto.State = "paused"
+	t.dto.Phase = "paused"
 	t.dto.Detail = "任务已暂停，可继续下载"
 	t.dto.Error = "任务已暂停，可继续下载"
+	t.appendSeriesPointLocked(SpeedPoint{At: time.Now().UnixMilli(), Now: 0, Avg: t.dto.AvgSpeed, Phase: "paused"})
 	cancel := t.cancel
 	t.mu.Unlock()
 	if cancel != nil {
@@ -560,6 +655,7 @@ func (t *backgroundTask) setRetrying(retryCount, maxRetries int, nextRetryAt int
 		t.closeRunning()
 	}
 	t.dto.State = "retrying"
+	t.dto.Phase = "retrying"
 	t.dto.RetryCount = retryCount
 	t.dto.MaxRetries = maxRetries
 	t.dto.NextRetryAt = nextRetryAt
@@ -568,6 +664,7 @@ func (t *backgroundTask) setRetrying(retryCount, maxRetries int, nextRetryAt int
 		t.dto.Detail = detail
 		t.dto.Error = detail
 	}
+	t.appendSeriesPointLocked(SpeedPoint{At: time.Now().UnixMilli(), Now: 0, Avg: t.dto.AvgSpeed, Phase: "retrying"})
 	cancel := t.cancel
 	t.mu.Unlock()
 	if cancel != nil {

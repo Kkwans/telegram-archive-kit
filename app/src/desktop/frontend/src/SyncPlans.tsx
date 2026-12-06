@@ -1,5 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
@@ -282,12 +283,16 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
     }
   }, []);
 
+  const hasActiveRun = Boolean(data?.runs?.some((r) => ["running", "queued", "pausing", "stopping"].includes(r.state)));
+  const hasActiveRunRef = useRef(hasActiveRun);
+  hasActiveRunRef.current = hasActiveRun;
+
   useEffect(() => {
     const controller = new AbortController();
     let timer = 0;
     const poll = async () => {
       if (!document.hidden) await read(controller.signal);
-      if (!controller.signal.aborted) timer = window.setTimeout(poll, 4000);
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, hasActiveRunRef.current ? 1400 : 4000);
     };
     void poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
@@ -632,7 +637,7 @@ function TargetTable({
     <tbody>{targets.map((target) => {
       const task = target.taskId ? tasks.get(target.taskId) : undefined;
       const taskBytes = task?.planBytes || task?.totalBytes || 0;
-      const canOpen = !!task && !!target.taskId;
+      const canOpen = !!target.taskId;
       const open = () => { if (canOpen && target.taskId) onOpenTask(target.taskId); };
       const counts = [task?.images ?? 0, task?.videos ?? 0, task?.audio ?? 0, task?.files ?? 0];
       const canSkipThis = showActions && isSkippableTargetState(target.state);
@@ -659,6 +664,32 @@ function TargetTable({
       return <tr key={target.peer} className={canOpen ? "plan-target-open" : ""} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
         if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); open();
+      }} onContextMenu={(e) => {
+        const items: ContextMenuItem[] = [
+          { type: "label", label: target.name || target.peer },
+          ...(canOpen ? [{
+            label: "查看任务详情",
+            icon: <ArrowUpRight size={14} />,
+            onSelect: open,
+          }] : []),
+          ...(canSkipThis ? [{
+            label: target.state === "running" ? "中止并跳过此聊天" : "本轮跳过此聊天",
+            icon: <SkipForward size={14} />,
+            onSelect: () => onSkipTarget?.(target),
+          }] : []),
+          { type: "divider" },
+          {
+            label: "复制聊天名称",
+            icon: <Copy size={14} />,
+            onSelect: () => void navigator.clipboard?.writeText(target.name || target.peer),
+          },
+          ...(reasonText ? [{
+            label: "复制失败 / 状态原因",
+            icon: <Copy size={14} />,
+            onSelect: () => void navigator.clipboard?.writeText(reasonText),
+          }] : []),
+        ];
+        openContextMenu(e, items);
       }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
         <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b></div></td>
         <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
