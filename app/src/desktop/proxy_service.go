@@ -1482,6 +1482,7 @@ func (s *ProxyService) RPC(ctx context.Context, method string, raw json.RawMessa
 			_ = s.saveLocked()
 			s.mu.Unlock()
 			s.runner.Stop()
+			s.notifyRouteChanged()
 		}
 		return s.Status(ctx), nil
 

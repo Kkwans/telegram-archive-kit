@@ -427,3 +427,47 @@ func TestNativeConnPoolRecycleAllRotatesEpochAndRespawns(t *testing.T) {
 		t.Fatal("RecycleAll must close all existing foreign DC slots")
 	}
 }
+
+func TestRecycleAllRestoresFullTargetWorkersEvenIfPreviouslyLost(t *testing.T) {
+	pool := newNativeConnPoolWithOpener(5, 2, nil)
+	defer pool.Close()
+
+	// Only primary slot exists (simulating workers previously dropped during a proxy restart).
+	pool.AddHomeAPI(tg.NewClient(&stubCloseInvoker{label: "primary"}))
+	pool.SetTargetWorkers(3)
+
+	respawnCh := make(chan struct{}, 6)
+	pool.SetHomeSpawner(func() {
+		pool.AddHomeAPIWithCancel(tg.NewClient(&stubCloseInvoker{label: "fresh-worker"}), func() {})
+		respawnCh <- struct{}{}
+	})
+
+	pool.RecycleAll("proxy-switch")
+
+	for i := 0; i < 3; i++ {
+		select {
+		case <-respawnCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("expected RecycleAll to respawn full targetWorkers=3, stopped at %d", i)
+		}
+	}
+	if got := pool.HomeSlotCount(); got != 4 {
+		t.Fatalf("expected primary + 3 fresh workers = 4 slots, got %d", got)
+	}
+}
+
+func TestNativeDownloaderCurrentProxyUsesLiveResolver(t *testing.T) {
+	dl := newNativeDownloader(nil)
+	if got := dl.currentProxy("http://127.0.0.1:1111"); got != "http://127.0.0.1:1111" {
+		t.Fatalf("fallback proxy mismatch: %q", got)
+	}
+	port := "http://127.0.0.1:2222"
+	dl.SetProxyResolver(func() string { return port })
+	if got := dl.currentProxy("http://127.0.0.1:1111"); got != "http://127.0.0.1:2222" {
+		t.Fatalf("live resolver port 1 mismatch: %q", got)
+	}
+	port = "http://127.0.0.1:3333"
+	if got := dl.currentProxy("http://127.0.0.1:1111"); got != "http://127.0.0.1:3333" {
+		t.Fatalf("live resolver port 2 mismatch: %q", got)
+	}
+}
