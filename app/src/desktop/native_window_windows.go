@@ -3,6 +3,7 @@ package main
 import (
 	"unsafe"
 
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
 )
 
@@ -11,7 +12,83 @@ var (
 	dwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 	getWindowLong         = windows.NewLazySystemDLL("user32.dll").NewProc("GetWindowLongW")
 	getForegroundWindow   = windows.NewLazySystemDLL("user32.dll").NewProc("GetForegroundWindow")
+	procGetCursorPos      = user32.NewProc("GetCursorPos")
+	procMonitorFromPoint  = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW   = user32.NewProc("GetMonitorInfoW")
 )
+
+type winPoint struct {
+	X int32
+	Y int32
+}
+
+type winMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+}
+
+// positionWindowNearCursor places a frameless popup window directly above (or
+// near) the current mouse cursor while clamping it cleanly inside the monitor's
+// work area (excluding the taskbar).
+func positionWindowNearCursor(w *application.WebviewWindow, widthDip, heightDip int) bool {
+	if w == nil {
+		return false
+	}
+	hwnd := uintptr(w.NativeWindow())
+	if hwnd == 0 {
+		return false
+	}
+	var pt winPoint
+	r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if r == 0 {
+		return false
+	}
+	dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+	if dpi == 0 {
+		dpi = 96
+	}
+	wPx := int32((widthDip*int(dpi) + 48) / 96)
+	hPx := int32((heightDip*int(dpi) + 48) / 96)
+	margin := int32((8*int(dpi) + 48) / 96)
+
+	// Pack POINT into a single 64-bit value (x in low 32 bits, y in high 32 bits) for x64 MonitorFromPoint.
+	packedPt := uintptr(uint32(pt.X)) | (uintptr(uint32(pt.Y)) << 32)
+	const monitorDefaultToNearest = 2
+	hMon, _, _ := procMonitorFromPoint.Call(packedPt, monitorDefaultToNearest)
+	var work winRect
+	hasWork := false
+	if hMon != 0 {
+		mi := winMonitorInfo{CbSize: uint32(unsafe.Sizeof(winMonitorInfo{}))}
+		if ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+			work = mi.RcWork
+			hasWork = true
+		}
+	}
+
+	x := pt.X - wPx/2
+	y := pt.Y - hPx - margin
+	if hasWork {
+		if y < work.Top+margin {
+			y = pt.Y + margin
+		}
+		if x+wPx > work.Right-margin {
+			x = work.Right - margin - wPx
+		}
+		if x < work.Left+margin {
+			x = work.Left + margin
+		}
+		if y+hPx > work.Bottom-margin {
+			y = work.Bottom - margin - hPx
+		}
+		if y < work.Top+margin {
+			y = work.Top + margin
+		}
+	}
+	procSetWindowPos.Call(hwnd, hwndTopmost, uintptr(x), uintptr(y), uintptr(wPx), uintptr(hPx), swpNoActivate)
+	return true
+}
 
 func windowIsTopmost(hwnd uintptr) bool {
 	const wsExTopmost = 0x00000008

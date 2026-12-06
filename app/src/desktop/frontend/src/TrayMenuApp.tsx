@@ -96,7 +96,6 @@ export function TrayMenuApp() {
             {state?.proxyRunning ? (nodeLabel || "独立代理运行中") : "独立代理未开启"}
           </span>
         </div>
-        {state?.version && <small className="tray-popup-ver">v{state.version}</small>}
       </div>
 
       <div className="tray-popup-group">

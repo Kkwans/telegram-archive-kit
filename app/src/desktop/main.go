@@ -153,11 +153,15 @@ func main() {
 		go bridge.closeWindow()
 	})
 
+	const (
+		trayMenuWidth  = 228
+		trayMenuHeight = 358
+	)
 	trayWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "tray-menu",
 		Title:            "TAK 托盘菜单",
-		Width:            256,
-		Height:           374,
+		Width:            trayMenuWidth,
+		Height:           trayMenuHeight,
 		Hidden:           true,
 		Frameless:        true,
 		AlwaysOnTop:      true,
@@ -196,7 +200,9 @@ func main() {
 			trayWin.Hide()
 			return
 		}
-		_ = tray.PositionWindow(trayWin, 6)
+		if !positionWindowNearCursor(trayWin, trayMenuWidth, trayMenuHeight) {
+			_ = tray.PositionWindow(trayWin, 6)
+		}
 		trayWin.ExecJS(`window.dispatchEvent(new Event('tak:tray-open'))`)
 		trayWin.Show()
 		trayWin.Focus()
