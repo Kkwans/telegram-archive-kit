@@ -68,10 +68,10 @@ TAK 将完整流程整合为一套本地桌面工作台：支持直接在线增�
 
 ![内置独立网络代理](docs/images/desktop-proxy.png)
 
-### 系统设置与日志缓存维护
-清晰的分段分类与居中单栏排版、统一左对齐控件、标题悬停提示，内置日志与缓存空间统计及定时自动清理能力。
+### Prism Archive 离线网页
+生成的纯静态离线归档网页无需任何服务端，直接双击 `index.html` 或通过「网页部署」分享给局域网 / Tailscale 设备即可浏览；支持智能合并等六种消息模式、全文检索、跨页日期导航与相册灯箱。
 
-![系统设置与维护](docs/images/desktop-settings.png)
+![Prism Archive 离线网页](docs/images/web-archive.png)
 
 ---
 
@@ -143,22 +143,46 @@ TAK 将完整流程整合为一套本地桌面工作台：支持直接在线增�
 
 ## 🔭 工作原理
 
-```text
-┌─────────────────────── Telegram Archive Kit（桌面客户端 / 终端版）────────────────────────┐
-│                                                                                           │
-│  数据来源                         下载与代理引擎                       档案库 Archive Library│
-│  ┌──────────────────┐            ┌──────────────────────────┐        ┌──────────────────┐ │
-│  │ 在线增量拉取      ├───┐        │ 内置多连接分块续传引擎    │        │ chats/chat_名_ID │ │
-│  │ result.json 导入  ├───┼───────▶│ 断点位图 / 节点热切自愈  ├───────▶│  ├ source/       │ │
-│  │ ChatExport 继承   ├───┘        │ 独立内置 Mihomo 网络代理 │        │  ├ media/ files/ │ │
-│  └──────────────────┘            │ （可选 tdl.exe 兼容模式） │        │  └ thumbs/ data/ │ │
-│                                  └──────────────────────────┘        └────────┬─────────┘ │
-│                                                                               │           │
-│  Prism Archive 构建流水线（扫描 → 缩略图/封面 → 搜索与日期索引 → 静态 HTML）      ▼           │
-│  ┌───────────────────────────────────────────────────────────────────────────────────────┐│
-│  │       index.html + messages*.html（纯静态离线浏览 · 一键局域网 / Tailscale 部署）        ││
-│  └───────────────────────────────────────────────────────────────────────────────────────┘│
-└───────────────────────────────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    subgraph SRC["数据来源"]
+        direction TB
+        S1["在线增量拉取<br/>(复用本机 Telegram 会话)"]
+        S2["导入 result.json"]
+        S3["继承官方 ChatExport<br/>(纳管 / 引用 / 复制)"]
+    end
+
+    subgraph ENG["下载与代理引擎"]
+        direction TB
+        E1["内置分块续传引擎<br/>(gotd/td 多连接 · 分片位图)"]
+        E2["独立内置 Mihomo 代理<br/>(不改系统代理 · 节点热切自愈)"]
+        E3["可选 tdl.exe 兼容模式"]
+        E2 -.-> E1
+        E3 -.-> E1
+    end
+
+    subgraph LIB["档案库 Archive Library"]
+        direction TB
+        L1["chats/chat_名_ID/"]
+        L2["source/ · media/ · files/"]
+        L3["thumbs/ · data/"]
+        L1 --- L2 --- L3
+    end
+
+    subgraph WEB["Prism Archive 构建与部署"]
+        direction TB
+        W1["增量扫描 · 缩略图/封面 · 搜索与日期索引"]
+        W2["纯静态离线网页<br/>(index.html + messages*.html)"]
+        W3["一键局域网 / Tailscale 网页部署"]
+        W1 --> W2 --> W3
+    end
+
+    SRC --> ENG --> LIB --> WEB
+
+    style SRC fill:#eff6ff,stroke:#93c5fd,color:#1e3a8a
+    style ENG fill:#f0fdf4,stroke:#86efac,color:#14532d
+    style LIB fill:#faf5ff,stroke:#d8b4fe,color:#4c1d95
+    style WEB fill:#fff7ed,stroke:#fdba74,color:#7c2d12
 ```
 
 - **核心技术栈**：后端由 Go 编写（终端版零第三方依赖；桌面端基于 Wails v3 + React 19 + TypeScript），两者共用同一套归档存储引擎。
