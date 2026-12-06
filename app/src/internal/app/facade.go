@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -442,6 +443,24 @@ func (f *Facade) LibraryChats() (LibraryChatsDTO, error) {
 			}
 		}
 		out = append(out, dto)
+	}
+	if len(organization.ChatOrder) > 0 && len(out) > 1 {
+		rank := make(map[string]int, len(organization.ChatOrder))
+		for i, slug := range organization.ChatOrder {
+			rank[slug] = i
+		}
+		const maxRank = 1<<30 - 1
+		sort.SliceStable(out, func(i, j int) bool {
+			ri, okI := rank[out[i].Slug]
+			if !okI {
+				ri = maxRank
+			}
+			rj, okJ := rank[out[j].Slug]
+			if !okJ {
+				rj = maxRank
+			}
+			return ri < rj
+		})
 	}
 	return LibraryChatsDTO{LibraryKey: key, Chats: out, Groups: groups}, nil
 }

@@ -23,9 +23,10 @@ const chatOrganizationVersion = 1
 // Organization is separate from workspace.json: background imports can update
 // the original chat metadata without overwriting a user's display settings.
 type chatGroupFile struct {
-	Version int                         `json:"version"`
-	Groups  []model.ChatGroup           `json:"groups"`
-	Chats   map[string]chatPresentation `json:"chats,omitempty"`
+	Version   int                         `json:"version"`
+	Groups    []model.ChatGroup           `json:"groups"`
+	ChatOrder []string                    `json:"chat_order,omitempty"`
+	Chats     map[string]chatPresentation `json:"chats,omitempty"`
 }
 
 type chatPresentation struct {
@@ -455,6 +456,92 @@ func (f *Facade) EditChatOrganization(edit ChatOrganizationEdit) (ChatOrganizati
 		}
 		if err != nil {
 			return ChatOrganizationResult{}, fmt.Errorf("未能保存聊天整理设置：%w", err)
+		}
+	case "reorder-groups":
+		if len(edit.Slugs) == 0 {
+			return result, errors.New("缺少分组排序信息")
+		}
+		byID := make(map[string]model.ChatGroup, len(groups))
+		for _, g := range groups {
+			byID[g.ID] = g
+		}
+		reordered := make([]model.ChatGroup, 0, len(groups))
+		seen := make(map[string]bool, len(groups))
+		for _, id := range edit.Slugs {
+			if seen[id] {
+				continue
+			}
+			if g, ok := byID[id]; ok {
+				seen[id] = true
+				reordered = append(reordered, g)
+			}
+		}
+		for _, g := range groups {
+			if !seen[g.ID] {
+				reordered = append(reordered, g)
+			}
+		}
+		for i := range reordered {
+			if i >= len(groups) || groups[i].ID != reordered[i].ID {
+				changed = true
+				break
+			}
+		}
+		if changed {
+			groups = reordered
+			if err := saveGroups(); err != nil {
+				return result, err
+			}
+			result.Applied = len(groups)
+		}
+	case "reorder-chats":
+		if len(edit.Slugs) == 0 {
+			return result, errors.New("缺少聊天排序信息")
+		}
+		if edit.Slug != "" {
+			if edit.GroupID != "" && !groupExists(groups, edit.GroupID) {
+				return result, errors.New("目标分组不存在，请刷新后重试")
+			}
+			if _, dirErr := checkedWorkspaceDir(root, edit.Slug); dirErr != nil {
+				return result, fmt.Errorf("聊天不可用，请刷新后重试：%w", dirErr)
+			}
+			presentation, readErr := readChatPresentationFrom(root, edit.Slug, organization)
+			if readErr != nil {
+				return result, readErr
+			}
+			if presentation.GroupID != edit.GroupID {
+				presentation.GroupID = edit.GroupID
+				presentation.Version = chatOrganizationVersion
+				organization.Chats[edit.Slug] = presentation
+				changed = true
+			}
+		}
+		nextOrder := make([]string, 0, len(edit.Slugs))
+		seen := make(map[string]bool, len(edit.Slugs))
+		for _, slug := range edit.Slugs {
+			slug = strings.TrimSpace(slug)
+			if slug == "" || seen[slug] {
+				continue
+			}
+			seen[slug] = true
+			nextOrder = append(nextOrder, slug)
+		}
+		if len(nextOrder) != len(organization.ChatOrder) {
+			changed = true
+		} else {
+			for i := range nextOrder {
+				if nextOrder[i] != organization.ChatOrder[i] {
+					changed = true
+					break
+				}
+			}
+		}
+		if changed {
+			organization.ChatOrder = nextOrder
+			if err := saveGroups(); err != nil {
+				return result, err
+			}
+			result.Applied = len(nextOrder)
 		}
 	default:
 		return result, errors.New("未知的聊天整理操作")
