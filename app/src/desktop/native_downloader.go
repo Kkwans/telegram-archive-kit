@@ -1255,7 +1255,11 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 		fErr := feedErr
 		feedErrMu.Unlock()
 		if len(failedIDs) > 0 {
-			return fmt.Errorf("内置下载引擎有 %d 个媒体下载失败（Message ID %s）：%v", len(failedIDs), strings.Join(failedIDs, ", "), firstErr)
+			return &takapp.PartialMediaError{
+				Count: len(failedIDs),
+				IDs:   strings.Join(failedIDs, ", "),
+				Cause: firstErr,
+			}
 		}
 		if fErr != nil {
 			return fmt.Errorf("获取后续媒体位置失败：%w", fErr)
@@ -1683,6 +1687,8 @@ func downloadSingleMediaFile(
 
 		var lastErr error
 		routeRecycles := 0
+		floodWaits := 0
+		const maxFloodWaits = 12
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
@@ -1781,6 +1787,10 @@ func downloadSingleMediaFile(
 			}
 			if retry, werr := waitFlood(chunkCtx, uerr); retry {
 				tracker.SetDetail(fmt.Sprintf("Telegram 限流等待后重试（msg %d）", mf.MsgID))
+				if floodWaits < maxFloodWaits {
+					floodWaits++
+					attempt--
+				}
 				continue
 			} else if werr != uerr {
 				return nil, werr

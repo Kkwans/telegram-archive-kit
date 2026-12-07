@@ -100,6 +100,21 @@ func classifySyncPlanArchiveError(err error) error {
 	if errors.Is(err, takapp.ErrPlanArchiveTimeout) {
 		return SyncPlanBlocked(SyncPlanBlockRemote, "档案库操作超时，请检查网络盘连接后重试")
 	}
+	var partial *takapp.PartialMediaError
+	if errors.As(err, &partial) {
+		msg := fmt.Sprintf("仍有 %d 个媒体待补齐", partial.Count)
+		if partial.Cause != nil {
+			if _, ok := tgerr.AsFloodWait(partial.Cause); ok {
+				msg += "（Telegram 限流）"
+			} else if cause := strings.TrimSpace(strings.Split(partial.Cause.Error(), "\n")[0]); cause != "" {
+				if r := []rune(cause); len(r) > 80 {
+					cause = string(r[:80]) + "…"
+				}
+				msg += "：" + cause
+			}
+		}
+		return SyncPlanFailed(SyncPlanReasonMedia, msg)
+	}
 	if wait, ok := tgerr.AsFloodWait(err); ok {
 		return SyncPlanTransient(SyncPlanReasonFloodWait, "Telegram 暂时限制请求频率", wait)
 	}
@@ -113,10 +128,6 @@ func classifySyncPlanArchiveError(err error) error {
 		case "content":
 			return SyncPlanFailed(SyncPlanBlockTarget, "Telegram 无法读取所选媒体，可能已删除或当前账号无权访问")
 		}
-	}
-	var partial *takapp.PartialMediaError
-	if errors.As(err, &partial) {
-		return SyncPlanFailed("media", fmt.Sprintf("仍有 %d 个媒体待补齐", partial.Count))
 	}
 	switch {
 	case errors.Is(err, takapp.ErrOperationRunning):

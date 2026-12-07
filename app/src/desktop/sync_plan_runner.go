@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -410,7 +411,17 @@ func applySyncRunError(state *syncPlanDiskState, run *syncRunRecord, target *Syn
 		if errors.As(err, &network) && network.Timeout() {
 			typed = &syncPlanError{reason: SyncPlanReasonNetwork, message: "连接超时，等待重试", transient: true}
 		} else {
-			typed = &syncPlanError{message: "同步执行失败，请查看关联任务或重新执行"}
+			msg := ""
+			if err != nil {
+				msg = strings.TrimSpace(strings.Split(err.Error(), "\n")[0])
+				if r := []rune(msg); len(r) > 160 {
+					msg = string(r[:160]) + "…"
+				}
+			}
+			if msg == "" {
+				msg = "同步执行失败，请查看关联任务或重新执行"
+			}
+			typed = &syncPlanError{message: msg}
 		}
 	}
 	run.BlockedReason, target.BlockedReason = typed.reason, typed.reason
@@ -475,6 +486,9 @@ func applySyncRunError(state *syncPlanDiskState, run *syncRunRecord, target *Syn
 		target.State = "failed"
 		advanceSyncRunTarget(run, now)
 	default:
-		finishSyncRun(run, "failed", typed.message, now)
+		// Never let a single chat's unclassified failure cascade and abort
+		// all remaining queued chats in the same plan run.
+		target.State = "failed"
+		advanceSyncRunTarget(run, now)
 	}
 }

@@ -1279,6 +1279,14 @@ func (a *App) smartSyncCtx(ctx context.Context, slug string, rep Reporter) error
 type PartialMediaError struct {
 	Count int
 	IDs   string
+	Cause error
+}
+
+func (e *PartialMediaError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 // partialBelowThreshold keeps a chat failed when a download attempt barely

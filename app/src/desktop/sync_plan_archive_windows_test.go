@@ -2,10 +2,16 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gotd/td/tgerr"
+	takapp "telegramarchivekit/internal/app"
 )
 
 func TestPlanStageMergesPagesWithoutReimportingKnownIDs(t *testing.T) {
@@ -61,5 +67,50 @@ func TestValidateInitialPlanHistoryRequiresScanEvidence(t *testing.T) {
 	existing["1"] = true
 	if err := validateInitialPlanHistory(plan, target, chat, archived, existing); err != nil {
 		t.Fatalf("already archived chat was rejected: %v", err)
+	}
+}
+
+func TestClassifyPartialMediaErrorPreservesMediaReasonAndCause(t *testing.T) {
+	flood := &tgerr.Error{Code: 420, Message: "FLOOD_WAIT_6", Type: "FLOOD_WAIT", Argument: 6}
+	partial := &takapp.PartialMediaError{Count: 1, IDs: "26", Cause: flood}
+	classified := classifySyncPlanArchiveError(partial)
+	var typed *syncPlanError
+	if !errors.As(classified, &typed) {
+		t.Fatalf("expected *syncPlanError, got %T: %v", classified, classified)
+	}
+	if typed.reason != SyncPlanReasonMedia {
+		t.Fatalf("expected reason %q, got %q", SyncPlanReasonMedia, typed.reason)
+	}
+	if !strings.Contains(typed.message, "仍有 1 个媒体待补齐") || !strings.Contains(typed.message, "限流") {
+		t.Fatalf("unexpected message: %q", typed.message)
+	}
+}
+
+func TestUnclassifiedTargetErrorDoesNotCascadeFailRemainingTargets(t *testing.T) {
+	now := time.Now()
+	state := &syncPlanDiskState{}
+	run := &syncRunRecord{
+		SyncPlanRun: SyncPlanRun{
+			ID:    "run-1",
+			State: "running",
+			Targets: []SyncPlanRunTarget{
+				{Peer: "chat:1", Name: "ChatA", State: "running"},
+				{Peer: "chat:2", Name: "ChatB", State: "queued"},
+				{Peer: "chat:3", Name: "ChatC", State: "queued"},
+			},
+		},
+	}
+	applySyncRunError(state, run, &run.Targets[0], SyncPlan{ID: "plan-1"}, now, errors.New("boom: unexpected decoder error"))
+	if run.Targets[0].State != "failed" {
+		t.Fatalf("expected first target failed, got %q", run.Targets[0].State)
+	}
+	if run.Targets[0].Message != "boom: unexpected decoder error" {
+		t.Fatalf("expected real error message preserved, got %q", run.Targets[0].Message)
+	}
+	if run.Targets[1].State != "queued" || run.Targets[2].State != "queued" {
+		t.Fatalf("remaining targets must stay queued, got %q and %q", run.Targets[1].State, run.Targets[2].State)
+	}
+	if run.State != "queued" {
+		t.Fatalf("expected run to advance to queued for remaining targets, got %q", run.State)
 	}
 }
