@@ -3,9 +3,7 @@ import { ContextMenuHost, openContextMenu, type ContextMenuItem } from "./Contex
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   AlertTriangle,
-  ArrowDown,
   ArrowRight,
-  ArrowUp,
   CheckCircle2,
   Copy,
   Database,
@@ -25,7 +23,6 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Power,
   RefreshCw,
   Search,
   Settings,
@@ -50,7 +47,7 @@ import { Select } from "./Select";
 import { OnlineUpdateDialog, type OnlineUpdateTarget } from "./OnlineUpdateDialog";
 import { WebPublication } from "./WebPublication";
 import { ProxyPage } from "./ProxyPage";
-import { CountryFlag, extractCountryCode, regionDisplayName, stripFlagEmoji } from "./proxyMeta";
+import { ProxySidebarStatus, type ProxySidebarTab } from "./ProxySidebarStatus";
 
 type Theme = "light" | "dark";
 const initialTheme = (): Theme => (localStorage.getItem("tak-theme") === "dark" ? "dark" : "light");
@@ -83,46 +80,6 @@ const initialSideWidth = () => {
   return saved >= 190 && saved <= 340 ? saved : 236;
 };
 const initialCollapsed = () => localStorage.getItem("tak-side-collapsed") === "1";
-
-function fmtSideRate(bps?: number): string {
-  if (!bps || !Number.isFinite(bps) || bps <= 0) return "0 B/s";
-  if (bps < 1024) return `${Math.round(bps)} B/s`;
-  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(bps < 10240 ? 1 : 0)} KB/s`;
-  return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-}
-
-function proxyStrategyText(mode?: string): string {
-  switch (mode) {
-    case "fallback": return "故障转移";
-    case "url-test": return "自动最优";
-    case "load-balance": return "负载均衡";
-    default: return "指定节点";
-  }
-}
-
-function proxyTooltip(summary: ProxySummary | null, collapsed: boolean): { heading?: string; body: string } {
-  if (!summary?.running) {
-    return { heading: "独立代理未开启", body: "点击配置订阅链接与节点" };
-  }
-  const effNode = stripFlagEmoji(summary.effectiveNode || summary.nodeName || "") || "已启用";
-  const realArea = [
-    summary.realCountryCode ? regionDisplayName(summary.realCountryCode) : summary.realCountry,
-    summary.realCity,
-  ].filter(Boolean).join(" · ");
-
-  const lines: string[] = [];
-  if (summary.profileName) lines.push(`订阅配置：${summary.profileName}`);
-  if (realArea) lines.push(`真实出口：${realArea}`);
-  lines.push(`出站策略：${proxyStrategyText(summary.strategyMode)}`);
-  if (summary.delay && summary.delay > 0) lines.push(`节点延迟：${summary.delay} ms`);
-  if (summary.mixedPort) lines.push(`本地端口：127.0.0.1:${summary.mixedPort}`);
-  if (collapsed) lines.push(`实时速率：↓ ${fmtSideRate(summary.downBps)} · ↑ ${fmtSideRate(summary.upBps)}`);
-
-  return {
-    heading: collapsed ? effNode : "独立代理运行中",
-    body: lines.join("\n"),
-  };
-}
 
 function chatTooltip(chat: ChatRow) {
   return [
@@ -218,6 +175,7 @@ export default function App() {
   const [paletteActive, setPaletteActive] = useState(0);
   const [tasks, setTasks] = useState<TaskInfo[]>([]);
   const [proxySummary, setProxySummary] = useState<ProxySummary | null>(null);
+  const [proxyTabRequest, setProxyTabRequest] = useState<{ tab: ProxySidebarTab } | null>(null);
   const [prefs, setPrefs] = useState<ViewerPrefs>({ seekSeconds: 5, longPressRate: 4, longPressDelayMs: 300, maxVolume: 200, volumeStep: 10, videoFrameAspect: "original", speedWindowSeconds: 180, backdrop: "ambient" });
   const [sideWidth, setSideWidth] = useState(initialSideWidth);
   const [sideCollapsed, setSideCollapsed] = useState(initialCollapsed);
@@ -610,6 +568,16 @@ export default function App() {
     else setPlanRecovery(null);
     setPage(next === "remote" ? "library" : next);
   }, [page, selected]);
+  const openProxyTab = useCallback((tab: ProxySidebarTab) => {
+    setProxyTabRequest({ tab });
+    go("proxy");
+  }, [go]);
+  const consumeProxyTabRequest = useCallback(() => setProxyTabRequest(null), []);
+  const applySidebarDelay = useCallback((node: string, delay: number) => {
+    setProxySummary((current) => current?.running && (current.effectiveNode || current.nodeName) === node
+      ? { ...current, delay }
+      : current);
+  }, []);
   useEffect(() => {
     const open = () => go("publish");
     const onNavigate = (e: Event) => {
@@ -1357,91 +1325,8 @@ export default function App() {
               );
             })}
           </div>
-          {(() => {
-            const pTip = proxyTooltip(proxySummary, sideCollapsed);
-            const effRaw = proxySummary?.effectiveNode || proxySummary?.nodeName || "";
-            const effCode = extractCountryCode(effRaw);
-            const effClean = stripFlagEmoji(effRaw);
-            return (
-              <button
-                className={`side-proxy-pill ${proxySummary?.running ? "on" : ""}`}
-                onClick={() => go("proxy")}
-                onContextMenu={(e) => {
-                  const runningNow = !!proxySummary?.running;
-                  const nodeLabel = effClean || proxySummary?.nodeName || "";
-                  const items: ContextMenuItem[] = [
-                    {
-                      label: "打开网络代理",
-                      icon: <Network size={14} />,
-                      onSelect: () => go("proxy"),
-                    },
-                    {
-                      label: runningNow ? "关闭独立代理" : "开启独立代理",
-                      icon: <Power size={14} />,
-                      onSelect: () => {
-                        call("proxySetEnabled", { enabled: !runningNow })
-                          .then(() => {
-                            toast(runningNow ? "已关闭独立代理" : "已开启独立代理");
-                            refresh();
-                          })
-                          .catch((err: Error) => toast(err.message, true));
-                      },
-                    },
-                  ];
-                  if (runningNow && nodeLabel) {
-                    items.push({ type: "divider" });
-                    items.push({
-                      label: "复制当前节点名称",
-                      icon: <Copy size={14} />,
-                      onSelect: () => {
-                        navigator.clipboard?.writeText(nodeLabel).then(() => toast("已复制节点名称")).catch(() => undefined);
-                      },
-                    });
-                  }
-                  openContextMenu(e, items);
-                }}
-                data-tip-heading={pTip.heading}
-                data-tip={pTip.body}
-                aria-label="网络代理状态"
-              >
-                <span className={`side-proxy-dot ${proxySummary?.running ? "on" : ""}`} />
-                {!sideCollapsed && (
-                  <span className="side-proxy-copy">
-                    <strong className="side-proxy-node">
-                      {proxySummary?.running ? (
-                        <>
-                          {effCode && <CountryFlag code={effCode} size="xs" />}
-                          <span>{effClean || "独立代理已启用"}</span>
-                        </>
-                      ) : (
-                        "独立代理未开启"
-                      )}
-                    </strong>
-                    {proxySummary?.running ? (
-                      <span className="side-proxy-rates" aria-label="实时速率与延迟">
-                        <span className="rate-dl">
-                          <ArrowDown size={11} aria-hidden="true" />
-                          <span>{fmtSideRate(proxySummary.downBps)}</span>
-                        </span>
-                        <span className="rate-ul">
-                          <ArrowUp size={11} aria-hidden="true" />
-                          <span>{fmtSideRate(proxySummary.upBps)}</span>
-                        </span>
-                        {(() => {
-                          const d = proxySummary.delay ?? 0;
-                          const tone = d < 0 ? "bad" : d === 0 ? "idle" : d < 220 ? "ok" : d < 520 ? "warn" : "bad";
-                          const text = d > 0 ? `${d} ms` : d < 0 ? "超时" : "—";
-                          return <span className={`side-proxy-delay tone-${tone}`}>{text}</span>;
-                        })()}
-                      </span>
-                    ) : (
-                      <small>点击配置订阅与节点</small>
-                    )}
-                  </span>
-                )}
-              </button>
-            );
-          })()}
+          <ProxySidebarStatus summary={proxySummary} collapsed={sideCollapsed} onOpenTab={openProxyTab}
+            onDelayMeasured={applySidebarDelay} onRefresh={refresh} toast={toast} />
           {!sideCollapsed && <div className="side-resizer" onPointerDown={startResize} aria-hidden="true" />}
         </aside>
 
@@ -1458,7 +1343,8 @@ export default function App() {
               setPage("tasks");
             }} />}
             {page === "publish" && <WebPublication ctx={ctx} />}
-            {page === "proxy" && <ProxyPage toast={toast} pickYAML={pickYAML} pickExe={pickExe} />}
+            {page === "proxy" && <ProxyPage toast={toast} pickYAML={pickYAML} pickExe={pickExe}
+              tabRequest={proxyTabRequest} onTabRequestHandled={consumeProxyTabRequest} />}
             {page === "account" && <Account ctx={ctx} />}
             {page === "tasks" && (
               <TasksPage

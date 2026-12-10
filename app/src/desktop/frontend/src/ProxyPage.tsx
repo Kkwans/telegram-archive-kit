@@ -61,6 +61,7 @@ import type {
   ProxyStrategyMode,
   ToastKind,
 } from "./types";
+import type { ProxySidebarTab } from "./ProxySidebarStatus";
 
 type ProxyTab = "nodes" | "profiles" | "speedtest" | "monitor";
 type NodeSortMode = "default" | "delay-asc" | "delay-desc" | "name-asc" | "name-desc";
@@ -523,16 +524,20 @@ export function ProxyPage({
   toast,
   pickYAML,
   pickExe,
+  tabRequest,
+  onTabRequestHandled,
 }: {
   toast: (text: string, kind?: ToastKind | boolean) => void;
   pickYAML: () => Promise<string>;
   pickExe: () => Promise<string>;
+  tabRequest: { tab: ProxySidebarTab } | null;
+  onTabRequestHandled: () => void;
 }) {
   const [status, setStatus] = useState<ProxyStatus | null>(() => cachedProxyStatus);
   const [loading, setLoading] = useState(() => !cachedProxyStatus);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [busy, setBusy] = useState("");
-  const [tab, setTab] = useState<ProxyTab>(() => cachedProxyTab || "nodes");
+  const [tab, setTab] = useState<ProxyTab>(() => tabRequest?.tab || cachedProxyTab || "nodes");
   const [activeGroup, setActiveGroup] = useState(() => {
     if (cachedProxyStatus?.activeGroup) return cachedProxyStatus.activeGroup;
     return cachedProxyStatus?.groups?.[0]?.name || "";
@@ -645,6 +650,12 @@ export function ProxyPage({
       setLoading(false);
     }
   }, [applyStatus, toast]);
+
+  useEffect(() => {
+    if (!tabRequest) return;
+    setTab(tabRequest.tab);
+    onTabRequestHandled();
+  }, [tabRequest, onTabRequestHandled]);
 
   useEffect(() => {
     cachedProxyTab = tab;
