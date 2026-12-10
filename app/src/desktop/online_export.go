@@ -61,6 +61,7 @@ type OnlineExportPreview struct {
 	Chat           string `json:"chat"`
 	Token          string `json:"token,omitempty"`
 	Existed        bool   `json:"existed"`
+	LocalSlug      string `json:"localSlug,omitempty"`
 	UpToDate       bool   `json:"upToDate,omitempty"`
 	BackfillOnly   bool   `json:"backfillOnly,omitempty"`
 	Messages       int    `json:"messages"`
@@ -1176,6 +1177,16 @@ func onlineStats(messages []map[string]any) (service, images, videos, audio, fil
 	return
 }
 
+// newOnlineExportPreview retains the workspace resolved during preview so a
+// backfill-only confirmation targets the same archive, even for duplicate names.
+func newOnlineExportPreview(peerKey, chatName string, local localOnlineArchive, backfill takapp.BackfillPreviewDTO) OnlineExportPreview {
+	return OnlineExportPreview{
+		Peer: peerKey, Chat: chatName, Existed: local.existed, LocalSlug: local.slug,
+		LocalMessages: local.messages, LocalMedia: local.media, LocalUpdatedAt: local.updatedAt,
+		LocalMissing: backfill.Missing, MissingBytes: backfill.KnownBytes, FreeBytes: backfill.FreeBytes,
+	}
+}
+
 // OnlineExportPreview counts what an archive run would add and keeps the
 // fetched messages so confirmation does not read the same history twice.
 func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetSlug string) (OnlineExportPreview, error) {
@@ -1228,11 +1239,7 @@ func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetS
 	if err := ctx.Err(); err != nil {
 		return OnlineExportPreview{}, err
 	}
-	out := OnlineExportPreview{
-		Peer: peerKey, Chat: chat.Name, Existed: local.existed,
-		LocalMessages: local.messages, LocalMedia: local.media, LocalUpdatedAt: local.updatedAt,
-		LocalMissing: backfill.Missing, MissingBytes: backfill.KnownBytes, FreeBytes: backfill.FreeBytes,
-	}
+	out := newOnlineExportPreview(peerKey, chat.Name, local, backfill)
 	if len(messages) == 0 {
 		if minID > 0 {
 			if backfill.Missing > 0 {

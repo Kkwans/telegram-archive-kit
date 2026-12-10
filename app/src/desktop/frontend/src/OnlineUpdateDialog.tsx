@@ -290,6 +290,7 @@ export function OnlineUpdateDialog({
           peer: target.peer,
           chat: res.chat,
           existed: true,
+          localSlug: res.slug,
           backfillOnly: true,
           messages: 0,
           service: 0,
@@ -388,7 +389,9 @@ export function OnlineUpdateDialog({
         return;
       }
       if (target.mode === "backfill" || target.mode === "sync" || preview.backfillOnly) {
-        const taskId = await call<string>("startOneClick", { slug: target.slug || "" });
+        const slug = preview.localSlug?.trim();
+        if (!slug) throw new Error("无法确认对应的本地档案，请关闭窗口后重新统计。");
+        const taskId = await call<string>("startOneClick", { slug });
         onClose();
         toast("已开始补全缺失媒体");
         if (taskId) onStarted(taskId);

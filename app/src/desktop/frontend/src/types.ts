@@ -723,6 +723,7 @@ export interface OnlineExportPreview {
   chat: string;
   token?: string;
   existed: boolean;
+  localSlug?: string;
   upToDate?: boolean;
   backfillOnly?: boolean;
   messages: number;

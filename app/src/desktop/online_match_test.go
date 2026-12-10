@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,5 +133,34 @@ func TestSameNameDifferentIDOnlineChatsNeverCollide(t *testing.T) {
 	}
 	if got := len(facade.ListChats()); got != 2 {
 		t.Fatalf("expected 2 distinct local archives for same-name different-ID groups, got %d", got)
+	}
+
+	// A backfill preview must return the exact workspace selected by ID. The
+	// frontend needs that identity after it falls back from online export.
+	slugs := make(map[string]bool)
+	for _, id := range []int64{111111, 2463959656} {
+		local := bridge.localOnlineArchive(OnlineChat{ID: id, Name: "todo"})
+		if !local.existed || local.slug == "" || slugs[local.slug] {
+			t.Fatalf("chat %d resolved to an invalid or duplicate workspace: %+v", id, local)
+		}
+		slugs[local.slug] = true
+		backfill, err := facade.PreviewBackfill(local.slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview := newOnlineExportPreview("peer", "todo", local, backfill)
+		encoded, err := json.Marshal(preview)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			LocalSlug string `json:"localSlug"`
+		}
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.LocalSlug != local.slug {
+			t.Fatalf("chat %d preview workspace = %q, want %q", id, decoded.LocalSlug, local.slug)
+		}
 	}
 }
