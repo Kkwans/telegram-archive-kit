@@ -273,11 +273,6 @@ func (b *Bridge) resolveBatchItemPeers(detail takapp.TaskDetailDTO) (map[int]str
 }
 
 func matchRetryChat(item takapp.TaskBatchItemDTO, chats []OnlineChat, locals []takapp.ChatDTO) (OnlineChat, bool) {
-	if name := strings.TrimSpace(item.OnlineName); name != "" {
-		if chat, n := matchOnlineChatByName(chats, name); n == 1 {
-			return chat, true
-		}
-	}
 	var local takapp.ChatDTO
 	for _, candidate := range locals {
 		if candidate.Slug == item.Slug {
@@ -285,11 +280,17 @@ func matchRetryChat(item takapp.TaskBatchItemDTO, chats []OnlineChat, locals []t
 			break
 		}
 	}
-	if local.ID != "" {
-		if id, err := strconv.ParseInt(local.ID, 10, 64); err == nil {
-			if chat, ok := findOnlineChatByID(chats, id); ok {
-				return chat, true
-			}
+	if rawID := strings.TrimSpace(local.ID); rawID != "" {
+		id, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || id == 0 {
+			return OnlineChat{}, false
+		}
+		return findOnlineChatByID(chats, id)
+	}
+	if name := strings.TrimSpace(item.OnlineName); name != "" {
+		chat, n := matchOnlineChatByName(chats, name)
+		if n != 0 {
+			return chat, n == 1
 		}
 	}
 	if local.Name != "" {
