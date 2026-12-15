@@ -287,16 +287,6 @@ function bandMeta(kind: SpeedBandKind): { label: string; tipTitle: string } {
   }
 }
 
-function classifyBandKind(phase: string | undefined, prevNow: number, prevAvg: number, isOpeningGap: boolean): SpeedBandKind {
-  if (phase === "preparing" || phase === "building") return "preparing";
-  if (phase === "reconnecting") return "reconnecting";
-  if (phase === "retrying") return "retrying";
-  if (phase === "paused") return "paused";
-  // Backwards-compatible fallback for older saved tasks without phase tags:
-  // an opening 0 B/s gap before any data transferred is preparation, not pause.
-  if (isOpeningGap && prevNow === 0 && prevAvg === 0) return "preparing";
-  return "paused";
-}
 
 function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: number }) {
   const allSamples = task.series ?? [];
@@ -358,7 +348,6 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       count: number;
     }
 
-    const PAUSE_GAP_MS = 12_000;
     const TARGET_FULL_WIDTH_POINTS = 140;
     const segments: Array<{
       nowLine: string;
@@ -402,9 +391,13 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       }
 
       const buckets: PlottedPoint[] = [];
+      let cursor = s;
       for (let b = 0; b < targetCount; b++) {
-        const bStart = s + Math.floor((b * rawLen) / targetCount);
-        const bEnd = Math.max(bStart + 1, s + Math.floor(((b + 1) * rawLen) / targetCount));
+        const bStart = cursor;
+        const boundary = xs[s] + (xs[e - 1] - xs[s]) * (b + 1) / targetCount;
+        while (cursor < e && (b === targetCount - 1 || xs[cursor] < boundary)) cursor++;
+        const bEnd = cursor;
+        if (bEnd === bStart) continue;
         let sumX = 0;
         let sumNow = 0;
         let sumAvg = 0;
@@ -495,7 +488,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     const pushBand = (kind: SpeedBandKind, x1: number, x2: number, startAt: number, endAt: number) => {
       if (x2 <= x1) return;
       const lastBand = bands[bands.length - 1];
-      if (lastBand && lastBand.kind === kind && Math.abs(lastBand.x2 - x1) < 0.6) {
+      if (lastBand && lastBand.kind === kind && lastBand.x2 === x1 && lastBand.endAt === startAt) {
         lastBand.x2 = x2;
         lastBand.endAt = endAt;
         return;
@@ -503,22 +496,15 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       bands.push({ kind, x1, x2, startAt, endAt });
     };
 
-    let hasTransferred = false;
+    // Compacted history has irregular spacing. Only recorded phases indicate a stop.
     for (let i = 1; i < samples.length; i++) {
       const prev = samples[i - 1];
-      const cur = samples[i];
-      if (prev.now > 0) hasTransferred = true;
-      const dt = monotonicTime ? cur.at - prev.at : 0;
-      const prevNonTransfer = isNonTransferPhase(prev.phase) && prev.now === 0;
-      if (prevNonTransfer) {
-        if (i - 1 > segStart) pushSegment(segStart, i - 1);
-        pushBand(classifyBandKind(prev.phase, prev.now, prev.avg, !hasTransferred), xs[i - 1], xs[i], prev.at, cur.at);
-        segStart = i;
-      } else if (monotonicTime && dt >= PAUSE_GAP_MS) {
-        pushSegment(segStart, i);
-        pushBand(classifyBandKind(prev.phase, prev.now, prev.avg, !hasTransferred), xs[i - 1], xs[i], prev.at, cur.at);
-        segStart = i;
-      }
+      const phase = prev.phase;
+      if (prev.now !== 0 || !phase || !isNonTransferPhase(phase)) continue;
+      if (i - 1 > segStart) pushSegment(segStart, i - 1);
+      const kind = phase === "paused" || phase === "retrying" || phase === "reconnecting" ? phase : "preparing";
+      pushBand(kind, xs[i - 1], xs[i], prev.at, samples[i].at);
+      segStart = i;
     }
     pushSegment(segStart, samples.length);
 

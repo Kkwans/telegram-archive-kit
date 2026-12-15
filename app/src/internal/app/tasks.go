@@ -400,51 +400,42 @@ func (t *backgroundTask) setPhase(phase string, preparePercent int, detail strin
 	t.mu.Unlock()
 }
 
-// appendSeriesPointLocked appends a point while keeping the full task lifecycle
-// bounded to <= 3600 points: when full, older history beyond the most recent
-// 900 samples (~30m) is downsampled 2:1 instead of truncated, so the "完整" tab
-// always spans from task start to completion even on 10+ hour runs.
+// Keep recent samples intact and compact older history by elapsed time.
+// Repeatedly halving every old sample would erase the start of long runs.
 func (t *backgroundTask) appendSeriesPointLocked(pt SpeedPoint) {
-	const (
-		maxSeriesPoints = 3600
-		recentHighRes   = 900
-	)
+	const maxPoints, recent = 3600, 900
 	t.series = append(t.series, pt)
-	if len(t.series) <= maxSeriesPoints {
+	if len(t.series) <= maxPoints {
 		return
 	}
-	headLen := len(t.series) - recentHighRes
-	if headLen < 2 {
-		t.series = t.series[len(t.series)-maxSeriesPoints:]
-		return
+	head := t.series[:len(t.series)-recent]
+	start := head[0].At
+	// Align successive compactions so older buckets never straddle new boundaries.
+	width := int64(1)
+	for (head[len(head)-1].At-start)/width >= 1800 {
+		width *= 2
 	}
-	compacted := make([]SpeedPoint, 0, headLen/2+recentHighRes+1)
-	for i := 0; i < headLen; i += 2 {
-		a := t.series[i]
-		if i+1 >= headLen {
-			compacted = append(compacted, a)
-			break
+	out := make([]SpeedPoint, 0, maxPoints)
+	for i := 0; i < len(head); {
+		p := head[i]
+		end := start + ((p.At-start)/width+1)*width
+		j := i + 1
+		for j < len(head) && head[j].At < end && head[j].Phase == p.Phase {
+			p.Now = max(p.Now, head[j].Now)
+			p.Avg = head[j].Avg
+			j++
 		}
-		b := t.series[i+1]
-		phase := a.Phase
-		if b.Phase != "" && b.Phase != phase {
-			// Preserve non-empty phase transitions rather than merging across them.
-			compacted = append(compacted, a, b)
-			continue
-		}
-		nowVal := a.Now
-		if b.Now > nowVal {
-			nowVal = b.Now
-		}
-		compacted = append(compacted, SpeedPoint{
-			At:    (a.At + b.At) / 2,
-			Now:   nowVal,
-			Avg:   (a.Avg + b.Avg) / 2,
-			Phase: phase,
-		})
+		out = append(out, p)
+		i = j
 	}
-	compacted = append(compacted, t.series[headLen:]...)
-	t.series = compacted
+	// Even a pathological stream of alternating phases must stay bounded.
+	if len(out) > maxPoints-recent {
+		for i := 1; i < 1800; i++ {
+			out[i] = out[i*(len(out)-1)/1799]
+		}
+		out = out[:1800]
+	}
+	t.series = append(out, t.series[len(head):]...)
 }
 
 func (t *backgroundTask) update(percent int, detail string) {
@@ -534,7 +525,7 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 	}
 	now := time.Now()
 	// Sample every 2 seconds and retain full lifecycle via progressive older-history compaction.
-	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond || (pointPhase != "" && t.series[len(t.series)-1].Phase != pointPhase) {
+	if len(t.series) == 0 || now.Sub(t.lastSampleAt) >= 2000*time.Millisecond || t.series[len(t.series)-1].Phase != pointPhase {
 		t.lastSampleAt = now
 		t.appendSeriesPointLocked(SpeedPoint{At: now.UnixMilli(), Now: s.SpeedNow, Avg: s.SpeedAvg, Phase: pointPhase})
 	}
