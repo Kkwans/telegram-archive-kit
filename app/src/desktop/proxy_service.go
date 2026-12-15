@@ -401,7 +401,7 @@ func (s *ProxyService) Summary() ProxySummaryDTO {
 		} else if d, ok := s.delays[p.SelectedNode]; ok && d != 0 {
 			out.Delay = d
 		}
-		if eg, ok := s.egressCache[eff]; ok && eg.OK {
+		if eg, ok := s.egressCache[p.ID+"|"+eff]; ok && eg.OK {
 			out.RealCountryCode = eg.CountryCode
 			out.RealCountry = eg.Country
 			out.RealCity = eg.City
