@@ -76,8 +76,10 @@ Use the menu next to **打开档案库网页** or open one of the files in the l
 | View | Local entry | Best for |
 | --- | --- | --- |
 | Classic · Prism Archive | `index.html` | The original layout with full-text search and date navigation |
-| Reader · 澄阅 | `reader.html` | Pin chats, resume reading, and adjust text size, preview size and image fit |
-| Gallery · 拾光 | `gallery.html` | Browse photos and videos, filter by type, save favorites and jump to the original message |
+| Timeline · 映序 | `reader.html` | Browse large photos, videos and albums in conversation order. Jump from thumbnails to messages, manage favorites across chats and revisit recent views |
+| Gallery · 拾光 | `gallery.html` | Browse the media grid, search captions, filenames or message IDs and jump to the original message |
+
+Both views share a lightbox with a filmstrip, captions, slideshow controls and downloads. Favorites are shared in the same browser at the same library address.
 
 - **On a phone or tablet** — Under **网页部署**, select one or more views, choose the default, and start the service on a LAN interface or Tailscale. Select a view to copy its link or scan its QR code. All views share the same port and chat selection. **Gallery still allows access to original messages.** Keep the host running and limit access to trusted devices.
 - **On a NAS** — Use an SMB / UNC path or a configured remote connection. Reconnect an offline share before updating or rebuilding the archive.
