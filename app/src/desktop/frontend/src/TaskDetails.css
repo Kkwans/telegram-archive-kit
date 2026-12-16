@@ -32,7 +32,7 @@
   gap:clamp(12px,2cqi,32px); padding:0 20px;
 }
 .transfer-header { background:var(--surface); color:var(--muted); font-size:12px; font-weight:560; min-height:36px; }
-.transfer-header > :nth-child(4), .transfer-value, .transfer-id, .transfer-header > :nth-child(3) { text-align:center; }
+.transfer-header > :nth-child(4), .transfer-value, .transfer-id, .is-recent .transfer-header > :nth-child(3) { text-align:center; }
 .transfer-header > :last-child, .transfer-time { text-align:right; }
 .transfer-row { min-height:56px; border-top:1px solid var(--line); font-size:13px; line-height:1.45; }
 .is-recent .transfer-row { min-height:51px; }
