@@ -1,0 +1,410 @@
+/* The modal lives above the page, including its sticky headers and chat frame. */
+body.tak-viewing-media { overflow: hidden }
+.tak-cinema {
+  --cn-accent: #ffda9f;
+  --cn-selected: #47301a;
+  --cn-tone: 43, 32, 33;
+  --cn-sky: #745252;
+  --cn-light: #ce9963;
+  --cn-shade: #36314a;
+  --cn-glow: rgb(227 144 86 / 23%);
+  --cn-pad: clamp(16px, 2vw, 32px);
+  --cn-hit: 38px;
+  --cn-gap: clamp(11px, 1.65vh, 20px);
+  --cn-edge: 1px solid rgb(255 255 255 / 18%);
+  --cn-shadow: 0 4px 18px rgb(12 13 22 / 12%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color-scheme: dark;
+  color: #fff;
+  font: 14px/1.5 "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  overscroll-behavior: none;
+}
+html[data-viewer="reader"] .tak-cinema {
+  --cn-accent: #a8defe;
+  --cn-selected: #123752;
+  --cn-tone: 15, 36, 54;
+  --cn-sky: #426890;
+  --cn-light: #55baca;
+  --cn-shade: #2b3458;
+  --cn-glow: rgb(88 189 245 / 23%);
+}
+.tak-cinema::backdrop { background: var(--cn-shade, #39384b) }
+.tak-cinema:not([open]), .tak-cinema [hidden] { display: none !important }
+.tak-cinema *, .tak-cinema *::after, .tak-cinema *::before { box-sizing: border-box }
+.cn-screen {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cn-gap);
+  padding: max(env(safe-area-inset-top), var(--cn-gap)) max(env(safe-area-inset-right), var(--cn-pad))
+    max(env(safe-area-inset-bottom), var(--cn-gap)) max(env(safe-area-inset-left), var(--cn-pad));
+  background: radial-gradient(ellipse at 16% 26%, var(--cn-light), transparent 65%),
+    linear-gradient(126deg, var(--cn-sky), var(--cn-shade) 86%);
+  overflow: hidden;
+  outline: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cn-light, .cn-light::after, .cn-light canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cn-light { z-index: -1; overflow: hidden }
+.cn-light canvas {
+  opacity: 0;
+  transform: scale(1.16);
+  filter: blur(3.5vmin) saturate(1.15);
+  transition: opacity .45s ease;
+}
+.cn-light canvas.lit { opacity: .84 }
+.cn-light::after {
+  content: "";
+  background: radial-gradient(ellipse at 0% 42%, var(--cn-glow), transparent 60%),
+    radial-gradient(ellipse at 98% 84%, rgb(121 135 235 / 13%), transparent 52%),
+    linear-gradient(180deg, rgba(var(--cn-tone), .49), transparent 22%, transparent 68%, rgba(var(--cn-tone), .61)),
+    radial-gradient(ellipse at 50% 45%, rgb(7 12 24 / 7%), rgb(11 15 27 / 29%));
+}
+.tak-cinema :is(button, a), .cn-heading, .cn-top, .cn-tools, .cn-filters, .cn-zoom, .cn-actions,
+.cn-wait, .cn-error, .cn-toast, .cn-caption {
+  display: flex;
+  align-items: center;
+}
+.tak-cinema :is(button, a) {
+  justify-content: center;
+  flex: none;
+  width: var(--cn-hit);
+  height: var(--cn-hit);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  touch-action: manipulation;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color .16s ease, color .16s ease, transform .19s ease, opacity .2s ease;
+}
+.tak-cinema svg { display: block; flex: none; pointer-events: none }
+.tak-cinema :is(button, a):focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 3px }
+.tak-cinema button:disabled { opacity: .38; cursor: default }
+.tak-cinema :is(button:enabled, a):active { transform: scale(.93) }
+.cn-glass, .tak-cinema :is([data-prev], [data-next], [data-close]) {
+  background: rgba(var(--cn-tone), .48);
+  border: var(--cn-edge);
+  box-shadow: var(--cn-shadow);
+  border-radius: 100px;
+  backdrop-filter: saturate(145%) blur(26px);
+  -webkit-backdrop-filter: saturate(145%) blur(26px);
+}
+/* On phones the arrows share the footer row with the strip. Explicit column
+   placement keeps Grid from making a second track beside the media. */
+.cn-top, .cn-bottom { grid-column: 1; min-width: 0 }
+.cn-top { grid-row: 1; position: relative; z-index: 3; gap: 12px; white-space: nowrap }
+.cn-filters, .cn-tools, .cn-zoom { padding: 4px; gap: 2px }
+.cn-filters button { width: auto; gap: 6px; padding: 0 15px; font-size: 13px; border-radius: 60px }
+.cn-filters button[aria-pressed=true] {
+  color: var(--cn-selected);
+  background: var(--cn-accent);
+  font-weight: 650;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 12%);
+}
+.cn-count, .cn-caption, .cn-byline { text-shadow: 0 1px 5px rgb(7 11 18 / 48%) }
+.cn-count { padding-inline: 5px; font-size: 13px; font-weight: 500; letter-spacing: .02em }
+.cn-count strong { font-size: 16px; font-weight: 600 }
+.cn-count span:first-of-type { opacity: .55; margin-inline: 4px }
+.cn-count span:last-child { opacity: .88 }
+.cn-tools { margin-left: auto }
+.cn-tools button:is([aria-expanded=true], [aria-pressed=true]) { color: var(--cn-accent); background: rgb(255 255 255 / 12%) }
+.cn-tools [data-favorite][aria-pressed=true] { color: #ffaaa9 }
+.cn-tools [data-favorite][aria-pressed=true] svg { fill: currentColor; animation: cn-heart .25s ease-out }
+.tak-cinema [data-close] { width: calc(var(--cn-hit) + 10px); height: calc(var(--cn-hit) + 10px) }
+.cn-stage {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+  margin: 0 64px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  touch-action: none;
+}
+.cn-frame {
+  position: relative;
+  flex: none;
+  transform-origin: center;
+  transition: transform .22s cubic-bezier(.2,.72,.28,1);
+}
+.cn-frame :is(img, video) {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  max-width: none;
+  max-height: none;
+  border-radius: 13px;
+  box-shadow: 0 15px 58px rgb(9 12 24 / 32%), 0 1px 5px rgb(8 12 21 / 14%);
+  touch-action: none;
+  -webkit-user-drag: none;
+}
+.cn-frame img { cursor: zoom-in }
+.cn-frame .cn-preview { object-fit: cover }
+.cn-zoomed .cn-frame :is(img, video) { cursor: grab }
+.cn-dragging .cn-frame { transition: none }
+.cn-zoomed.cn-dragging, .cn-zoomed.cn-dragging .cn-frame :is(img, video) { cursor: grabbing }
+.tak-cinema :is([data-prev], [data-next]) {
+  width: 48px;
+  height: 48px;
+  position: relative;
+  align-self: center;
+  grid-column: 1;
+  grid-row: 2;
+  z-index: 2;
+}
+.tak-cinema [data-prev] { justify-self: start }
+.tak-cinema [data-next] { justify-self: end }
+.cn-wait, .cn-error, .cn-toast {
+  position: absolute;
+  max-width: calc(100% - 18px);
+  padding: 12px 18px;
+  gap: 10px;
+  font-size: 13px;
+  background: rgba(var(--cn-tone), .74);
+}
+.cn-wait { pointer-events: none }
+.cn-wait svg { animation: cn-turn 1s linear infinite }
+.cn-error { border-radius: 19px }
+.cn-error button { width: auto; gap: 5px; height: 31px; padding-inline: 12px; color: var(--cn-selected); background: var(--cn-accent); border-radius: 16px }
+.cn-toast { left: 50%; top: max(86px, 13vh); transform: translateX(-50%); z-index: 7; padding: 6px 8px 6px 16px; width: max-content }
+.cn-toast button { width: 28px; height: 28px }
+.cn-bottom { grid-row: 3; position: relative; z-index: 2; pointer-events: none }
+.cn-bottom :is(.cn-caption, .cn-zoom, .cn-rail) { pointer-events: auto }
+.cn-caption {
+  position: relative;
+  margin: 0 auto 6px;
+  width: fit-content;
+  max-width: min(70vw, 760px);
+  min-height: 24px;
+  gap: 6px;
+  font-size: 13.5px;
+}
+.cn-caption > div {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.cn-caption button { width: 26px; height: 26px; background: rgba(var(--cn-tone), .38) }
+.cn-caption.expanded {
+  align-items: start;
+  padding: 14px 16px;
+  border-radius: 17px;
+  background: rgba(var(--cn-tone), .72);
+  backdrop-filter: blur(24px);
+  box-shadow: var(--cn-shadow);
+}
+.cn-caption.expanded > div {
+  line-height: 1.75;
+  max-height: min(27vh, 240px);
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.cn-dock {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, min(58vw, 790px)) 1fr;
+  align-items: center;
+  gap: 9px;
+}
+.cn-byline { display: grid; min-width: 0; line-height: 1.7; padding-left: 4px }
+.cn-byline > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.cn-byline strong { font-size: 13px; font-weight: 600 }
+.cn-byline span { font-size: 12px; opacity: .84 }
+.cn-zoom { justify-self: end; --cn-hit: 35px }
+.cn-zoom [data-reset] { width: 48px; border-radius: 12px; font-size: 12px; font-weight: 600 }
+.cn-rail {
+  --slot: 58px;
+  height: 62px;
+  min-width: 0;
+  position: relative;
+  touch-action: none;
+}
+.cn-rail button {
+  --size: calc(var(--slot) - 10px);
+  position: absolute;
+  top: 50%;
+  translate: -50% -50%;
+  width: var(--size);
+  height: var(--size);
+  background: rgba(var(--cn-tone), .62);
+  border-radius: 10px;
+  box-shadow: 0 3px 10px rgb(7 12 22 / 17%);
+  color: rgb(255 255 255 / 75%);
+  touch-action: none;
+  opacity: .76;
+  transition: left .21s ease-out, opacity .16s, transform .16s;
+}
+.cn-rail img, .cn-rail canvas, .cn-rail button::before {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+.cn-rail button::before { content: ""; z-index: 1; border: var(--cn-edge) }
+.cn-rail span {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: rgb(9 12 18 / 62%);
+  color: #fff;
+}
+.cn-rail span svg { fill: currentColor }
+.cn-rail button[aria-current=true] {
+  opacity: 1;
+  transform: scale(1.06);
+  outline: 2px solid var(--cn-accent);
+  outline-offset: 2px;
+}
+.cn-rail button[aria-current=true]:focus-visible { box-shadow: 0 0 0 6px #fff }
+.cn-progress .cn-rail [aria-current=true]::after {
+  content: "";
+  position: absolute;
+  bottom: 3px;
+  left: 8%;
+  width: 84%;
+  height: 3px;
+  background: var(--cn-accent);
+  border-radius: 3px;
+  transform-origin: left;
+  animation: cn-progress 5s linear both;
+}
+.cn-info {
+  position: absolute;
+  z-index: 5;
+  right: max(env(safe-area-inset-right), var(--cn-pad));
+  top: calc(max(env(safe-area-inset-top), var(--cn-gap)) + var(--cn-hit) + 23px);
+  width: min(342px, 100% - 2 * var(--cn-pad));
+  max-height: calc(100% - var(--cn-hit) - 60px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  overflow: auto;
+  padding: 13px 18px 20px;
+  border-radius: 23px;
+  background: rgba(var(--cn-tone), .82);
+  box-shadow: 0 15px 50px rgb(11 16 25 / 24%);
+  overscroll-behavior: contain;
+}
+.cn-heading { justify-content: space-between; font-size: 16px; margin-bottom: 13px }
+.cn-heading button { width: 33px; height: 33px; margin-right: -5px; background: rgb(255 255 255 / 10%) }
+.cn-info dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px 20px; margin: 0; font-size: 13px }
+.cn-info dt { color: rgb(255 255 255 / 68%) }
+.cn-info dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; -webkit-user-select: text }
+.cn-actions:not(:empty) { margin-top: 18px; padding-top: 12px; border-top: var(--cn-edge); flex-wrap: wrap; gap: 4px }
+.cn-actions > :is(a, button) {
+  width: 100%;
+  gap: 11px;
+  justify-content: start;
+  padding-inline: 8px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.cn-actions > :is(a, button)::after { content: attr(aria-label) }
+.cn-actions .cn-zoom { margin-top: 6px; --cn-hit: 40px; width: 100%; justify-content: space-around }
+@keyframes cn-turn { to { transform: rotate(360deg) } }
+@keyframes cn-progress { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+@keyframes cn-heart { 40% { transform: scale(1.28) } }
+@media (hover: hover) {
+  .tak-cinema :is(button:enabled, a):hover { background-color: rgb(255 255 255 / 16%) }
+  .cn-filters button[aria-pressed=true]:hover, .cn-error button:hover { background-color: #fff }
+  .tak-cinema :is([data-prev], [data-next], [data-close]):hover { background: rgba(var(--cn-tone), .74); transform: scale(1.06) }
+  .cn-rail button:hover { opacity: 1; transform: translateY(-3px) }
+  .cn-tools [data-favorite]:hover { color: #ffacb1 }
+}
+@media (max-width: 900px), (max-height: 500px) {
+  .tak-cinema { --cn-pad: 14px; --cn-gap: 12px }
+  .cn-dock { grid-template-columns: minmax(0, 1fr) }
+  .cn-byline { display: none }
+  .cn-stage { margin: 0 44px }
+  .tak-cinema :is([data-prev], [data-next]) { width: 39px; height: 39px }
+  .cn-rail { --slot: 54px; height: 56px }
+  .cn-caption { max-width: 92% }
+  .cn-top { gap: 8px }
+  .cn-filters button { padding: 0 12px }
+}
+@media (max-width: 660px), (max-height: 500px) {
+  .cn-filters button { width: var(--cn-hit); padding: 0 }
+  .cn-filters button span { display: none }
+  .cn-filters svg { width: 18px; height: 18px }
+}
+@media (max-width: 520px) {
+  .tak-cinema { --cn-pad: 10px; --cn-hit: clamp(33px, 9vw, 41px) }
+  .cn-top { gap: 6px }
+  .cn-count {
+    position: absolute;
+    left: 50%;
+    top: calc(100% + 9px);
+    transform: translateX(-50%);
+    padding: 3px 10px;
+    background: rgba(var(--cn-tone), .5);
+    border-radius: 20px;
+    font-size: 11px;
+    pointer-events: none;
+  }
+  .cn-count strong { font-size: 12px }
+  .cn-stage { margin: 23px -6px 0 }
+  .cn-frame :is(img, video) { border-radius: 9px }
+  .cn-dock { margin-inline: 39px }
+  .cn-rail { --slot: 48px; height: 52px }
+  .cn-rail button { --size: 39px; border-radius: 8px }
+  .tak-cinema :is([data-prev], [data-next]) { width: 36px; height: 36px; grid-row: 3; align-self: end; margin-bottom: 8px }
+  .cn-caption { font-size: 13px; max-width: 96% }
+  .cn-error { padding: 10px 12px; gap: 8px }
+  .cn-error svg { width: 17px }
+}
+@media (max-width: 345px) {
+  .tak-cinema { --cn-pad: 7px; --cn-hit: 31px }
+  .cn-tools, .cn-filters { gap: 0; padding: 2px }
+  .cn-top { gap: 4px }
+}
+@media (max-height: 500px) {
+  .tak-cinema { --cn-gap: 6px; --cn-hit: 32px; --cn-pad: 10px }
+  .cn-rail { --slot: 43px; height: 42px }
+  .cn-frame :is(img, video) { border-radius: 7px }
+  .cn-caption { font-size: 12px; min-height: 18px; margin-bottom: 1px }
+  .cn-caption button { width: 20px; height: 20px }
+  .cn-filters, .cn-tools { padding: 2px }
+  .tak-cinema :is([data-prev], [data-next]) { margin-bottom: 3px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tak-cinema *, .tak-cinema *::after { transition: none !important; animation: none !important }
+}

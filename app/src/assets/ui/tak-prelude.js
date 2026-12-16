@@ -2,14 +2,6 @@
 // Run before telegram-export-beautifier reorganizes the exported DOM. The
 // genuine grouped_id album is already a single message bubble in the generator.
 const qs=new URLSearchParams(location.search);
-// A previously exported chat can still contain the original third-party
-// link metadata fetcher. Reader stays offline even with those old scripts.
-if (qs.get('reader') === '1') {
- const policy=document.createElement('meta');
- policy.httpEquiv='Content-Security-Policy';
- policy.content="connect-src 'self'; img-src 'self' data: blob: file:";
- document.head.appendChild(policy);
-}
 const allowed=['classic','original','reconstructed','minute','sender','media'];
 let mode=qs.get('mode')||'classic';
 if(!allowed.includes(mode))mode='classic';

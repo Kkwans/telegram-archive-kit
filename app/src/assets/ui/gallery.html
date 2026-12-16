@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <title>拾光 · Telegram 媒体库</title>
   <link rel="icon" href="favicon.ico">
-  <link rel="stylesheet" href="assets/tak-lightbox.css">
+  <link rel="stylesheet" href="assets/cinema.css">
   <link rel="stylesheet" href="assets/gallery.css">
   <script>try { if (localStorage.getItem('tak-gallery-mode') === 'light') document.documentElement.dataset.mode = 'light' } catch {}</script>
 </head>
@@ -37,14 +37,14 @@
           <span id="identity" hidden></span>
           <label class="search" id="media-search">
             <span data-icon="Search" data-size="16"></span>
-            <input id="query" type="search" placeholder="搜索文件名或消息 ID" aria-label="搜索文件名或消息 ID" autocomplete="off">
+            <input id="query" type="search" placeholder="搜索说明、文件名或消息 ID" aria-label="搜索说明、文件名或消息 ID" autocomplete="off" enterkeyhint="search">
             <kbd>/</kbd>
           </label>
           <button class="icon" id="find" data-icon="Search" title="搜索媒体" aria-label="搜索媒体" aria-controls="media-search" aria-expanded="false"></button>
           <button class="icon" id="mode"></button>
         </div>
         <div class="toolbar">
-          <div id="kinds" role="group" aria-label="媒体类型"></div>
+          <div id="kinds" role="group" aria-label="媒体类型和收藏筛选"></div>
           <div id="layout">
             <label class="picker" id="sorting">
               <span data-icon="ArrowUpDown" data-size="16"></span>
@@ -91,6 +91,25 @@
         </div>
       </footer>
     </main>
+    <dialog id="details" aria-labelledby="details-title">
+      <div class="details-body">
+        <div class="details-heading">
+          <span id="details-kind"></span>
+          <h2 id="details-title"></h2>
+          <button class="icon" id="details-close" data-icon="X" title="关闭详情" aria-label="关闭详情" autofocus></button>
+        </div>
+        <div class="details-scroll">
+          <strong id="details-name" dir="auto"></strong>
+          <p id="details-meta"></p>
+          <p id="details-caption" dir="auto"></p>
+        </div>
+        <div class="details-actions">
+          <a id="details-jump" target="_blank" rel="noopener"><span data-icon="MessageSquare" data-size="16"></span>原消息</a>
+          <button id="details-play" title="在拾光中播放音频"><span data-icon="Play" data-size="16"></span>播放</button>
+          <a id="details-save" download title="下载原文件"><span data-icon="Download" data-size="16"></span>下载</a>
+        </div>
+      </div>
+    </dialog>
     <div id="toast" hidden>
       <span role="status"></span>
       <button class="icon" data-icon="X" aria-label="关闭提示" title="关闭提示"></button>
@@ -100,7 +119,9 @@
   <script src="library-data.js"></script>
   <script src="assets/themes.js"></script>
   <script src="assets/theme-icons.js"></script>
-  <script src="assets/tak-lightbox.js"></script>
+  <script src="assets/media-source.js"></script>
+  <script src="assets/media-favorites.js"></script>
+  <script src="assets/cinema.js"></script>
   <script src="assets/gallery.js"></script>
 </body>
 </html>

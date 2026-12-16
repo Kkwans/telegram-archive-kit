@@ -5,8 +5,8 @@ import "./OfflineViewerButton.css";
 
 export const webThemes = {
   classic: { name: "经典版", file: "index.html", description: "Prism Archive 原版布局" },
-  reader: { name: "澄阅", file: "reader.html", description: "完整浏览消息，自由调整预览大小" },
-  gallery: { name: "拾光", file: "gallery.html", description: "轻量媒体库，优先展示照片和视频" },
+  reader: { name: "映序", file: "reader.html", description: "完整时间线、媒体索引与跨聊天收藏" },
+  gallery: { name: "拾光", file: "gallery.html", description: "专注照片与视频，按说明搜索、收藏和放映" },
 };
 
 export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost" }: {

@@ -4,19 +4,81 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>澄阅 · 聊天档案</title>
+<title>映序 · 时间线</title>
 <link rel="icon" href="favicon.ico">
-<link rel="stylesheet" href="assets/app.css">
-<link rel="stylesheet" href="assets/tak-lightbox.css">
 <link rel="stylesheet" href="assets/reader.css">
+<link rel="stylesheet" href="assets/reader-chat.css">
+<link rel="stylesheet" href="assets/cinema.css">
+<script>try { if(JSON.parse(localStorage.getItem("tak-reader-settings-v1"))?.dark) document.documentElement.dataset.mode="dark" } catch {}</script>
 </head>
 <body>
-<div id="app"><div class="boot">正在打开聊天档案…</div></div>
+<div id="library">
+  <header id="mast">
+    <button id="brand" title="返回时间线" aria-label="映序首页"><span data-icon="GalleryVerticalEnd"></span>映序</button>
+    <nav id="places" aria-label="浏览位置"></nav>
+    <div class="search-area">
+      <label id="search-box"><span data-icon="Search"></span><input type="search" autocomplete="off" id="query" aria-label="搜索说明、文件名或来源" placeholder="搜索说明、文件名或来源"><kbd>/</kbd></label>
+      <button class="tool" id="find-msg" data-icon="Search" aria-label="搜索聊天消息"></button>
+      <button id="show-search" class="tool" data-icon="Search" aria-label="搜索媒体"></button>
+      <button id="cancel-search">取消</button>
+      <button id="scheme" class="tool" aria-label="切换外观"></button>
+      <button id="options" class="tool" data-icon="Ellipsis" aria-label="更多选项" aria-haspopup="dialog"></button>
+    </div>
+  </header>
+  <div id="toolrow">
+    <button id="scope" aria-haspopup="dialog"></button>
+    <button id="details" class="tool" data-icon="Info" aria-label="聊天详情"></button>
+    <div id="timeline-tools">
+      <button id="dates" class="tool" data-icon="CalendarDays" aria-label="按日期定位"></button>
+      <button id="merge" class="tool" data-icon="Rows3" aria-label="消息合并方式"></button>
+      <button id="appearance" class="tool" data-icon="SlidersHorizontal" aria-label="调整媒体和文字大小"></button>
+      <button id="focus" class="tool" data-icon="Maximize" aria-label="专注浏览"></button>
+      <button id="show-index" class="tool" aria-label="媒体索引"></button>
+    </div>
+    <div id="types" role="group" aria-label="媒体类型"></div>
+    <div id="tools">
+      <button id="play" class="tool" data-icon="Play" aria-label="从当前画面开始放映"></button>
+      <button id="choose" class="tool" data-icon="CircleCheck" aria-label="多选收藏"></button>
+      <button id="filters" class="tool" data-icon="ListFilter" aria-label="筛选和排序" aria-haspopup="dialog"></button>
+      <button id="caption" class="tool" data-icon="Captions" aria-label="显示图片和视频说明"></button>
+      <button id="display" class="tool" data-icon="PanelsTopLeft" aria-label="调整布局和预览大小" aria-haspopup="dialog"></button>
+      <label class="scale"><input id="zoom" type="range" min="84" max="400" step="4" aria-label="媒体预览大小"></label>
+    </div>
+  </div>
+  <div id="timeline">
+    <section id="stream" tabindex="0" aria-label="聊天时间线"></section>
+    <div id="veil" hidden></div>
+    <aside id="rail" aria-label="媒体索引">
+      <header><h2>媒体索引</h2><span id="rail-count"></span>
+        <button id="rail-play" class="tool" data-icon="Play" aria-label="连续放映"></button>
+        <button id="rail-expand" class="tool" data-icon="GalleryThumbnails" aria-label="在媒体库中浏览"></button>
+        <button id="rail-close" class="tool" data-icon="X" aria-label="收起媒体索引"></button>
+      </header>
+      <div id="rail-tabs"></div>
+      <div id="rail-content"></div>
+    </aside>
+    <button id="unfocus" class="tool" data-icon="Minimize" aria-label="退出专注浏览"></button>
+  </div>
+  <main id="viewport" tabindex="-1">
+    <div id="status" role="status"></div>
+    <div id="wall"></div>
+    <div id="end"></div>
+  </main>
+  <div id="selection" hidden></div>
+  <button id="up" class="tool" data-icon="ArrowUp" aria-label="回到顶部" hidden></button>
+  <div id="notice" hidden><span role="status"></span><button data-icon="X" aria-label="关闭提示"></button></div>
+  <dialog id="popup"></dialog>
+  <dialog id="audio-sheet"></dialog>
+</div>
+<noscript>请启用 JavaScript 浏览媒体。</noscript>
 <script src="library-data.js"></script>
 <script src="assets/themes.js"></script>
 <script src="assets/theme-icons.js"></script>
-<script src="assets/tak-lightbox.js"></script>
+<script src="assets/media-source.js"></script>
+<script src="assets/media-favorites.js"></script>
+<script src="assets/cinema.js"></script>
+<script src="assets/reader-chat.js"></script>
+<script src="assets/reader-flow.js"></script>
 <script src="assets/reader.js"></script>
-<script src="assets/app.js?reader=1"></script>
 </body>
 </html>

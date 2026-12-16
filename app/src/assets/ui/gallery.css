@@ -62,10 +62,10 @@ body {
 }
 #gallery :is(button, a):active:not(:disabled) { transform: scale(.98) }
 #gallery button:disabled { opacity: .4; cursor: default }
-#gallery :focus-visible, .tak-global-lightbox :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+#gallery :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 #gallery :is(#viewport, .search input, select):focus { outline: none }
 #gallery :is(.search, .picker):focus-within { box-shadow: 0 0 0 2px var(--accent) }
-#gallery svg, [data-icon] { display: block; flex: none }
+#gallery svg, #gallery [data-icon] { display: block; flex: none }
 #gallery :is(.icon, .picker) {
   height: 36px;
   border-radius: 8px;
@@ -171,8 +171,8 @@ body {
 .chat-copy b { font-weight: 550 }
 
 /* Gallery controls */
-main { display: flex; min-height: 0; flex-direction: column }
-header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line) }
+#gallery main { display: flex; min-height: 0; flex-direction: column }
+#gallery header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line) }
 .titlebar, .toolbar, #kinds, #layout, .scale, #pages, #pager, #player, #toast {
   display: flex;
   align-items: center;
@@ -181,7 +181,7 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
 #toggle { margin-left: -8px }
 #heading { font-size: 19px; font-weight: 620; min-width: 36px; margin: 0; letter-spacing: -.015em }
 #identity { font-size: 12px; color: var(--muted); max-width: 25%; flex-shrink: 0 }
-#media-search { margin-left: auto; width: clamp(220px, 22vw, 320px); flex: none }
+#media-search { margin-left: auto; width: clamp(248px, 22vw, 320px); flex: none }
 #mode { margin-right: -8px }
 .toolbar { justify-content: space-between; gap: 8px; min-height: 48px }
 #kinds { gap: clamp(14px, 1.6vw, 26px) }
@@ -213,7 +213,14 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   transition: transform .18s;
 }
 #kinds button[aria-pressed="true"]::after { transform: scaleX(1) }
-#kinds button[data-kind="saved"][aria-pressed="true"] { color: var(--heart) }
+#kinds button[data-kind="saved"] { height: 32px; padding: 0 10px; border-radius: 10px; background: var(--raised) }
+#kinds button[data-kind="saved"]::after { display: none }
+#kinds button[data-kind="saved"]:hover { color: var(--heart); background: var(--hover) }
+#kinds button[data-kind="saved"][aria-pressed="true"] {
+  color: var(--heart);
+  background: color-mix(in srgb, var(--heart) 14%, var(--canvas));
+}
+#kinds button[data-kind="saved"][aria-pressed="true"] small { color: inherit }
 #kinds [aria-pressed="true"] svg { fill: currentColor }
 #layout { gap: 8px; margin-right: -8px }
 .scale { gap: 9px; color: var(--muted); height: 36px; position: relative; padding-left: 16px }
@@ -278,7 +285,7 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
 }
 .tile:is(:hover, :focus-within) .caption { opacity: 1 }
 .video .caption { padding-left: 92px }
-#tiles .heart, #tiles .jump, .duration {
+#tiles :is(.heart, .jump, .info), #tiles .duration {
   position: absolute;
   z-index: 2;
   display: flex;
@@ -291,12 +298,15 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   color: #fff;
   background: rgba(12,13,15,.6);
 }
-.heart { top: 7px; right: 7px }
-.jump { top: 7px; left: 7px }
-#tiles .tile:is(:hover, :focus-within) :is(.heart,.jump), #tiles .heart[aria-pressed="true"] { opacity: 1 }
+#tiles .heart { top: 7px; right: 7px }
+#tiles :is(.jump, .info) { top: 7px; left: 7px }
+#tiles :is(.audio,.file) :is(.info,.heart) { color: var(--muted); background: transparent }
+#tiles .tile:is(:hover, :focus-within) :is(.heart,.jump,.info), #tiles .heart[aria-pressed="true"], #tiles .info { opacity: 1 }
 #tiles .heart[aria-pressed="true"] svg { color: #ff949b; fill: currentColor }
 #tiles :is(.heart, .jump):hover { background: rgba(12,13,15,.9) }
-.duration {
+#tiles :is(.audio,.file) :is(.info,.heart):hover { color: var(--ink); background: var(--canvas) }
+#tiles :is(.audio,.file) .heart[aria-pressed="true"] svg { color: var(--heart) }
+#tiles .duration {
   opacity: 1;
   top: auto;
   left: 7px;
@@ -309,7 +319,7 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   font-size: 12px;
   font-weight: 550;
 }
-.duration svg { fill: currentColor; transform: translateX(1px) }
+#tiles .duration svg { fill: currentColor; transform: translateX(1px) }
 .fallback { display: grid; gap: 6px; justify-items: center; width: 100%; padding: 0 12%; color: var(--muted); text-align: center }
 .fallback b {
   display: -webkit-box;
@@ -413,18 +423,45 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   font-size: 13px;
   box-shadow: 0 8px 36px rgba(0,0,0,.2);
 }
-.tak-global-lightbox { color-scheme: dark; --accent: #efc382 }
-.tak-lb-shade { background: rgba(14,14,15,.88) }
-.tak-lb-filters button.active { color: #241e18; background: #efc382 }
-.tak-lb-jump {
-  background: transparent;
+/* A file's full name and caption stay available even in the smallest grid. */
+#details {
+  width: min(420px, 100% - 24px);
+  max-width: none;
+  max-height: none;
+  border-radius: 20px;
   border: 0;
-  color: #e2dfd9;
-  cursor: pointer;
-  font: inherit;
-  padding: 8px 0;
+  padding: 0;
+  color: var(--ink);
+  background: var(--side);
 }
-.tak-lb-jump:hover { color: #fff; text-decoration: underline }
+#details::backdrop { background: rgba(8,9,11,.55) }
+.details-body { display: flex; flex-direction: column; max-height: 85vh; max-height: 85dvh; padding: 14px 20px 20px }
+.details-heading, .details-actions, .details-actions > * { display: flex; align-items: center; gap: 8px; flex: none }
+#details-kind { color: var(--accent) }
+#details-title { margin: 0; font-size: 16px; font-weight: 600 }
+#details-close { margin: 0 -8px 0 auto }
+.details-scroll { overflow: auto; overscroll-behavior: contain; padding-block: 16px; overflow-wrap: anywhere }
+#details-name { display: block; font-weight: 550; line-height: 1.6 }
+#details-meta { margin: 6px 0 0; font-size: 12px; color: var(--muted) }
+#details-caption { margin: 16px 0 0; white-space: pre-wrap; line-height: 1.65 }
+.details-scroll p:empty { display: none }
+#gallery .details-actions > * {
+  font-size: 13px;
+  border-radius: 10px;
+  padding: 0 12px;
+  justify-content: center;
+  min-height: 40px;
+  background: var(--raised);
+}
+#gallery .details-actions > :hover { background: var(--hover) }
+#details-jump { margin-right: auto }
+#gallery #details-save { color: var(--canvas); background: var(--accent) }
+#gallery #details-save:hover { filter: brightness(1.1) }
+@media (max-width: 480px) {
+  #details { width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0 }
+  .details-body { padding: 12px 16px calc(16px + env(safe-area-inset-bottom)) }
+  #gallery .details-actions > * { padding: 0 10px; gap: 6px; min-height: 44px }
+}
 
 /* Compact controls leave space for the photos, including on touch devices. */
 @media (max-width: 1320px) {
@@ -456,8 +493,6 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
 @media (max-width: 760px) {
   #kinds { gap: 16px }
   #kinds [data-kind="saved"] span { display: none }
-  .tak-lb-counter { gap: 10px; bottom: 22px }
-  .tak-lb-counter a { display: none }
 }
 @media (max-width: 640px) {
   :root { --pad: 12px }
@@ -474,7 +509,7 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   .toolbar { flex-direction: column; gap: 0; align-items: stretch }
   #kinds { justify-content: space-between; gap: 4px }
   #kinds [data-kind="saved"] span { display: inline }
-  #kinds button { min-width: 38px; height: 38px; font-size: 13px }
+  #kinds button { min-width: 40px; height: 42px; font-size: 14px }
   #kinds button::after { bottom: 0 }
   #layout { margin: 0 -8px; gap: 8px; justify-content: space-between; height: 42px }
   #gallery #sorting { font-size: 12px }
@@ -498,24 +533,27 @@ header { padding: 0 var(--pad); flex: none; border-bottom: 1px solid var(--line)
   #gallery #top { display: none }
   #pages { gap: 0 }
   #page-count { padding-left: 4px }
-  .tak-lb-filters button { padding-inline: 8px }
 }
 @media (max-width: 359px) {
   #kinds [data-kind="saved"] span { display: none }
   #gallery #page { width: 36px }
 }
-@media (hover: none), (pointer: coarse) {
+@media (hover: none), (pointer: coarse), (max-width: 640px) {
   #gallery .icon { width: 40px; height: 40px }
-  #tiles .heart, #tiles :is(.audio,.file) .jump {
-    width: 36px;
-    height: 36px;
-    top: 2px;
+  #tiles .heart, #tiles .info {
+    width: 44px;
+    height: 44px;
+    top: 0;
     opacity: 1;
-    background: radial-gradient(circle,rgba(12,13,15,.52) 0 52%,transparent 55%);
+    background: radial-gradient(circle,rgba(12,13,15,.55) 0 44%,transparent 48%);
   }
-  #tiles .heart { right: 2px }
-  #tiles .jump { left: 2px }
+  #tiles .heart { right: 0 }
+  #tiles .info { left: 0 }
   #tiles :is(.image,.video) .jump, #tiles .caption { display: none }
+  #tiles .tile:is(.image,.video) .heart:hover {
+    background: radial-gradient(circle,rgba(12,13,15,.7) 0 44%,transparent 48%);
+  }
+  #tiles :is(.audio,.file) :is(.info,.heart):hover { color: var(--accent); background: transparent }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   .titlebar { height: 42px }

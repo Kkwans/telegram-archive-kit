@@ -46,7 +46,7 @@ func TestPublishedThemeRoutes(t *testing.T) {
 	defer site.Close()
 	all := map[string][]string{
 		"classic": {"/index.html"},
-		"reader":  {"/reader.html", "/assets/reader.css", "/assets/reader.js", "/assets/reader-chat.css", "/assets/reader-chat.js"},
+		"reader":  {"/reader.html", "/assets/reader.css", "/assets/reader.js", "/assets/reader-chat.css", "/assets/reader-chat.js", "/assets/reader-flow.js"},
 		"gallery": {"/gallery.html", "/assets/gallery.css", "/assets/gallery.js"},
 	}
 	for _, themes := range [][]string{{"classic"}, {"gallery", "classic", "reader"}, {"reader", "gallery"}, {"reader"}, {"gallery"}} {
@@ -70,6 +70,13 @@ func TestPublishedThemeRoutes(t *testing.T) {
 			for _, path := range paths {
 				get(t, site, path, code, "")
 			}
+		}
+		modern := http.StatusNotFound
+		if slices.Contains(themes, "reader") || slices.Contains(themes, "gallery") {
+			modern = http.StatusOK
+		}
+		for _, path := range []string{"/assets/cinema.js", "/assets/cinema.css", "/assets/media-source.js", "/assets/media-favorites.js"} {
+			get(t, site, path, modern, "")
 		}
 		for _, path := range []string{"/assets/app.js", "/assets/app.css", "/assets/theme-icons.js", "/assets/tak-bridge.js"} {
 			get(t, site, path, 200, "")

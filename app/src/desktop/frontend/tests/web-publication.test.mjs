@@ -107,12 +107,12 @@ test("legacy configuration starts one new theme and keeps the existing network, 
   assert.equal(theme("经典版").checked, true);
   assert.equal(theme("经典版").disabled, true);
   assert.equal(document.querySelector(".publish-footer"), null);
-  await click(theme("澄阅"));
+  await click(theme("映序"));
   await click(theme("经典版"));
-  assert.equal(theme("澄阅").disabled, true);
+  assert.equal(theme("映序").disabled, true);
   await click("启动部署");
   assert.deepEqual(requests.at(-1), { method: "webPublishStart", params: { ...original, themes: ["reader"] } });
-  assert.equal(button("默认 · 澄阅").getAttribute("aria-pressed"), "true");
+  assert.equal(button("默认 · 映序").getAttribute("aria-pressed"), "true");
   assert.equal(document.querySelector(".publish-footer"), null);
 });
 
@@ -121,7 +121,7 @@ test("root, fixed theme links, clipboard, browser and QR use the same IPv4 and I
   assert.deepEqual(addresses(), endpoints.map((entry) => entry.url));
   await click(document.querySelector(".publish-address"));
   assert.deepEqual(requests.at(-1), { method: "webPublishOpen", params: { url: endpoints[0].url } });
-  for (const [name, file] of [["经典版", "index.html"], ["澄阅", "reader.html"], ["拾光", "gallery.html"]]) {
+  for (const [name, file] of [["经典版", "index.html"], ["映序", "reader.html"], ["拾光", "gallery.html"]]) {
     await click(name);
     await poll();
     assert.deepEqual(addresses(), endpoints.map((entry) => entry.url + file));
@@ -134,7 +134,7 @@ test("root, fixed theme links, clipboard, browser and QR use the same IPv4 and I
     assert.equal(document.querySelector("dialog[open] code").textContent, endpoints[1].url + file);
     await click("关闭二维码");
   }
-  await click("默认 · 澄阅");
+  await click("默认 · 映序");
   assert.deepEqual(addresses(), endpoints.map((entry) => entry.url));
   assert.equal(document.querySelector(".publish-footer"), null);
 });
@@ -159,10 +159,10 @@ test("choosing the original default again clears the draft and locked controls p
 test("overview drafts survive polling and saving network settings, then apply together without stale links", async (t) => {
   const config = { ...original, themes: ["reader", "classic"] };
   const { requests, poll } = await mount(t, { config });
-  await click("澄阅");
+  await click("映序");
   await click(theme("拾光"));
   await click("将拾光设为默认入口");
-  await click(theme("澄阅"));
+  await click(theme("映序"));
   await click(document.querySelectorAll('input[name="publish-scope"]')[1]);
   await click(chat.name);
   await poll();
@@ -194,16 +194,16 @@ test("an apply error, stopping and restoring leave the saved configuration intac
   const { notices, requests } = await mount(t, {
     intercept: ({ method }) => method === "webPublishSave" && { ok: true, json: async () => ({ ok: false, error: "保存失败" }) },
   });
-  await click(theme("澄阅"));
+  await click(theme("映序"));
   await click("应用设置");
   assert.equal(notices.at(-1), "保存失败");
-  assert.equal(theme("澄阅").checked, true);
-  assert.doesNotMatch(document.querySelector(".publish-address-themes").textContent, /澄阅/);
+  assert.equal(theme("映序").checked, true);
+  assert.doesNotMatch(document.querySelector(".publish-address-themes").textContent, /映序/);
   await click("停止部署");
   assert.deepEqual(requests.at(-1), { method: "webPublishStop" });
-  assert.equal(theme("澄阅").checked, true);
+  assert.equal(theme("映序").checked, true);
   await click("恢复设置");
-  assert.equal(theme("澄阅").checked, false);
+  assert.equal(theme("映序").checked, false);
   assert.equal(document.querySelector(".publish-footer"), null);
 });
 

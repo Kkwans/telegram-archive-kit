@@ -45,15 +45,20 @@
     return Number(size.toFixed(1)) + ' ' + ['B','KB','MB','GB','TB'][i];
   }
 
-  const lib = window.__TAK_LIBRARY__;
+  const lib = window.__TAK_LIBRARY__, favorites = window.TAKFavorites, media = window.TAKMediaSource;
   const themes = new Set(Array.isArray(window.__TAK_THEMES__) ? window.__TAK_THEMES__ : ['gallery']);
   const routes = { classic:'index.html', reader:'reader.html', gallery:'gallery.html' };
   const types = { all:'全部', image:'图片', video:'视频', audio:'音频', file:'文件' };
   const pageSize = 120;
   const isNarrow = matchMedia('(max-width: 900px)');
+  const smallGrid = matchMedia('(max-width: 640px)');
+  const sizeKey = () => smallGrid.matches ? 'size-mobile' : 'size';
+  function restoreGridSize() {
+    size.value = read(sizeKey()) || (smallGrid.matches ? Math.floor((innerWidth-44)/3) : size.defaultValue);
+  }
   const sidebar = $('#sidebar'), main = $('main'), viewport = $('#viewport'), tiles = $('#tiles');
   const query = $('#query'), chatQuery = $('#chat-query'), sort = $('#sort'), size = $('#size');
-  const audio = $('audio'), pager = $('#pager'), pageInput = $('#page');
+  const audio = $('#player audio'), pager = $('#pager'), pageInput = $('#page'), details = $('#details');
   const display = chat => chat.display_name || chat.name || chat.slug;
   const validSegment = part => typeof part === 'string' && part && !/[\\/\0]/.test(part) && part !== '.' && part !== '..';
   const chats = Array.isArray(lib?.chats) ? lib.chats.filter(c => validSegment(c?.slug)) : [];
@@ -63,14 +68,11 @@
   const identity = c => nameCounts.get(display(c)) > 1 ? (c.id ? 'ID ' + c.id : c.slug) : '';
   const state = {
     chat: null, request: 0, raw: [], view: [], page: 1, filter:'all', starred:false,
-    favorites: new Set(), savedCount:0, playing: null, ready:false, searchTimer:0,
+    playing:null, ready:false, searchTimer:0,
     collapsed: read('sidebar') === 'closed', drawer:false, folded:new Set(),
   };
   const root = new URL('.', location.href).pathname;
-  const favoriteKey = () => 'favorites-' + JSON.stringify([root, state.chat.slug, state.chat.id || '']);
-  const favoriteID = m => JSON.stringify([m.id, m.path]);
-  const starred = m => state.favorites.has(favoriteID(m));
-  const unsaved = new Map();
+  const starred = m => favorites.has(state.chat, m);
   let toastTimer;
   function notify(message) {
     const toast = $('#toast');
@@ -80,17 +82,7 @@
     toastTimer = setTimeout(() => { toast.hidden = true }, 2600);
   }
 
-  // Workspace paths are raw slash-separated names. Only an offline archive can
-  // reference a Telegram Desktop export outside its workspace via file://.
-  function mediaPath(path) {
-    if (typeof path !== 'string' || !path) return '';
-    if (/^file:\/\//i.test(path) && location.protocol === 'file:') {
-      try { return new URL(path).href } catch { return '' }
-    }
-    const parts = path.split('/');
-    if (!parts.every(validSegment)) return '';
-    return 'chats/' + encodeURIComponent(state.chat.slug) + '/' + parts.map(encodeURIComponent).join('/');
-  }
+  const mediaPath = path => media.url(state.chat, path);
   function chatHash(chat) {
     return chat ? '#chat=' + encodeURIComponent(chat.slug) : '';
   }
@@ -146,71 +138,9 @@
     $('#chats').innerHTML = html || `<p>${chats.length ? '没有匹配的聊天' : '暂无聊天'}</p>`;
   }
 
-  // Each data script assigns a fixed global. Associate its synchronous write
-  // with the executing element so overlapping requests cannot exchange payloads.
-  const scripts = new WeakMap();
-  for (const key of ['__TAK_MEDIA__','__TAK_CHAT_DATA__','__TAK_ARCHIVE__','ARCHIVE','__TAK_SEARCH__']) {
-    Object.defineProperty(window, key, {
-      configurable:true,
-      set(value) {
-        const entry = scripts.get(document.currentScript);
-        if (entry) entry[key] = value;
-      }
-    });
-  }
-  function loadData(slug, file) {
-    return new Promise(resolve => {
-      const node = document.createElement('script'), data = Object.create(null);
-      scripts.set(node, data);
-      const timer = setTimeout(() => finish(false), 45000);
-      function finish(ok) {
-        clearTimeout(timer);
-        scripts.delete(node);
-        node.onload = node.onerror = null;
-        node.remove();
-        resolve(ok ? data : {});
-      }
-      node.src = 'chats/' + encodeURIComponent(slug) + '/data/' + file + '.js';
-      node.onload = () => finish(true);
-      node.onerror = () => finish(false);
-      document.head.append(node);
-    });
-  }
-  async function loadMedia(chat, request) {
-    const current = await loadData(chat.slug, 'media-index');
-    if (request !== state.request) return;
-    if (Array.isArray(current.__TAK_MEDIA__)) return current.__TAK_MEDIA__;
-    const legacy = await loadData(chat.slug, 'archive-data');
-    if (request !== state.request) return;
-    const archive = legacy.__TAK_CHAT_DATA__ || legacy.__TAK_ARCHIVE__ || legacy.ARCHIVE;
-    if (!Array.isArray(archive?.messages)) return;
-    const pages = new Map();
-    if (chat.pages !== 1 && archive.messages.some(m => m?.media?.length && !m.page && !m.page_number)) {
-      const search = await loadData(chat.slug, 'search-index');
-      if (request !== state.request) return;
-      if (Array.isArray(search.__TAK_SEARCH__)) {
-        for (const m of search.__TAK_SEARCH__) if (m?.Page) pages.set(String(m.ID), m.Page);
-      }
-    }
-    const rows = [];
-    for (const m of archive.messages) {
-      if (m?.type === 'service' || !Array.isArray(m?.media)) continue;
-      const page = m.page || m.page_number || pages.get(String(m.id));
-      for (const item of m.media) rows.push({...item, id:m.id, page, ts:m.ts || m.date_unixtime});
-    }
-    return rows;
-  }
-  function normalize(row) {
-    if (!mediaPath(row?.path)) return null;
-    const kind = String(row.kind || '').toLowerCase();
-    const id = String(row.id ?? '');
-    const name = String(row.name || row.path.split('/').pop());
-    return {
-      id, name, kind: ['image','video','audio'].includes(kind) ? kind : 'file',
-      path: row.path, thumb: row.thumb, search:name.toLowerCase() + ' ' + id.toLowerCase(),
-      ts: Number(row.ts) || 0, page: Math.max(1, Math.trunc(Number(row.page)) || 1),
-      size: Math.max(0, Number(row.size) || 0), dur: Math.max(0, Number(row.dur || row.duration) || 0)
-    };
+  // The data source caches unsorted rows. Keep the gallery's sort and search local.
+  function searchable(row) {
+    return {...row, search:[row.name, row.id, row.caption].join(' ').toLowerCase()};
   }
 
   function notice(symbol, title, hint, action = '', text = '') {
@@ -222,10 +152,11 @@
   }
   async function selectChat(chat) {
     if (!chat) return;
+    if (details.open) details.close();
+    const request = ++state.request;
     window.TAKLightbox?.close();
     clearTimeout(state.searchTimer);
     closePlayer();
-    const request = ++state.request;
     Object.assign(state, {chat, raw:[], view:[], filter:'all', starred:false, ready:false, page:1});
     query.value = '';
     $('#heading').textContent = display(chat);
@@ -235,8 +166,6 @@
     document.title = display(chat) + ' · 拾光';
     try { history.replaceState(null, '', chatHash(chat)) } catch { location.hash = chatHash(chat) }
     write('last-' + root, chat.slug);
-    const key = favoriteKey();
-    try { state.favorites = unsaved.get(key) || new Set(JSON.parse(read(key)) || []) } catch { state.favorites = new Set() }
     for (const button of document.querySelectorAll('[data-chat]')) {
       button.setAttribute('aria-current', String(chats[button.dataset.chat] === chat));
     }
@@ -247,11 +176,9 @@
     query.disabled = true;
     showCounts();
     try {
-      const rows = await loadMedia(chat, request);
+      const rows = await media.load(chat);
       if (request !== state.request) return;
-      if (!rows) throw Error('Index unavailable');
-      state.raw = rows.map(normalize).filter(Boolean);
-      if (rows.length && !state.raw.length) throw Error('Invalid index');
+      state.raw = rows.map(searchable);
       state.ready = true;
       query.disabled = false;
       sortMedia();
@@ -286,30 +213,53 @@
       button.disabled = !state.ready;
       button.setAttribute('aria-pressed', String(kind === 'saved' ? state.starred : state.filter === kind));
       button.querySelector('small').textContent = state.ready ? fmt(counts[kind]) : '';
-      button.title = kind === 'saved' ? (state.starred ? '显示所有项目' : '仅显示这个聊天的本地收藏') :
+      button.title = kind === 'saved' ? (state.starred ? '取消收藏筛选' : '只看当前分类的本地收藏') :
         types[kind] + (state.ready ? ' · ' + fmt(counts[kind]) + ' 项' : '');
+      if (kind === 'saved') button.setAttribute('aria-label', button.title);
     }
   }
   function filterMedia(keepPage = false) {
     clearTimeout(state.searchTimer);
     if (!state.ready) return;
     const q = query.value.trim().toLowerCase();
+    const hasFavorites = favorites.count(state.chat) > 0;
     const counts = {all:0, image:0, video:0, audio:0, file:0, saved:0};
     state.view = state.raw.filter(m => {
       if (q && !m.search.includes(q) && q !== '#' + m.id) return false;
-      const favorite = state.favorites.size && starred(m);
-      if (favorite) counts.saved++;
+      const inCategory = state.filter === 'all' || m.kind === state.filter;
+      const favorite = hasFavorites && (inCategory || state.starred) && starred(m);
+      if (favorite && inCategory) counts.saved++;
       if (state.starred && !favorite) return false;
       counts.all++;
       counts[m.kind]++;
-      return state.filter === 'all' || m.kind === state.filter;
+      return inCategory;
     });
-    state.savedCount = counts.saved;
     showCounts(counts);
     renderPage(keepPage ? state.page : 1, keepPage);
   }
   function description(m) {
-    return [m.name, moment(m.ts), m.id && '消息 #' + m.id, duration(m.dur), bytes(m.size)].filter(Boolean).join(' · ');
+    return [m.name, metadata(m), m.caption].filter(Boolean).join('\n');
+  }
+  function metadata(m) {
+    return [bytes(m.size), duration(m.dur), moment(m.ts), m.id && '消息 #' + m.id].filter(Boolean).join(' · ');
+  }
+  function showDetails(m) {
+    const isAudio = m.kind === 'audio';
+    $('#details-kind').innerHTML = icon(isAudio ? 'Music' : 'File', 20);
+    $('#details-title').textContent = types[m.kind] + '详情';
+    $('#details-name').textContent = m.name;
+    $('#details-meta').textContent = metadata(m);
+    $('#details-caption').textContent = m.caption;
+    const jump = $('#details-jump');
+    jump.hidden = !m.id;
+    jump.href = original(m.page, m.id);
+    label(jump, '在新标签页查看原消息 #' + m.id);
+    $('#details-play').hidden = !isAudio;
+    $('#details-play').onclick = () => { details.close(); openItem(m) };
+    $('#details-save').href = mediaPath(m.path);
+    $('#details-save').download = m.name;
+    details.showModal();
+    $('.details-scroll').scrollTop = 0;
   }
   function fallback(m, broken = false) {
     const symbol = broken ? 'ImageOff' : {video:'Video', image:'Image', audio:'Music', file:'File'}[m.kind];
@@ -331,10 +281,11 @@
         ${thumb ? `<img loading="lazy" decoding="async" alt="" src="${esc(thumb)}">` : fallback(m)}
         ${video ? `<span class="duration">${icon('Play',12)}${duration(m.dur)}</span>` : ''}
         ${file ? `<span class="file-action">${icon('Download',15)}下载</span>` : ''}
-        ${thumb ? `<span class="caption" dir="auto">${esc(m.name)}</span>` : ''}
+        ${thumb ? `<span class="caption" dir="auto">${esc(m.caption || m.name)}</span>` : ''}
       </${element}>
       <button class="heart" title="${favorite}" aria-label="${favorite}" aria-pressed="${starred(m)}">${icon('Heart',16)}</button>
-      ${m.id ? `<a class="jump" href="${esc(original(m.page, m.id))}" target="_blank" rel="noopener"
+      ${file || m.kind === 'audio' ? `<button class="info" aria-haspopup="dialog" title="查看${types[m.kind]}详情" aria-label="查看${types[m.kind]}详情 ${esc(m.name)}">${icon('Info',16)}</button>`
+        : m.id ? `<a class="jump" href="${esc(original(m.page, m.id))}" target="_blank" rel="noopener"
         title="在新标签页查看原消息 #${esc(m.id)}" aria-label="查看原消息 #${esc(m.id)}">${icon('MessageSquare',16)}</a>` : ''}
     </article>`;
   }
@@ -347,7 +298,7 @@
     if (!n) {
       if (state.starred && !query.value.trim() && state.filter === 'all') {
         notice('Heart', '还没有收藏', '点击媒体上的爱心，收藏会保存在当前浏览器。', 'reset', '浏览全部媒体');
-      } else notice('Search', '没有匹配的媒体', '试试其他文件名、消息 ID 或媒体类型。', 'reset', '清除筛选');
+      } else notice('Search', '没有匹配的媒体', '试试其他说明、文件名、消息 ID 或媒体类型。', 'reset', '清除筛选');
       return;
     }
     $('#notice').replaceChildren();
@@ -369,25 +320,30 @@
     $('#top').hidden = viewport.scrollTop < 300;
   }
 
-  function toggleFavorite(m, button) {
-    const saved = !starred(m);
-    if (saved) state.favorites.add(favoriteID(m));
-    else state.favorites.delete(favoriteID(m));
-    const key = favoriteKey();
-    const persisted = write(key, JSON.stringify([...state.favorites]));
-    if (persisted) unsaved.delete(key);
-    else unsaved.set(key, state.favorites);
-    notify((saved ? '已收藏' : '已取消收藏') + (persisted ? '' : '，仅在本次浏览有效'));
+  function syncFavorites(slug) {
+    if (!state.ready || (slug && slug !== state.chat.slug)) return;
     if (state.starred) {
-      const index = Number(button.closest('[data-item]').dataset.item);
+      const active = document.activeElement.closest('#tiles [data-item]');
+      const index = active?.dataset.item;
+      const control = active && document.activeElement.matches('.heart') ? '.heart' : '.open';
       filterMedia(true);
-      (tiles.querySelector(`[data-item="${index}"] .heart`) || tiles.querySelector('.tile:last-child .heart') || $('#kinds [data-kind="saved"]')).focus({preventScroll:true});
-    } else {
+      if (active) {
+        (tiles.querySelector(`[data-item="${index}"] ${control}`) || tiles.querySelector('.tile:last-child ' + control)
+          || $('#kinds [data-kind="saved"]')).focus({preventScroll:true});
+      }
+      return;
+    }
+    // Leave the wall and its decoded images in place on ordinary heart taps.
+    for (const button of tiles.querySelectorAll('.heart')) {
+      const m = state.view[button.closest('[data-item]').dataset.item];
+      const saved = starred(m);
+      if (button.getAttribute('aria-pressed') === String(saved)) continue;
       label(button, favoriteLabel(m));
       button.setAttribute('aria-pressed', String(saved));
-      state.savedCount += saved ? 1 : -1;
-      $('#kinds [data-kind="saved"] small').textContent = fmt(state.savedCount);
     }
+    let count = 0;
+    if (favorites.count(state.chat)) for (const m of state.view) if (starred(m)) count++;
+    $('#kinds [data-kind="saved"] small').textContent = fmt(count);
   }
   function closePlayer() {
     state.playing = null;
@@ -419,18 +375,40 @@
       return;
     }
     audio.pause();
-    const visuals = state.view.filter(item => item.kind === 'image' || item.kind === 'video');
-    const index = visuals.indexOf(m);
-    // TAKLightbox caps its input at 10,000. Keep the selected item near the
-    // center, even when it belongs to a much later page of a large archive.
-    const start = Math.max(0, Math.min(index - 5000, visuals.length - 10000));
-    const items = visuals.slice(start, start + 10000).map(item => ({
-      type:item.kind, src:mediaPath(item.path), thumb:mediaPath(item.thumb) || (item.kind === 'image' ? mediaPath(item.path) : ''),
-      page:item.page, msgId:item.id
-    }));
-    window.TAKLightbox.open(items, index - start, {
-      onJump:item => window.open(original(item.page, item.msgId), '_blank', 'noopener')
+    const {chat, request} = state;
+    const items = [];
+    let index = 0;
+    state.view.forEach((row, position) => {
+      if (row.kind !== 'image' && row.kind !== 'video') return;
+      if (row === m) index = items.length;
+      const src = mediaPath(row.path);
+      items.push({
+        type:row.kind, src, thumb:mediaPath(row.thumb) || (row.kind === 'image' ? src : ''),
+        page:row.page, msgId:row.id, name:row.name, caption:row.caption, ts:row.ts,
+        size:row.size, dur:row.dur, source:display(chat), row, position
+      });
     });
+    let current = items[index];
+    window.TAKLightbox.open(items, index, {
+      onJump:item => window.open(original(item.page, item.msgId), '_blank', 'noopener'),
+      isFavorite:item => favorites.has(chat, item.row),
+      onFavorite:item => favorites.toggle(chat, item.row),
+      onChange:item => { current = item },
+      onClose() {
+        if (request !== state.request) return;
+        if (!state.view.length) return $('#kinds [data-kind="saved"]').focus();
+        const found = state.view.indexOf(current.row);
+        focusTile(found < 0 ? Math.min(current.position, state.view.length - 1) : found);
+      }
+    });
+  }
+  function focusTile(index) {
+    if (index < 0 || index >= state.view.length) return;
+    const page = Math.floor(index / pageSize) + 1;
+    if (page !== state.page) renderPage(page);
+    const button = tiles.querySelector(`[data-item="${index}"] .open`);
+    button?.focus({preventScroll:true});
+    button?.scrollIntoView({block:'nearest'});
   }
   function fitMode(contain) {
     tiles.classList.toggle('contain', contain);
@@ -490,6 +468,7 @@
   }
 
   function bind() {
+    favorites.subscribe(syncFavorites);
     $('#themes').onchange = e => {
       const target = routes[e.target.value];
       e.target.value = 'gallery';
@@ -539,17 +518,21 @@
       if (!scaleAnchor?.isConnected) scaleAnchor = visibleTile();
       resizeKeeping(scaleAnchor, scaleGrid);
     };
-    size.onchange = () => { scaleAnchor = null; write('size', size.value) };
+    size.onchange = () => { scaleAnchor = null; write(sizeKey(), size.value) };
+    smallGrid.addEventListener('change', () => {
+      scaleAnchor = null;
+      resizeKeeping(visibleTile(), () => { restoreGridSize(); scaleGrid() });
+    });
     $('#kinds').onclick = e => {
       const kind = e.target.closest('[data-kind]')?.dataset.kind;
-      if (!kind || !state.ready) return;
+      if (!kind || !state.ready || kind === state.filter) return;
       if (kind === 'saved') state.starred = !state.starred;
       else state.filter = kind;
       filterMedia();
     };
     $('#notice').onclick = e => {
       const action = e.target.closest('[data-action]')?.dataset.action;
-      if (action === 'retry') selectChat(state.chat);
+      if (action === 'retry') { media.invalidate(state.chat); selectChat(state.chat) }
       if (action === 'reload') location.reload();
       if (action === 'reset') {
         query.value = '';
@@ -563,10 +546,14 @@
       const item = e.target.closest('[data-item]');
       if (!item) return;
       const m = state.view[item.dataset.item];
-      const button = e.target.closest('.heart');
-      if (button) toggleFavorite(m, button);
-      if (e.target.closest('.open')) openItem(m);
+      if (e.target.closest('.heart')) {
+        const saved = favorites.toggle(state.chat, m);
+        notify((saved ? '已收藏' : '已取消收藏') + (favorites.persisted() ? '' : '，仅在本次浏览有效'));
+      } else if (e.target.closest('.info')) showDetails(m);
+      else if (e.target.closest('.open')) openItem(m);
     };
+    $('#details-close').onclick = () => details.close();
+    details.onclick = e => { if (e.target === details) details.close() };
     tiles.onkeydown = e => {
       if (!e.target.matches('.open') || e.ctrlKey || e.metaKey || e.altKey) return;
       const columns = getComputedStyle(tiles).gridTemplateColumns.split(' ').length;
@@ -574,7 +561,7 @@
       if (!delta) return;
       e.preventDefault();
       const index = Number(e.target.closest('[data-item]').dataset.item);
-      tiles.querySelector('[data-item="' + (index + delta) + '"] .open')?.focus();
+      focusTile(index + delta);
     };
     tiles.addEventListener('error', e => {
       const image = e.target;
@@ -598,11 +585,7 @@
     $('#toast button').onclick = () => { $('#toast').hidden = true };
     window.addEventListener('hashchange', selectFromURL);
     document.addEventListener('keydown', e => {
-      if (window.TAKLightbox?.isOpen()) {
-        if (e.key === 'Tab') trapTab(e, $('.tak-global-lightbox'));
-        return;
-      }
-      if (e.isComposing || e.defaultPrevented) return;
+      if (window.TAKLightbox?.isOpen() || details.open || e.isComposing || e.defaultPrevented) return;
       if (state.drawer) {
         if (e.key === 'Escape') showDrawer(false);
         if (e.key === 'Tab') trapTab(e, sidebar);
@@ -624,7 +607,7 @@
   for (const el of document.querySelectorAll('[data-icon]')) {
     el.innerHTML = icon(el.dataset.icon, Number(el.dataset.size) || 18);
   }
-  for (const [id, name] of Object.entries({classic:'经典版', reader:'澄阅', gallery:'拾光'})) {
+  for (const [id, name] of Object.entries({classic:'经典版', reader:'映序', gallery:'拾光'})) {
     if (themes.has(id)) $('#themes').add(new Option(name, id, id === 'gallery', id === 'gallery'));
   }
   $('#edition').hidden = $('#themes').options.length < 2;
@@ -633,7 +616,7 @@
   ).join('') + `<button data-kind="saved" aria-label="仅显示本地收藏">${icon('Heart',16)}<span>收藏</span><small></small></button>`;
   const preferredSort = read('sort');
   if ([...sort.options].some(option => option.value === preferredSort)) sort.value = preferredSort;
-  size.value = read('size') || (innerWidth <= 640 ? Math.floor((innerWidth - 44) / 3) : size.value);
+  restoreGridSize();
   colorMode(read('mode') === 'light');
   fitMode(read('fit') === 'contain');
   scaleGrid();

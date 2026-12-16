@@ -11,6 +11,13 @@ const keys = `
   FolderOpen MessageCircle ArrowRight MoreHorizontal Clock3 ArrowUpRight PanelLeftOpen
   Menu Info Home ExternalLink Settings2 Archive AlignLeft CircleHelp CalendarRange Hash
   ArrowDownWideNarrow ArrowUpNarrowWide ArrowLeft Monitor Smartphone ChevronsRight
+  PanelRightClose PanelRightOpen Timer Focus Wallpaper
+  GalleryVerticalEnd CircleCheck PanelsTopLeft Captions ListFilter MessagesSquare History LayoutDashboard
+  ChevronUp Pause ZoomIn ZoomOut RotateCw Scan Film Ellipsis GalleryHorizontalEnd LoaderCircle
+  Rows2 Grid2X2 Grid3X3 GalleryThumbnails Columns3 Shuffle SquareCheck CalendarClock
+  ArrowDownNarrowWide ArrowUpWideNarrow ArrowDownAZ ArrowDownZA TextSearch Clapperboard
+  BookOpenText PlayCircle XCircle SunMedium CloudOff FileText CheckCircle2 CheckSquare Plus Minus List
+  ArrowRightLeft CirclePlay PanelTopOpen Calendar FolderClosed Clock
   RotateCcw ScanLine SquareStack FolderPlus Star CheckCheck SquareArrowOutUpRight
 `.trim().split(/\s+/);
 const icons = Object.fromEntries(keys.map(name => {

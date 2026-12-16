@@ -1,594 +1,361 @@
-/* Loaded after the bundled chat theme only when reader=1. */
-html.tak-reader {
-  color-scheme: light;
-  --bg-color: #f6f6f2;
-  --bg-gradient: var(--bg-color);
-  --card-bg: #fff;
-  --card-bg-hover: #eef5f1;
-  --text-primary: #1b302f;
-  --text-secondary: #4e615f;
-  --text-muted: #677a77;
-  --primary-color: #087962;
-  --primary-dark: #055e4f;
-  --primary-light: #a3c9bc;
-  --primary-gradient: var(--primary-color);
-  --border-color: #dde4df;
-  --border-color-hover: #cedbd4;
-  --wash: #e4f2eb;
-  --quiet: #f3f6f4;
-  --panel-shadow: 0 14px 50px rgba(23,45,37,.15);
-  --reader-size: 208px;
-  --reader-font: 16px;
-  --reader-fit: cover;
-  --tak-fab: 42px;
-  --tak-fab-edge: 16px;
-  --tak-fab-gap: 8px;
-  --step: calc(var(--tak-fab) + var(--tak-fab-gap));
-  --edge: max(18px, env(safe-area-inset-bottom));
-  --font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  background: var(--bg-color);
-  scrollbar-color: var(--border-color-hover) transparent;
-  scrollbar-width: thin;
+/* 映序 • The host owns the column width, gutters and reader preferences. */
+.timeline-block {
+  --tl-size:var(--reader-size, 300px);
+  --tl-gap:4px;
+  --tl-heart:#e52d5e;
+  --tl-icon-bg:rgba(15,22,38,.56);
+  display:flow-root;
+  min-width:0;
+  color:var(--fg);
+  font-size:var(--reader-font, 15px);
+  font-variant-numeric:tabular-nums;
+  overflow-wrap:anywhere;
+  text-size-adjust:100%;
+  -webkit-text-size-adjust:100%;
+  container:tl-column / inline-size;
 }
-html.tak-reader[data-reader-mode="dark"] {
-  color-scheme: dark;
-  --bg-color: #111b1b;
-  --card-bg: #192625;
-  --card-bg-hover: #273a35;
-  --text-primary: #ecf3ef;
-  --text-secondary: #c3d4cd;
-  --text-muted: #9cb2ac;
-  --primary-color: #72dbba;
-  --primary-dark: #a7ecd6;
-  --primary-light: #437264;
-  --border-color: #2c423d;
-  --border-color-hover: #435c54;
-  --quiet: #23322f;
-  --wash: #203f36;
-  --panel-shadow: 0 14px 50px rgba(0,0,0,.3);
+html[data-mode="dark"] .timeline-block {
+  --tl-heart:#ff6993;
+  --tl-icon-bg:rgba(8,12,25,.65);
 }
-.tak-reader body {
-  font-family: var(--font-family);
-  color: var(--text-primary);
-  background: var(--bg-color);
-  font-variant-numeric: tabular-nums;
-  text-size-adjust: 100%;
-  -webkit-text-size-adjust: 100%;
+.timeline-block :where(article,section,header,div,button,a) { box-sizing:border-box }
+.timeline-block [data-msg], .timeline-block [data-date] { scroll-margin-block:40px 20px }
+.timeline-block button {
+  appearance:none;
+  margin:0;
+  padding:0;
+  background:transparent;
+  color:inherit;
+  border:0;
+  font:inherit;
+  text-align:inherit;
+  cursor:pointer;
+  touch-action:manipulation;
 }
-.tak-reader :is(button, input) { font-family: var(--font-family) }
-.tak-reader ::selection { background: var(--primary-light); color: var(--text-primary) }
-.tak-reader ::-webkit-scrollbar-thumb { background: var(--border-color-hover); border-radius: 6px }
-.tak-reader ::-webkit-scrollbar-track { background: transparent }
-.tak-reader :is(a, button, [role="button"]):focus-visible {
-  outline: 2px solid var(--primary-color) !important;
-  outline-offset: 2px;
+.timeline-block :is(a,button):focus-visible {
+  outline:2px solid var(--accent);
+  outline-offset:2px;
 }
-.tak-reader .page-loading-overlay,
-.tak-reader .page_header :is(.bg-dots,.decoration-left,.decoration-right),
-.tak-reader :is(.page_header, .page_header .text, .message.default, .history a)::before,
-.tak-reader :is(.page_header, .page_header .text, .message.default, a)::after { display: none !important }
-html.tak-reader body .page_wrap {
-  opacity: 1;
-  max-width: 972px;
-  padding: 12px 72px 36px !important;
+.timeline-block .tl-icon {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex-shrink:0;
+  pointer-events:none;
 }
-.tak-reader .page_header {
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  padding: 24px 0 16px;
-  margin: 0;
-  transform: none;
-}
-.tak-reader .page_header .text {
-  color: var(--text-primary);
-  -webkit-text-fill-color: currentColor;
-  text-shadow: none;
-  background: none;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: 0;
-  line-height: 1.45;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.tak-reader .page_body { padding: 0 }
-.tak-reader .reader-empty { margin: 18vh auto; text-align: center; color: var(--text-muted); font-size: 14px }
+.timeline-block .tl-icon svg { display:block; flex:none }
 
-/* A dated section, followed by its entries. Preserve the original display
-   values since the merge pass hides individual members of each album. */
-.tak-reader .history > .message.service {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 24px 0 14px;
-  text-align: left;
-  contain-intrinsic-size: auto 26px;
+/* Dates divide the feed. No surrounding boxes or repeated sender columns. */
+.timeline-block .tl-day {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  padding:18px 0 8px;
+  font-size:12px;
+  line-height:20px;
+  color:var(--muted);
 }
-.tak-reader .history > .message.service:first-child { margin-top: 10px }
-.tak-reader .history > .message.service::before,
-.tak-reader .history .service :is(.date-line-left,.date-line-right) { display: none !important }
-.tak-reader .history > .message.service::after {
-  position: static;
-  flex: 1;
-  width: auto;
-  background: var(--border-color-hover);
-  animation: none !important;
+.timeline-block .tl-day:first-child { padding-top:12px }
+.timeline-block .tl-day::before, .timeline-block .tl-day::after {
+  content:"";
+  flex:1;
+  height:1px;
+  margin-inline:4px;
+  background:var(--line);
 }
-.tak-reader .history > .message.service .body {
-  flex: none;
-  max-width: 100%;
-  padding: 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  border: 0;
-  border-radius: 0;
-  transform: none;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  overflow-wrap: anywhere;
+.timeline-block .tl-day time { font-weight:600; letter-spacing:.01em }
+.timeline-block .tl-run { margin:0; padding:9px 0 11px }
+.timeline-block .tl-run + .tl-run { border-top:1px solid color-mix(in srgb, var(--line) 64%, transparent) }
+.timeline-block .tl-byline {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin:0 0 4px;
+  line-height:20px;
 }
-.tak-reader .message.service time {
-  font-size: 15px;
-  color: var(--text-primary);
-  font-weight: 620;
-  letter-spacing: .015em;
+.timeline-block .tl-avatar {
+  display:grid;
+  place-items:center;
+  flex:none;
+  width:22px;
+  height:22px;
+  line-height:1;
+  border-radius:50%;
+  font-size:12px;
+  font-weight:650;
+  background:var(--accent-soft);
+  color:var(--accent);
 }
-.tak-reader .message.service time + span { margin-left: 12px; color: var(--text-muted); font-size: 12px }
-.tak-reader .history > .message.default {
-  margin: 0 0 12px;
-  gap: 14px;
-  padding: 20px 24px;
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: var(--card-bg);
-  box-shadow: none;
-  transform: none;
-  animation: none;
-  transition: border-color .18s;
-  will-change: auto;
-  overflow-wrap: anywhere;
-  contain-intrinsic-size: auto 166px;
+.timeline-block .tl-name {
+  min-width:0;
+  color:var(--accent);
+  font-weight:620;
+  font-size:clamp(13px, .91em, 16px);
 }
-.tak-reader .history > .message.default:hover { border-color: var(--border-color-hover) }
-.tak-reader .history > .message.default > .userpic_wrap { flex: 0 0 36px !important }
-.tak-reader .userpic_wrap .userpic {
-  width: 36px !important;
-  height: 36px !important;
-  background: var(--wash);
-  color: var(--primary-color) !important;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: none;
-}
-.tak-reader .userpic_wrap .userpic :is(.initials, .Initials) { color: inherit !important; text-shadow: none }
-.tak-reader .history .from_name {
-  display: block;
-  margin: 0;
-  padding: 0;
-  font-size: 14px;
-  line-height: 22px;
-  font-weight: 620;
-  color: var(--primary-color);
-  background: none;
-  -webkit-text-fill-color: currentColor;
-}
-.tak-reader .history .date {
-  background: none;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 22px;
-  font-weight: 400;
-  padding: 0;
-  margin: 0 0 0 12px;
-}
-.tak-reader .history .text {
-  margin-top: 6px;
-  font-size: var(--reader-font);
-  line-height: 1.82;
-  word-break: normal;
-  overflow-wrap: anywhere;
-}
-.tak-reader .history .media_wrap:not(:empty) ~ .text { margin-top: 10px }
-.tak-reader .history .text :is(pre,code) {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  color: var(--text-primary);
-  background: var(--quiet);
-  font-size: .9em;
-  border: 0;
-}
-.tak-reader .history .text pre { overflow: auto; padding: 14px; margin: 8px 0; border-radius: 8px }
-.tak-reader .history .text code { padding: 2px 5px }
-.tak-reader .history :is(blockquote,.reply_to,.forwarded) {
-  color: var(--text-secondary);
-  border: 0;
-  border-left: 3px solid var(--primary-light);
-  border-image: none;
-  font-style: normal;
-  padding: 7px 12px;
-  margin: 8px 0 0;
-  background: var(--quiet);
-  border-radius: 0 7px 7px 0;
-}
-.tak-reader .history :is(.reply_to,.forwarded .from_name) { color: var(--text-secondary); font-size: 13px }
-.tak-reader .history :is(.text a:not(.link-preview-content),.reply_to a,.hashtag-link) {
-  color: var(--primary-color);
-  margin: 0;
-  padding: 0;
-  border: 0;
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--primary-light);
-  text-underline-offset: 3px;
-}
-.tak-reader .history :is(.text a:not(.link-preview-content),.reply_to a,.hashtag-link):hover {
-  background: transparent;
-  color: var(--primary-dark);
-  text-decoration-color: currentColor;
-}
-.tak-reader .history .spoiler { cursor: pointer; border-radius: 4px }
-.tak-reader .history .spoiler[aria-expanded="false"] { color: transparent; background: var(--border-color-hover); user-select: none }
-.tak-reader .history .link-preview-card.loaded .link-preview-content {
-  background: var(--quiet) !important;
-  border: 1px solid var(--border-color) !important;
-  border-radius: 10px;
-  box-shadow: none;
-  transform: none;
-}
-.tak-reader .history .link-preview-info { background: transparent; padding: 12px 16px !important }
-.tak-reader .history .link-preview-title { color: var(--text-primary); font-size: 15px }
-.tak-reader .history :is(.link-preview-description,.link-preview-url,.tak-meta) { color: var(--text-muted); font-size: 12px }
-.tak-reader .history .tak-reactions span { background: var(--quiet); border-color: var(--border-color); color: var(--text-secondary) }
-.tak-reader .history .tak-media-missing { font-size: 13px; border-color: var(--border-color-hover); color: var(--text-secondary); background: var(--quiet) }
+.timeline-block .tl-time { flex:none; font-size:12px; color:var(--muted) }
+.timeline-block .tl-run > .tl-time { display:block; line-height:16px; margin:8px 0 2px }
+.timeline-block .tl-post { position:relative; min-width:0; margin:0 }
+.timeline-block .tl-post + .tl-post { margin-top:5px }
+.timeline-block .tl-anchor { position:absolute; display:block; width:1px; height:1px }
+.timeline-block .tl-service:not(:empty) { text-align:center; margin:8px 0; color:var(--muted); font-size:13px }
 
-/* A fixed basis rather than fractional tracks makes every slider increment
-   visible on individual photos and on albums, including wrapped rows. */
-.tak-reader .history .media_wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; clear: both }
-.tak-reader .history .media_wrap:empty { display: none }
-.tak-reader .history .media_wrap > :is(.photo_wrap,.video_file_wrap) {
-  flex: none;
-  width: min(100%, var(--reader-size));
-  height: auto;
-  aspect-ratio: 1;
-  border-radius: 9px;
-  background: var(--quiet);
-  box-shadow: none;
-  transform: none;
-  transition: opacity .18s;
-  container-type: inline-size;
+/* Exact track widths make continuous slider changes visible even within a
+   wrapped album. Only an individual preview takes twice the chosen width. */
+.timeline-block .tl-grid {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-start;
+  gap:var(--tl-gap);
+  margin:7px 0 0;
+  width:100%;
 }
-.tak-reader .history .media_wrap > :is(.photo_wrap,.video_file_wrap):hover { opacity: .9 }
-/* A caption and a single photo share the reading column. The media keeps the
-   exact selected size, and a long passage can continue below the photograph. */
-@media (min-width: 920px) {
-  .tak-reader .history .media_wrap:has(> :is(.photo_wrap,.video_file_wrap):only-child):has(~ .text) {
-    float: right;
-    width: var(--reader-size);
-    margin: 10px 0 4px 22px;
-  }
-  .tak-reader .history .media_wrap:has(> :is(.photo_wrap,.video_file_wrap):only-child):not(:has(~ .text)) {
-    margin-inline: auto;
-    width: min(100%, var(--reader-size));
-  }
+.timeline-block .tl-tile {
+  position:relative;
+  isolation:isolate;
+  flex:none;
+  width:min(var(--tl-size), calc((100% - var(--tl-gap)) / 2));
+  min-width:0;
+  overflow:hidden;
+  border-radius:8px;
+  background:var(--subtle);
+  aspect-ratio:1;
+  container:tl-photo / inline-size;
 }
-.tak-reader .history .media_wrap img {
-  position: absolute;
-  inset: 0;
-  width: 100% !important;
-  height: 100% !important;
-  object-fit: var(--reader-fit) !important;
-  color: var(--text-muted);
-  font-size: 12px;
+.timeline-block .tl-video { --tl-ratio:16/9; background:#172038 }
+.timeline-block .tl-tile:only-child {
+  width:min(100%, calc(2 * var(--tl-size)));
+  aspect-ratio:var(--tl-ratio, 4/3);
+  min-height:96px;
+  max-height:min(max(240px, 81svh), calc(2.8 * var(--tl-size)));
+  border-radius:12px;
 }
-.tak-reader .history .tak-video-poster { background: var(--quiet) }
-.tak-reader .history .tak-play-overlay span {
-  width: 40px;
-  height: 40px;
-  font-size: 16px;
-  padding-left: 3px;
-  border: 1px solid rgba(255,255,255,.55) !important;
-  box-shadow: none !important;
-  background: rgba(9,27,23,.58) !important;
+/* Three items fit a compact mosaic instead of leaving a blank fourth cell. */
+.timeline-block .tl-grid:has(> :nth-child(3):last-child) {
+  display:grid;
+  width:min(100%, calc(2 * var(--tl-size) + var(--tl-gap)));
+  grid-template:repeat(2, minmax(0, 1fr)) / minmax(0, 3fr) minmax(0, 2fr);
+  aspect-ratio:1.45;
+  align-items:stretch;
 }
-.tak-reader .history .tak-video .tak-video-name {
-  padding: 5px 8px;
-  background: rgba(7,18,16,.65) !important;
-  border: 0 !important;
-  border-radius: 6px !important;
-  box-shadow: none !important;
-  backdrop-filter: none !important;
+.timeline-block .tl-grid:has(> :nth-child(3):last-child) .tl-tile { width:auto; aspect-ratio:auto; min-height:0 }
+.timeline-block .tl-grid:has(> :nth-child(3):last-child) .tl-tile:first-child { grid-row:1/3 }
+.timeline-block .tl-open {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  display:grid;
+  place-items:center;
+  overflow:hidden;
+  border-radius:inherit;
+  cursor:zoom-in;
+  color:var(--muted);
+  font-size:12px;
 }
-@container (max-width: 150px) {
-  .tak-reader .history .tak-video .tak-video-name { display: none !important }
-  .tak-reader .history .tak-play-overlay span { width: 32px !important; height: 32px !important; font-size: 13px !important }
+.timeline-block .tl-video .tl-open { cursor:pointer }
+.timeline-block .tl-open :is(img,video) {
+  position:absolute;
+  inset:0;
+  display:block;
+  width:100%;
+  height:100%;
+  object-fit:var(--reader-fit, contain);
+  pointer-events:none;
+  transition:filter .18s;
+  color:transparent;
 }
-.tak-reader .history :is(.tak-file-row,.tak-file-card) {
-  width: fit-content;
-  max-width: min(100%,560px);
-  margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
-  background: var(--quiet);
-  border-radius: 10px;
-  box-shadow: none;
-  transform: none;
+.timeline-block .tl-open:focus-visible::after {
+  content:"";
+  position:absolute;
+  inset:2px;
+  border-radius:inherit;
+  box-shadow:inset 0 0 0 2px var(--surface), inset 0 0 0 5px var(--accent);
 }
-.tak-reader .history :is(.tak-file-row,.tak-file-card):hover { border-color: var(--primary-light) }
-.tak-reader .history :is(.tak-file-row-icon,.tak-file-icon) {
-  color: var(--primary-color);
-  background: var(--wash);
-  border-radius: 7px;
-  box-shadow: none;
-  max-width: 72px;
-  overflow: hidden;
+.timeline-block .tl-play, .timeline-block .tl-heart, .timeline-block .tl-duration {
+  position:absolute;
+  display:grid;
+  place-items:center;
+  color:#fff;
+  background:var(--tl-icon-bg);
+  border-radius:50%;
+  transition:background-color .18s, color .18s, transform .18s;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.21);
 }
-.tak-reader .history .tak-file-row-btn { border-radius: 7px; background: #087962; box-shadow: none; font-size: 13px }
-.tak-reader .history :is(.tak-file-row-copy,.tak-file-card) small { color: var(--text-muted); font-size: 12px }
+.timeline-block .tl-play {
+  width:46px;
+  height:46px;
+  top:50%;
+  left:50%;
+  translate:-50% -50%;
+  padding-inline-start:2px;
+  pointer-events:none;
+}
+.timeline-block .tl-play svg { fill:currentColor; stroke-width:1.4 }
+.timeline-block .tl-duration {
+  bottom:8px;
+  left:8px;
+  padding:2px 6px;
+  font-size:12px;
+  line-height:17px;
+  font-weight:560;
+  letter-spacing:.02em;
+  border-radius:5px;
+  box-shadow:none;
+}
+.timeline-block .tl-duration:empty { display:none }
+.timeline-block .tl-heart {
+  top:8px;
+  right:8px;
+  width:34px;
+  height:34px;
+  z-index:1;
+}
+.timeline-block .tl-heart[aria-pressed="true"] {
+  color:var(--tl-heart);
+  background:var(--surface);
+  box-shadow:0 1px 5px rgba(10,19,42,.15);
+}
+.timeline-block .tl-heart[aria-pressed="true"] svg { fill:currentColor }
+.timeline-block .tl-heart:focus-visible { outline-color:#fff; box-shadow:0 0 0 2px var(--accent) }
+.timeline-block .tl-heart:active, .timeline-block .tl-open:active .tl-play { transform:scale(.94) }
+.timeline-block .tl-unavailable, .timeline-block .tl-missing {
+  display:flex;
+  gap:6px;
+  align-items:center;
+  font-size:12px;
+  color:var(--muted);
+}
+.timeline-block .tl-unavailable { flex-direction:column; padding:16px; text-align:center }
+.timeline-block .tl-missing { padding:6px 0 }
 
-/* Keep the pagers and fixed-position picker portals wired by tak-bridge. */
-html.tak-reader .tak-pagination {
-  width: 100% !important;
-  max-width: none !important;
-  margin: 0 auto !important;
-  padding: 12px 0 !important;
-  background: transparent !important;
-  box-shadow: none !important;
-  border: 0 !important;
-  border-radius: 0 !important;
-  backdrop-filter: none !important;
+/* Captions and text-only messages share the same rhythm and readable measure. */
+.timeline-block .tl-text {
+  margin:0;
+  white-space:pre-wrap;
+  line-height:1.56;
+  word-break:normal;
+  text-wrap:pretty;
+  overflow-wrap:anywhere;
 }
-html.tak-reader .tak-pagination-top { border-bottom: 1px solid var(--border-color) !important }
-html.tak-reader .tak-pagination-bottom { border-top: 1px solid var(--border-color) !important }
-.tak-reader .tak-pagination .tak-page-title { color: var(--text-primary) !important; font-weight: 600 !important }
-.tak-reader .tak-pagination :is(.tak-page-count,.tak-page-count-mobile) { color: var(--text-muted) !important; font-size: 12px !important }
-html.tak-reader .tak-pagination :is(.pagination-wrap > *, .tak-page-picker) {
-  min-height: 36px !important;
-  color: var(--text-secondary) !important;
-  border: 1px solid var(--border-color) !important;
-  border-radius: 8px !important;
-  background: var(--card-bg) !important;
-  font-size: 13px !important;
-  font-weight: 500 !important;
-  text-decoration: none !important;
-  box-shadow: none !important;
-  transform: none !important;
+.timeline-block :is(.tl-grid,.tl-files) + .tl-text { margin-top:7px }
+.timeline-block .tl-text + .tl-text { margin-top:4px }
+.timeline-block .tl-text :is(a,.tl-tag) {
+  display:inline;
+  color:var(--accent);
+  font-weight:500;
+  white-space:inherit;
+  overflow-wrap:anywhere;
+  text-decoration:underline;
+  text-underline-offset:3px;
+  text-decoration-color:color-mix(in srgb, currentColor 35%, transparent);
 }
-html.tak-reader .tak-pagination :is(a.pagination:hover, .tak-page-picker:hover, .tak-page-picker[aria-expanded="true"]) {
-  color: var(--primary-color) !important;
-  border-color: var(--primary-light) !important;
-  background: var(--wash) !important;
+.timeline-block .tl-text .tl-tag { text-decoration:none }
+.timeline-block .tl-text :is(code,pre) {
+  font: .92em/1.55 "Cascadia Code", Consolas, monospace;
+  background:var(--subtle);
+  border-radius:4px;
 }
-.tak-reader .tak-pagination .tak-page-disabled { opacity: .55 }
-html.tak-reader .tak-pagination .tak-page-picker :is(span,svg) { color: inherit !important; font-size: inherit !important }
-html.tak-reader .tak-page-options.tak-page-portal {
-  background: var(--card-bg) !important;
-  border: 1px solid var(--border-color) !important;
-  border-radius: 12px !important;
-  box-shadow: var(--panel-shadow) !important;
-  scrollbar-color: var(--border-color-hover) transparent;
+.timeline-block .tl-text code { padding:1px 4px }
+.timeline-block .tl-text pre {
+  padding:10px 12px;
+  margin:6px 0;
+  overflow:auto;
+  white-space:pre;
+  border-radius:8px;
 }
-.tak-reader .tak-page-options.tak-page-portal a { color: var(--text-secondary) !important; border-radius: 6px !important }
-.tak-reader .tak-page-options.tak-page-portal a:is(:hover,:focus-visible,[aria-selected=true]) {
-  color: var(--primary-color) !important;
-  background: var(--wash) !important;
-  outline-offset: -2px;
+.timeline-block .tl-spoiler {
+  display:inline;
+  border-radius:4px;
+  white-space:inherit;
+  word-break:inherit;
+  overflow-wrap:anywhere;
+  background:var(--subtle);
 }
+.timeline-block .tl-spoiler[aria-expanded="false"] {
+  color:transparent;
+  user-select:none;
+  background:color-mix(in srgb, var(--muted) 32%, var(--surface));
+}
+.timeline-block .tl-text blockquote, .timeline-block .tl-reply {
+  display:block;
+  margin:5px 0;
+  padding:6px 10px;
+  border-left:3px solid var(--accent);
+  border-radius:3px 8px 8px 3px;
+  background:var(--subtle);
+}
+.timeline-block .tl-reply {
+  display:flex;
+  align-items:baseline;
+  gap:8px;
+  max-width:100%;
+  font-size:13px;
+  line-height:18px;
+  transition:background-color .18s;
+}
+.timeline-block .tl-reply strong { flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--accent); font-weight:600; max-width:50% }
+.timeline-block .tl-reply strong:only-child { max-width:100% }
+.timeline-block .tl-reply span { color:var(--muted); min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.timeline-block .tl-forward, .timeline-block .tl-stats {
+  display:flex;
+  gap:5px;
+  color:var(--muted);
+  font-size:12px;
+  line-height:18px;
+  align-items:center;
+}
+.timeline-block .tl-forward { margin:3px 0 }
+.timeline-block .tl-stats { flex-wrap:wrap; gap:4px 9px; margin-top:5px }
+.timeline-block .tl-reaction { background:var(--subtle); padding:2px 7px; border-radius:12px; color:var(--fg) }
+.timeline-block .tl-files { display:grid; gap:4px; margin:6px 0; max-width:480px }
+.timeline-block .tl-file {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  min-width:0;
+  padding:10px 12px;
+  background:var(--subtle);
+  border-radius:9px;
+  color:var(--accent);
+  text-decoration:none;
+  transition:background-color .18s;
+}
+.timeline-block .tl-file > span:nth-child(2) { flex:1; min-width:0; display:grid; gap:2px }
+.timeline-block .tl-file strong { font-size:14px; font-weight:550; color:var(--fg) }
+.timeline-block .tl-file small { color:var(--muted); font-size:12px }
 
-/* Shared navigation rail. A fixed slot for each command keeps the rest
-   stationary when a scroll direction is unavailable. */
-html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn) {
-  width: var(--tak-fab) !important;
-  height: var(--tak-fab) !important;
-  min-width: var(--tak-fab) !important;
-  min-height: var(--tak-fab) !important;
-  color: var(--text-secondary) !important;
-  background: var(--card-bg) !important;
-  border: 1px solid var(--border-color) !important;
-  border-radius: 13px !important;
-  box-shadow: 0 2px 8px rgba(20,45,35,.045) !important;
-  transform: none !important;
-  backdrop-filter: none !important;
-  transition: background-color .18s, border-color .18s, opacity .18s !important;
-}
-html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn):hover,
-html.tak-reader :is(#date-navigation,#category-navigation).active :is(.date-nav-toggle,.category-nav-toggle) {
-  border-color: var(--primary-light) !important;
-  background: var(--wash) !important;
-  color: var(--primary-color) !important;
-}
-.tak-reader :is(.date-nav-toggle,.category-nav-toggle)::before,
-.tak-reader :is(.date-nav-toggle,.category-nav-toggle)::after { content: none !important }
-html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn) svg {
-  width: 19px !important;
-  height: 19px !important;
-  flex: none !important;
-  stroke-width: 1.8 !important;
-}
-html.tak-reader body #date-navigation { bottom: var(--edge) !important }
-html.tak-reader body #category-navigation,
-html.tak-reader .tak-embedded.tak-has-mobile-focus #category-navigation { bottom: calc(var(--edge) + var(--step)) !important }
-html.tak-reader body .tak-search-trigger:not(.tak-focus-trigger) { bottom: calc(var(--edge) + 2 * var(--step)) !important }
-html.tak-reader body .scroll-buttons {
-  top: auto !important;
-  bottom: calc(var(--edge) + 3 * var(--step) + 10px) !important;
-  transform: none !important;
-}
-
-/* Search, date and tag panels */
-.tak-reader .tak-search-modal, .tak-reader #category-navigation .category-nav-overlay { background: rgba(10,25,20,.24) }
-html.tak-reader :is(.tak-search-panel,#category-navigation .category-nav-modal,#date-navigation .date-nav-content) {
-  border-radius: 16px !important;
-  border: 1px solid var(--border-color) !important;
-  background: var(--card-bg) !important;
-  backdrop-filter: none !important;
-  box-shadow: var(--panel-shadow) !important;
-}
-.tak-reader .tak-search-panel, .tak-reader #category-navigation .category-nav-modal { max-width: 800px !important }
-.tak-reader .tak-search-head, .tak-reader #date-navigation .date-nav-header,
-.tak-reader #category-navigation :is(.category-modal-header,.category-messages-header,.category-messages-header-bg) {
-  background: var(--card-bg) !important;
-  border-bottom: 1px solid var(--border-color);
-  color: var(--text-primary) !important;
-  box-shadow: none;
-  border-radius: 15px 15px 0 0 !important;
-}
-.tak-reader .tak-search-head > svg { stroke: var(--primary-color); filter: none }
-.tak-reader .tak-search-head input { color: var(--text-primary); font-size: 16px !important }
-.tak-reader .tak-search-head input::placeholder { color: var(--text-muted) }
-.tak-reader .tak-search-head button, .tak-reader #category-navigation button {
-  color: var(--text-secondary);
-  border: none;
-  background: var(--quiet);
-  transform: none;
-  border-radius: 9px;
-}
-.tak-reader .tak-search-head button:hover, .tak-reader #category-navigation button:hover {
-  color: var(--primary-color);
-  background: var(--wash);
-}
-.tak-reader .tak-search-empty, .tak-reader #category-navigation .category-empty { color: var(--text-secondary) }
-.tak-reader #category-navigation :is(.category-empty strong,.category-title,.category-modal-title) { color: var(--text-primary) }
-.tak-reader #category-navigation .category-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
-.tak-reader #category-navigation :is(.category-messages-header-content,.category-item) { min-width: 0 }
-.tak-reader #category-navigation .category-messages-body { background: var(--card-bg) !important }
-.tak-reader #category-navigation .category-item {
-  max-width: 100%;
-  border-radius: 9px;
-  background: var(--quiet);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  box-shadow: none;
-}
-.tak-reader #category-navigation .category-name { color: inherit; word-break: break-word }
-.tak-reader #date-navigation .date-nav-content { width: min(340px, calc(100vw - 28px)); max-height: min(78dvh, 680px) }
-.tak-reader #date-navigation .date-list { max-height: min(calc(78dvh - 66px),614px) }
-.tak-reader #date-navigation .year-header {
-  background: var(--quiet);
-  border: 0;
-  border-radius: 8px;
-  color: var(--text-primary);
-  box-shadow: none;
-  transform: none;
-}
-.tak-reader #date-navigation .year-header::before { content: none }
-.tak-reader #date-navigation :is(.year-title,.year-toggle,.date-item-title) { color: var(--text-primary) }
-.tak-reader #date-navigation .date-item-preview { color: var(--text-secondary) }
-.tak-reader #date-navigation .date-item,
-.tak-reader :is(.tak-search-results,#category-navigation) .category-message-item {
-  padding: 12px;
-  margin-bottom: 4px;
-  border: 0;
-  border-radius: 10px;
-  color: var(--text-primary);
-  background: transparent;
-  box-shadow: none;
-  transform: none;
-}
-.tak-reader #date-navigation .date-item:hover,
-.tak-reader #category-navigation .category-item:hover,
-.tak-reader :is(.tak-search-results,#category-navigation) .category-message-item:is(:hover,:focus-visible,.tak-keyboard-selected) {
-  background: var(--card-bg-hover) !important;
-  box-shadow: none !important;
-  transform: none;
-}
-.tak-reader .tak-search-result .meta { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere }
-.tak-reader :is(.tak-search-results,#category-navigation) .category-message-preview {
-  color: var(--text-primary);
-  transform: none;
-  font-size: 14px;
-}
-.tak-reader :is(.tak-search-results,#category-navigation) .category-message-image {
-  border: 0;
-  border-radius: 8px;
-  background: var(--quiet);
-  box-shadow: none;
-  overflow: hidden;
-  transform: none;
-}
-.tak-reader #date-navigation .date-item-count, .tak-reader #category-navigation :is(.category-count,.highlight-tag) {
-  background: var(--wash);
-  color: var(--primary-color);
-}
-.tak-reader .history .message.service.locating .body, .tak-reader #date-navigation .date-item.locating {
-  animation: reader-pulse 1.35s ease !important;
-}
-.tak-reader .history .message.service.locating :is(time,span) { color: var(--primary-color) }
-@keyframes reader-pulse {
-  25%,75% { background: var(--wash); box-shadow: 0 0 0 4px var(--wash) }
-}
-/* The bundled navigator uses this animation name for its cleanup callback. */
-@keyframes messageLocatingPulse {
-  25%,75% { background: var(--card-bg-hover); border-color: var(--primary-light); box-shadow: inset 3px 0 var(--primary-color) }
-}
-
-/* On phones and short screens the controls move below the text column. */
-@media (max-width: 760px), (max-height: 360px) {
-  html.tak-reader {
-    --tak-fab: 40px;
-    --tak-fab-gap: clamp(5px,1.8vw,12px);
-    --edge: calc(10px + env(safe-area-inset-bottom));
-    --tak-fab-edge: calc((100vw - 4 * var(--step) - var(--tak-fab)) / 2);
+@media (hover:hover) {
+  .timeline-block .tl-open:hover :is(img,video) { filter:brightness(.94) }
+  .timeline-block .tl-open:hover .tl-play, .timeline-block .tl-heart:not([aria-pressed="true"]):hover {
+    background:rgba(9,16,32,.81);
   }
-  html.tak-reader.tak-embed-root {
-    --tak-fab-edge: calc((100vw - 5 * var(--step) - var(--tak-fab)) / 2);
-  }
-  /* Under the five/six actions, above the scrolling text. Native panels and
-     the viewer retain their existing higher stacking levels. */
-  html.tak-reader body::after {
-    content: '';
-    position: fixed;
-    inset: auto 0 0;
-    z-index: 9000;
-    height: calc(var(--edge) + var(--tak-fab) + 10px);
-    background: var(--card-bg);
-    border-top: 1px solid var(--border-color);
-  }
-  html.tak-reader { scroll-padding-bottom: calc(70px + env(safe-area-inset-bottom)) }
-  html.tak-reader body .page_wrap { padding: 4px 12px calc(76px + env(safe-area-inset-bottom)) !important }
-  html.tak-reader body #date-navigation { right: var(--tak-fab-edge) !important }
-  html.tak-reader body #category-navigation,
-  html.tak-reader .tak-embedded.tak-has-mobile-focus #category-navigation {
-    bottom: var(--edge) !important;
-    right: calc(var(--tak-fab-edge) + var(--step)) !important;
-  }
-  html.tak-reader body .tak-search-trigger:not(.tak-focus-trigger) {
-    bottom: var(--edge) !important;
-    right: calc(var(--tak-fab-edge) + 2 * var(--step)) !important;
-  }
-  html.tak-reader body .scroll-buttons {
-    bottom: var(--edge) !important;
-    right: calc(var(--tak-fab-edge) + 3 * var(--step)) !important;
-    width: calc(var(--tak-fab) + var(--step)) !important;
-    height: var(--tak-fab) !important;
-    display: flex !important;
-    flex-direction: row !important;
-  }
-  html.tak-reader body .scroll-buttons .scroll-btn[data-tak-unavailable="true"] {
-    opacity: .38 !important;
-    visibility: visible !important;
-  }
-  html.tak-reader body.tak-embedded .tak-focus-trigger {
-    top: auto !important;
-    right: calc(var(--tak-fab-edge) + 5 * var(--step)) !important;
-    bottom: var(--edge) !important;
-  }
-  .tak-reader #date-navigation .date-nav-content {
-    right: clamp(calc(14px - var(--tak-fab-edge)), calc(100vw - 354px - var(--tak-fab-edge)), 0px) !important;
-  }
-  .tak-reader .history > .message.default { gap: 0; padding: 14px 16px; margin-bottom: 8px; border-radius: 12px }
-  .tak-reader .history > .message.service { margin: 20px 0 12px }
-  .tak-reader .history .media_wrap { gap: 4px; margin-top: 10px }
-  .tak-reader .history .from_name { font-size: 14px }
-  .tak-reader .history .text { line-height: 1.75 }
-  html.tak-reader .tak-pagination :is(.pagination-wrap > *, .tak-page-picker) { font-size: 12px !important }
-  .tak-reader .history :is(.tak-file-row,.tak-file-card) { max-width: 100%; gap: 8px; padding: 8px }
+  .timeline-block .tl-heart:hover { transform:scale(1.06) }
+  .timeline-block .tl-text :is(a,.tl-tag):hover { text-decoration:underline; text-decoration-color:currentColor }
+  .timeline-block :is(.tl-reply,.tl-file):hover { background:var(--accent-soft) }
 }
-@media (prefers-reduced-motion: reduce) {
-  .tak-reader :is(.message,.message .body,.tak-search-panel,.date-nav-content,.category-nav-modal,.category-item) {
-    transition: none !important;
-    animation-duration: .01ms !important;
-  }
-  .tak-reader .history .message.message-locating { border-color: var(--primary-light); background: var(--wash) }
+@media (pointer:coarse) {
+  .timeline-block .tl-heart { width:40px; height:40px }
+}
+@container tl-column (width < 480px) {
+  .timeline-block .tl-grid { --tl-gap:3px }
+  .timeline-block .tl-day { padding:12px 0 4px }
+  .timeline-block .tl-tile:only-child { border-radius:10px }
+  .timeline-block .tl-byline { gap:6px }
+}
+@container tl-photo (width < 180px) {
+  .timeline-block .tl-heart { top:5px; right:5px; width:30px; height:30px }
+  .timeline-block .tl-heart svg { width:16px; height:16px }
+  .timeline-block .tl-play { width:34px; height:34px }
+  .timeline-block .tl-play svg { width:17px; height:17px }
+  .timeline-block .tl-duration { bottom:4px; left:4px; font-size:11px; line-height:14px; padding:2px 4px }
+}
+@container tl-photo (width < 110px) {
+  .timeline-block .tl-heart { top:3px; right:3px; width:26px; height:26px }
+  .timeline-block .tl-play { width:28px; height:28px }
+  .timeline-block .tl-unavailable { font-size:0; gap:0 }
+}
+@media (prefers-reduced-motion:reduce) {
+  .timeline-block :is(.tl-heart,.tl-play,.tl-file,.tl-reply,.tl-open img,.tl-open video) { transition:none }
 }

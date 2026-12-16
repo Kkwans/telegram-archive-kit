@@ -12,7 +12,7 @@ var webThemes = map[string]struct {
 	assets []string
 }{
 	"classic": {page: "index.html"},
-	"reader":  {page: "reader.html", assets: []string{"reader.css", "reader.js", "reader-chat.css", "reader-chat.js"}},
+	"reader":  {page: "reader.html", assets: []string{"reader.css", "reader.js", "reader-chat.css", "reader-chat.js", "reader-flow.js"}},
 	"gallery": {page: "gallery.html", assets: []string{"gallery.css", "gallery.js"}},
 }
 
@@ -66,6 +66,11 @@ func routesForThemes(themes []string) themeRoutes {
 	for _, name := range names {
 		theme := webThemes[name]
 		files["/"+theme.page] = theme.page
+		if name == "reader" || name == "gallery" {
+			for _, file := range []string{"media-source.js", "media-favorites.js", "cinema.css", "cinema.js"} {
+				files["/assets/"+file] = file
+			}
+		}
 		for _, file := range theme.assets {
 			files["/assets/"+file] = file
 		}
