@@ -125,6 +125,8 @@ type TaskDTO struct {
 	ElapsedMs           int64              `json:"elapsedMs,omitempty"`
 	Concurrent          int                `json:"concurrent,omitempty"`
 	Threads             int                `json:"threads,omitempty"`
+	StallTimeoutSeconds int                `json:"stallTimeoutSeconds,omitempty"`
+	TransferAdjustment  string             `json:"transferAdjustment,omitempty"`
 	StartedAt           int64              `json:"startedAt"`
 	FinishedAt          int64              `json:"finishedAt,omitempty"`
 	Error               string             `json:"error,omitempty"`
@@ -316,6 +318,15 @@ func (t *backgroundTask) setMediaStats(images, videos, audio, files int) {
 		t.dto.Files = files
 	}
 	t.mu.Unlock()
+}
+
+// Capture settings at start/resume. History must not inherit later changes
+// from the settings page. The engine can still report adjusted concurrency.
+func (t *backgroundTask) setTransferConfig(s Settings) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dto.Concurrent, t.dto.Threads = s.Concurrent, s.Threads
+	t.dto.StallTimeoutSeconds, t.dto.TransferAdjustment = s.StallTimeoutSeconds, s.TransferAdjustment
 }
 
 func (t *backgroundTask) setTotalBytes(total int64) {
@@ -572,8 +583,12 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 	t.dto.Done = s.Done
 	t.dto.Total = s.Total
 	t.dto.ETAMs = s.ETAMs
-	t.dto.Concurrent = s.Concurrent
-	t.dto.Threads = s.Threads
+	if s.Concurrent > 0 {
+		t.dto.Concurrent = s.Concurrent
+	}
+	if s.Threads > 0 {
+		t.dto.Threads = s.Threads
+	}
 	// Keep preserved paused active rows visible across initial "正在连接 / 准备下载"
 	// frames until live download workers publish fresh active rows (or finish).
 	if len(s.Active) > 0 || s.State == "已完成" || s.State == "正在下载" || len(t.active) == 0 {
@@ -1605,12 +1620,6 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 				}
 			}
 		}
-		if d.Concurrent <= 0 {
-			d.Concurrent = f.a.Settings.Concurrent
-		}
-		if d.Threads <= 0 {
-			d.Threads = f.a.Settings.Threads
-		}
 		return d, nil
 	}
 	f.taskMu.Unlock()
@@ -2166,6 +2175,7 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 			f.mu.Unlock()
 		}()
 		t.setBatch(items)
+		t.setTransferConfig(a.Settings)
 		t.setDownloadPlan(planTotal, planBytes, planImages, planVideos, planAudio, planFiles)
 		t.fileProgress(0, len(targets))
 		failures := 0

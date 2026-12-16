@@ -356,6 +356,8 @@ export interface TaskInfo {
   elapsedMs?: number;
   concurrent?: number;
   threads?: number;
+  stallTimeoutSeconds?: number;
+  transferAdjustment?: string;
   startedAt: number;
   finishedAt?: number;
   error?: string;

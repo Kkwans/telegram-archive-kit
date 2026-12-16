@@ -38,6 +38,27 @@ func TestBackgroundTaskLifecycle(t *testing.T) {
 	}
 }
 
+func TestTaskDetailKeepsRecordedDownloadConfig(t *testing.T) {
+	f := &Facade{a: &App{ConfigDir: t.TempDir(), Settings: defaultSettings()}}
+	task := f.createTask("sync-plan", "计划同步", "测试")
+	task.setTransferConfig(Settings{Concurrent: 3, Threads: 6, StallTimeoutSeconds: 90, TransferAdjustment: "decrease"})
+	task.updateDownload(DownloadSnapshot{Concurrent: 2})
+	task.pause()
+	legacy := f.createTask("sync", "下载聊天", "旧任务")
+	legacy.finish(nil)
+	f.saveTasks()
+	reloaded := &Facade{a: f.a}
+	reloaded.loadTasks()
+	got, err := reloaded.TaskDetail(task.snapshot().ID)
+	if err != nil || got.Concurrent != 2 || got.Threads != 6 || got.StallTimeoutSeconds != 90 || got.TransferAdjustment != "decrease" {
+		t.Fatalf("task settings after reload: %+v, %v", got, err)
+	}
+	old, err := reloaded.TaskDetail(legacy.snapshot().ID)
+	if err != nil || old.Concurrent != 0 || old.Threads != 0 || old.StallTimeoutSeconds != 0 || old.TransferAdjustment != "" {
+		t.Fatalf("unexpected settings on legacy record: %+v, %v", old, err)
+	}
+}
+
 func TestLoadTasksKeepsPausedPlanTasksForSameChat(t *testing.T) {
 	config := t.TempDir()
 	f := &Facade{a: &App{ConfigDir: config}}

@@ -130,6 +130,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	} else {
 		task = f.createTaskRecord(TaskDTO{Kind: "sync-plan", PlanID: planID, PlanRunID: runID, Title: title, Chat: name})
 	}
+	task.setTransferConfig(a.Settings)
 	f.mu.Lock()
 	op.task = task
 	f.mu.Unlock()

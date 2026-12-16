@@ -563,6 +563,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 		task = f.createTask("sync", "下载聊天："+meta.Chat.Name, meta.Chat.Name)
 	}
 	task.setSlug(slug)
+	task.setTransferConfig(f.a.Settings)
 	task.setInfo(meta.Chat.ID, "", "", "", 0, 0)
 	task.setPhase("preparing", 0, "正在核对本地媒体…")
 	// A task's plan is exactly what its preview dialog showed: the media that
