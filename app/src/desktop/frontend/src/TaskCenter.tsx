@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import {
@@ -39,7 +39,6 @@ import {
   Video,
   X,
   XCircle,
-  Zap,
 } from "lucide-react";
 import { call } from "./rpc";
 import { Select } from "./Select";
@@ -270,12 +269,12 @@ function PreparationPanel({ task, planName, toast }: {
             <b>{progressLabel}</b>
           </div>
           <div className="overview-identity">
-            <div className="overview-title">
-              <h2>{task.chat || taskTitle(task)}</h2>
-              <span className="overview-badge">准备中 · 估算</span>
-            </div>
+            <h2>{task.chat || taskTitle(task)}</h2>
             <div className="overview-meta">
-              <span>{planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}</span>
+              <span className="overview-state">准备中 · 估算</span>
+              <span>{planned ? <CalendarClock size={15} /> : <Download size={15} />}
+                {planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}
+              </span>
             </div>
           </div>
           <div className="prep-clock">
@@ -935,17 +934,29 @@ interface DownloadConfigDraft {
 }
 
 function DownloadRate({ task, speed }: { task: TaskDetail; speed: number }) {
+  const fillId = useId();
   const samples = task.series?.slice(-28).map((point) => point.now) ?? [];
   const max = Math.max(1, ...samples);
-  const points = samples.map((value, i) =>
-    `${(i / Math.max(1, samples.length - 1) * 100).toFixed(2)},${(26 - value / max * 24).toFixed(2)}`
-  ).join(" ");
+  const points = samples.map((value, i) => ({
+    x: i * 144 / Math.max(1, samples.length - 1),
+    y: 46 - (value / max) * 40,
+  }));
   return (
     <div className="overview-rate">
-      <div><Zap size={15} />实时速度 <SpeedValue value={speed} missing="0 B/s" /></div>
-      {samples.length > 1 && <svg className="download-meter-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-        <polygon points={`0,28 ${points} 100,28`} />
-        <polyline points={points} vectorEffect="non-scaling-stroke" />
+      <div className="overview-reading">
+        <span className="overview-rate-label">实时速度</span>
+        <SpeedValue value={speed} missing={samples.length < 2 ? "测速中" : "0 B/s"} />
+      </div>
+      {points.length > 1 && <svg viewBox="0 0 144 50" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id={fillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity=".24" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity=".015" />
+          </linearGradient>
+        </defs>
+        <path d={buildSmoothAreaPath(points, 50, 0, 50)} fill={`url(#${fillId})`} />
+        <path d={buildSmoothLinePath(points, 0, 50)} stroke="currentColor" strokeWidth="1.8" fill="none"
+          vectorEffect="non-scaling-stroke" strokeLinecap="round" />
       </svg>}
     </div>
   );
@@ -970,8 +981,10 @@ function DownloadOverview({ task, speed, percent, result, pausing }: {
   const batch = task.kind === "online-update-batch";
   const running = state === "running";
   const live = running && !batch && !pausing && phase !== "building" && phase !== "reconnecting" && phase !== "retrying";
+  const connecting = live && !task.bytes && task.detail?.startsWith("正在连接");
   const progress = Math.round(percent);
   const title = batch ? task.title : task.chat || taskTitle(task);
+  const SourceIcon = kindMeta(task.kind).icon;
   const kind = batch ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新")
     : task.kind === "sync" ? "下载聊天" : kindMeta(task.kind).label;
   const stage = pausing ? "正在暂停" : phase === "building" ? "收尾中" : phase === "reconnecting" ? "重连中"
@@ -999,18 +1012,17 @@ function DownloadOverview({ task, speed, percent, result, pausing }: {
           {running ? <b>{progress}%</b> : <Icon size={34} strokeWidth={2.2} />}
         </div>
         <div className="overview-identity">
-          <div className="overview-title">
-            <h2 data-tip={title}>{title}</h2>
-            <span className="overview-badge">
-              {live ? <i /> : <Icon className={running ? "spin" : undefined} size={14} />}
-              {live && !task.bytes && task.detail?.startsWith("正在连接") ? "连接中" : status.label}
-              {showProgress && <span>{progress}%</span>}
-            </span>
-          </div>
+          <h2 data-tip={title}>{title}</h2>
           <div className="overview-meta">
-            {title !== kind && <span>{kind}</span>}<span data-tip={dateTimePrecise(task.startedAt)}>开始 {dateTime(task.startedAt)}</span>
-            {live && task.bytes === 0 && task.detail && !task.detail.startsWith("正在下载") && <span data-tip={task.detail}>{task.detail}</span>}
+            <span className="overview-state">
+              {connecting ? "连接中" : status.label}
+              {showProgress && state !== "done" && ` · ${progress}%`}
+            </span>
+            {title !== kind && <span><SourceIcon size={15} />{kind}</span>}
+            <span data-tip={dateTimePrecise(task.startedAt)}><Clock3 size={15} />开始于 {dateTime(task.startedAt)}</span>
           </div>
+          {live && !connecting && !task.bytes && task.detail && !task.detail.startsWith("正在下载") &&
+            <div className="overview-detail" data-tip={task.detail}>{task.detail}</div>}
         </div>
         {live ? <DownloadRate task={task} speed={speed} /> :
           <div className="overview-note" role="status">

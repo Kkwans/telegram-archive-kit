@@ -52,6 +52,8 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
   try {
     await render(task);
     const row = document.querySelector(".transfer-row");
+    assert.equal(document.querySelector(".overview-rate svg"),null);
+    assert.match(document.querySelector(".overview-rate").textContent,/测速中/);
     assert.match(row.textContent,/接收中/);
     assert.equal(row.querySelector('[role="progressbar"]').hasAttribute("aria-valuenow"),false);
     assert.equal(row.querySelector(".speed-reading").textContent,"测速中");
@@ -65,8 +67,13 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     assert.equal(document.querySelectorAll(".task-facts-copy").length,1);
     assert.match(document.querySelector(".facts-timeline").textContent,/预计剩余估算中/);
     for (const [etaMs,expected] of [[1946000,"32 分 26 秒"],[1945000,"32 分 25 秒"],[7203000,"2:00:03"]]) {
-      await render({...task,kind:"sync-plan",title:"每日归档",planKnown:true,done:0,total:17,
+      await render({...task,kind:"sync-plan",title:"每日归档",chat:"城市影像研究所",planKnown:true,done:0,total:17,
+        series:[{now:mb,at:task.startedAt},{now:2*mb,at:task.startedAt+2000}],
         bytes:1842*mb,totalBytes:5734*mb,speedNow:2*mb,etaMs});
+      assert.equal(document.querySelector(".overview-identity h2").textContent,"城市影像研究所");
+      assert.match(document.querySelector(".overview-meta").textContent,/下载中.*计划同步.*开始于/);
+      assert.match(document.querySelector(".overview-rate .normal").textContent,/2\.0 MB\/s/);
+      assert.equal(document.querySelectorAll(".overview-rate svg path").length,2);
       assert.equal(document.querySelector(".overview-metrics > div:last-child dd").textContent,expected);
       assert.equal(document.querySelector(".facts-timeline > div:last-child dd").textContent,expected);
     }
@@ -87,7 +94,8 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
       assert.ok(header.classList.contains(tone));
       assert.equal(!!header.querySelector(".overview-head .download-hero-watermark"),state!=="running");
       assert.equal(!!header.querySelector(".overview-rate"),state==="running");
-      assert.doesNotMatch(header.querySelector(".overview-meta").textContent,/已完成/);
+      assert.doesNotMatch(header.querySelector(".overview-meta").textContent,/5 \/ 17/);
+      assert.ok(header.querySelector(".overview-meta .overview-state"));
       const metrics = [...header.querySelectorAll(".overview-metrics dt")].map(el=>el.textContent);
       assert.deepEqual(metrics.slice(0,4),["已下载 / 总大小","已完成 / 总媒体","平均速度","峰值速度"]);
       assert.match(header.querySelector(".overview-metrics > div:nth-child(2) dd").textContent,/5 \/ 17 个/);
