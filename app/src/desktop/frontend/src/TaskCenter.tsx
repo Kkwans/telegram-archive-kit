@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import {
   Activity,
+  ArrowDownToLine,
   ArrowLeft,
   CalendarClock,
   Clock3,
@@ -43,7 +44,8 @@ import { call } from "./rpc";
 import { Select } from "./Select";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SyncPlans, type SyncPlanLocation } from "./SyncPlans";
-import type { Bootstrap, TaskDetail, TaskInfo } from "./types";
+import type { Bootstrap, TaskDetail, TaskInfo, TaskRow } from "./types";
+import "./TaskDetails.css";
 import { TaskChatButton } from "./TaskChatButton";
 import { bytes, dateTime, dateTimePrecise, duration, rate, rateParts } from "./format";
 import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
@@ -236,8 +238,11 @@ function PreparationPanel({ task, planName, toast }: {
   toast: (message: string, error?: boolean) => void;
 }) {
   const planned = task.kind === "sync-plan";
-  // The engine reports milestones, not a percentage of bytes or files scanned.
-  const milestone = task.preparePercent ?? 0;
+  const milestone = Math.max(0, Math.min(100, task.preparePermille != null ? task.preparePermille / 10 : task.preparePercent ?? 0));
+  const current = task.prepareCurrent ?? 0;
+  const total = task.prepareTotal ?? 0;
+  const progressLabel = `${Number(milestone.toFixed(1))}%`;
+  const measured = total > 0 && current >= 0 && current <= total;
   const step = milestone >= 90 ? 3 : milestone >= 68 ? 2 : milestone >= 55 ? 1 : 0;
   const Icon = planned ? CalendarClock : Download;
   const copyID = async () => {
@@ -265,8 +270,18 @@ function PreparationPanel({ task, planName, toast }: {
         <div className="prep-status" role="status">
           <Loader2 className="spin" size={19} aria-hidden="true" />
           <strong>{task.detail || (planned ? "正在连接 Telegram…" : "正在核对本地媒体…")}</strong>
-          {planned && <span>第 {step + 1} / 4 步</span>}
+          <div className="prep-percent" data-tip="准备进度根据各阶段的处理量估算，不代表已下载的文件比例">
+            <small>准备进度 · 估算</small><b>{progressLabel}</b>
+          </div>
         </div>
+        <div className="prep-track" role="progressbar" aria-label="预计准备进度" aria-valuenow={milestone}
+          aria-valuemin={0} aria-valuemax={100}><i style={{ width: progressLabel }} /></div>
+        {(planned || task.prepareUnit) && <div className="prep-count">
+          {task.prepareUnit && <span>已处理 <b>{current.toLocaleString()}</b>{measured && ` / ${total.toLocaleString()}`} {task.prepareUnit}
+            {measured && <span className="prep-measured">本步 {Math.floor(current * 1000 / total) / 10}%</span>}
+          </span>}
+          {planned && <span>第 {step + 1} / 4 步</span>}
+        </div>}
         {planned && <ol className="prep-steps" aria-label="准备步骤">
           {preparationSteps.map(({ label, icon: StepIcon }, index) => (
             <li key={label} className={index < step ? "passed" : index === step ? "current" : ""}
@@ -324,6 +339,140 @@ const MEDIA_GROUPS = [
   { key: "audio", label: "音频", icon: Music },
   { key: "file", label: "文件", icon: FileText },
 ] as const;
+
+function TransferRows({files, recent = false, paused = false}: { files: TaskRow[]; recent?: boolean; paused?: boolean }) {
+  return <div className="transfer-grid" role="table" aria-label={recent ? "已完成文件" : "下载文件"}>
+    <div className="transfer-header" role="row">
+      <span role="columnheader">文件名称</span>
+      <span role="columnheader">{recent ? "文件大小" : "已下载 / 总大小"}</span>
+      <span role="columnheader">{recent ? "消息 ID" : "下载进度"}</span>
+      <span role="columnheader">{recent ? "平均速度" : "实时速度"}</span>
+      <span role="columnheader">{recent ? "用时" : "预计剩余"}</span>
+    </div>
+    {files.map((file, index) => {
+      const kind = mediaGroup(file.kind);
+      const Icon = MEDIA_GROUPS.find((group) => group.key === kind)?.icon ?? FileText;
+      const stalled = !recent && !paused && file.stalled;
+      const known = file.percent >= 0 && Number.isFinite(file.percent);
+      const percent = known ? Math.min(100, Math.floor(file.percent * 10) / 10) : undefined;
+      const actual = file.transferred > 0 ? file.transferred : file.expected;
+      const elapsed = file.elapsedMs > 0 ? fmtDuration(file.elapsedMs) : "未记录";
+      const average = file.speed > 0 ? rate(file.speed) : "未记录";
+      return <div role="row" key={`${file.id || file.name}-${index}`} className={`transfer-row ${stalled ? "is-stalled" : ""}`}>
+        <div role="cell" className="transfer-name">
+          <span className={`transfer-icon ${kind}`} data-tip={fileKindLabel(file.kind)}><Icon size={17} aria-label={fileKindLabel(file.kind)} /></span>
+          <b data-tip={file.name}>{file.name || "未命名文件"}</b>
+        </div>
+        <div role="cell" className="transfer-size">
+          {recent ? <b>{actual > 0 ? bytes(actual) : "未知"}</b> :
+            <><b>{bytes(file.transferred)}</b><span>/</span><b>{file.expected > 0 ? bytes(file.expected) : "未知"}</b></>}
+        </div>
+        {recent ? <span role="cell" className="transfer-id">{file.id ? `#${file.id}` : "未记录"}</span> :
+          <div role="cell" className="transfer-progress">
+            <div role="progressbar" aria-label={file.name} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+              <i style={{ width: `${percent ?? 0}%` }} />
+            </div>
+            <span>{percent === undefined ? "未知" : `${percent}%`}</span>
+          </div>}
+        <span role="cell" className="transfer-value">
+          {recent ? average : paused ? "已暂停" : stalled ? "传输停滞" : rate(file.speed)}
+        </span>
+        <span role="cell" className="transfer-time">
+            {recent ? elapsed : paused ? "等待继续" : stalled ? "等待重试" : known && file.etaMs > 0 ? fmtDuration(file.etaMs) : "估算中"}
+        </span>
+      </div>;
+    })}
+  </div>;
+}
+
+function TransferList({ files, recent = false, paused = false, concurrent = 0, onShowAll }: {
+  files: TaskRow[];
+  recent?: boolean;
+  paused?: boolean;
+  concurrent?: number;
+  onShowAll?: () => void;
+}) {
+  const title = recent ? "最近完成" : paused ? "已暂停的下载" : "正在下载";
+  const HeadingIcon = recent ? CheckCircle2 : paused ? Pause : ArrowDownToLine;
+  const visible = recent ? files.slice(0, 5) : files;
+  return (
+    <section className={`panel transfer-list ${recent ? "is-recent" : ""} ${paused ? "is-paused" : ""}`} aria-label={title}>
+      <div className="panel-head">
+        <h3><HeadingIcon size={16} />{title}</h3>
+        {recent ? files.length > 0 && (
+          <button className="task-more-link" onClick={onShowAll}>
+            全部记录 <span>{files.length.toLocaleString()}</span><ChevronRight size={13} />
+          </button>
+        ) : <span className="meta">{paused ? `已保留 ${files.length} 个文件的进度` : `${files.length} / ${concurrent} 个并发位`}</span>}
+      </div>
+      {visible.length === 0 ? <div className="download-empty">{recent ? "暂无完成记录" : "等待分配下载文件…"}</div> :
+        <TransferRows files={visible} paused={paused} recent={recent} />}
+    </section>
+  );
+}
+
+function TaskFacts({ task, kind, result, planName, batch, toast }: {
+  task: TaskDetail; kind: string; result: string; planName?: string; batch: boolean;
+  toast: (message: string, error?: boolean) => void;
+}) {
+  const running = task.state === "running";
+  const status = running && task.phase === "building" ? "收尾中" : statusLabel(task.state);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(task.id);
+      toast("已复制任务 ID");
+    } catch {
+      toast("复制失败，请稍后重试", true);
+    }
+  };
+  const total = task.batch?.length ?? 0;
+  const finished = task.batch?.filter((item) => item.state === "done").length ?? 0;
+  const value = (label: string, content: ReactNode, tip?: string) =>
+    <div><dt>{label}</dt><dd data-tip={tip}>{content}</dd></div>;
+  return <section className="panel task-facts" aria-label="任务信息">
+    <div className="panel-head">
+      <h3><ListTodo size={16} />任务信息</h3>
+      <span className={`task-state ${task.state}`}>{status}</span>
+      <button className="task-facts-copy" onClick={copy} aria-label="复制任务 ID" data-tip={`复制任务 ID · ${task.id}`}>
+        <span>{task.id}</span><Copy size={13} />
+      </button>
+    </div>
+    <div className="task-facts-columns">
+      <div>
+        <h4><MessagesSquare size={14} />任务来源</h4>
+        <dl>
+          {value("任务类型", kind)}
+          {planName && value("关联计划", planName, planName)}
+          {!batch && task.chat && value("聊天", task.chat, task.chat)}
+          {!batch && task.chatId && value("聊天 ID", task.chatId)}
+          {batch && total > 0 && value("聊天进度", `${finished} / ${total} 个`)}
+        </dl>
+      </div>
+      <div>
+        <h4><Clock3 size={14} />执行时间</h4>
+        <dl>
+          {value("开始时间", dateTime(task.startedAt), dateTimePrecise(task.startedAt))}
+          {task.state === "retrying" && task.nextRetryAt ? value("下次重试", dateTime(task.nextRetryAt)) :
+            !!task.finishedAt && value(task.state === "paused" ? "暂停时间" : "结束时间", dateTime(task.finishedAt), dateTimePrecise(task.finishedAt))}
+          {value("累计耗时", <TaskElapsed {...task} />)}
+        </dl>
+      </div>
+      <div>
+        <h4><Activity size={14} />传输统计</h4>
+        <dl>
+          {planName && value("新增消息", `${(task.messages ?? 0).toLocaleString()} 条`)}
+          {value("已下载媒体", `${(task.done ?? 0).toLocaleString()}${task.total ? " / " + task.total.toLocaleString() : ""} 个`)}
+          {value("已下载大小", `${bytes(task.bytes ?? 0)}${task.totalBytes ? " / " + bytes(task.totalBytes) : ""}`)}
+          {!!task.peakSpeed && value("峰值速度", rate(task.peakSpeed))}
+        </dl>
+      </div>
+    </div>
+    <div className={`task-facts-result ${task.state}`}>
+      <b>{running ? "当前进度" : task.state === "failed" ? "失败原因" : "执行结果"}</b>
+      <span>{task.error || result}</span>
+    </div>
+  </section>;
+}
 
 function allocateBytes(total: number, weights: number[]): number[] {
   const target = Math.max(0, Math.round(total));
@@ -837,7 +986,6 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
     totalSize: totalSizes[index],
     doneSize: doneSizes[index],
   }));
-  const recent = completed.slice(0, 5);
   const planSuffix = task.chat ? ` · ${task.chat}` : "";
   const planName = planned && planSuffix && task.title.endsWith(planSuffix)
     ? task.title.slice(0, -planSuffix.length)
@@ -1318,67 +1466,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
       )}
 
       {(running || (paused && active.length > 0)) && showTransfer && !preparing && !building && (
-        <section className={`panel download-active-panel ${paused ? "is-paused" : ""}`}>
-          <div className="panel-head">
-            <h3>{paused ? <Pause size={14} /> : <Download size={14} />} {paused ? "已暂停的下载" : "正在下载"}</h3>
-            <span className="meta">
-              {paused
-                ? `${active.length} 个已保留断点进度 · 继续后直接续传`
-                : `${active.length} 个进行中 · ${concurrent} 个并发位`}
-            </span>
-          </div>
-          <table className="table task-files-table download-table download-slot-table">
-            <thead>
-              <tr>
-                <th className="col-file">文件</th>
-                <th className="col-kind center">类型</th>
-                <th className="col-progress">进度</th>
-                <th className="col-transfer">已传 / 期望</th>
-                <th className="col-speed">速度</th>
-                <th className="col-eta">剩余</th>
-              </tr>
-            </thead>
-            <tbody>
-              {Array.from({ length: paused ? active.length : Math.max(active.length, concurrent) }, (_, index) => active[index] ?? null).map((file, index) => (
-                file ? (
-                  <tr key={`${file.id || file.name}-${index}`}>
-                    <td className="col-file" data-tip={file.name}>{file.name}</td>
-                    <td className="col-kind center"><span className={`kind-chip ${mediaGroup(file.kind)}`}>{fileKindLabel(file.kind)}</span></td>
-                    <td className="col-progress">
-                      <div className="progress-inline">
-                        <div className="mini">
-                          <i
-                            className={paused ? "paused" : ""}
-                            style={{ width: `${Math.max(0, Math.min(100, file.percent))}%` }}
-                          />
-                        </div>
-                        <span className={paused ? "paused-pct" : file.stalled ? "stalled" : ""}>
-                          {paused
-                            ? (file.percent >= 0 ? `${file.percent.toFixed(0)}%` : "已暂停")
-                            : file.stalled
-                              ? "停滞"
-                              : file.percent >= 0 ? `${file.percent.toFixed(0)}%` : "—"}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="col-transfer">{bytes(file.transferred)}{file.expected > 0 ? ` / ${bytes(file.expected)}` : ""}</td>
-                    <td className="col-speed">{paused ? "已暂停" : rate(file.speed)}</td>
-                    <td className="col-eta">{!paused && file.etaMs > 0 ? fmtDuration(file.etaMs) : "--"}</td>
-                  </tr>
-                ) : (
-                  <tr key={`empty-slot-${index}`} className="download-slot-empty">
-                    <td className="col-file">空闲下载位</td>
-                    <td className="col-kind center">—</td>
-                    <td className="col-progress">—</td>
-                    <td className="col-transfer">—</td>
-                    <td className="col-speed">0 B/s</td>
-                    <td className="col-eta">--</td>
-                  </tr>
-                )
-              ))}
-            </tbody>
-          </table>
-        </section>
+        <TransferList files={active} paused={paused} concurrent={concurrent} />
       )}
 
       {showTransfer && !preparing && <section className="panel">
@@ -1413,63 +1501,11 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         <TaskSpeedChart task={task} windowSec={speedWindowSec} />
       </section>}
 
-      {showTransfer && !preparing && <section className="panel">
-        <div className="panel-head">
-          <h3><CheckCircle2 size={14} /> 最近完成</h3>
-          {completed.length > 0 && (
-            <button className="task-more-link" onClick={() => { setRecordPage(1); setShowAll(true); }}>
-              全部记录 <span>{completed.length}</span> <ChevronRight size={12} />
-            </button>
-          )}
-        </div>
-        {recent.length > 0 ? (
-          <table className="table task-files-table download-table completed-table recent-completed-table">
-            <thead>
-              <tr>
-                <th className="col-file">文件</th>
-                <th className="col-kind center">类型</th>
-                <th className="col-size">大小</th>
-                <th className="col-elapsed">耗时</th>
-              </tr>
-            </thead>
-            <tbody>
-              {recent.map((file, index) => (
-                <tr key={`${file.id || file.name}-${index}`}>
-                  <td className="col-file" data-tip={file.name}>{file.name}</td>
-                  <td className="col-kind center"><span className={`kind-chip ${mediaGroup(file.kind)}`}>{fileKindLabel(file.kind)}</span></td>
-                  <td className="col-size">{bytes(file.expected || file.transferred)}</td>
-                  <td className="col-elapsed">{file.elapsedMs > 0 ? fmtDuration(file.elapsedMs) : "--"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <div className="download-empty"><CheckCircle2 size={14} /> {running ? "还没有完成的文件。" : "还没有完成记录。"}</div>
-        )}
-      </section>}
+      {showTransfer && !preparing && <TransferList files={completed} recent
+        onShowAll={() => { setRecordPage(1); setShowAll(true); }} />}
 
-      {!preparing && <section className="panel">
-        <div className="panel-head">
-          <h3><ListTodo size={14} /> 任务信息</h3>
-          <span className="meta">任务 {task.id}</span>
-        </div>
-        <div className="download-info-grid">
-          <div><span>类型</span><b>{meta.label}</b></div>
-          {planned && <div><span>关联计划</span><b>{planName || task.planId || "--"}</b></div>}
-          {batchTask || ["sync-all", "refresh-all", "complete-all", "import-official-batch", "merge"].includes(task.kind)
-            ? <div><span>任务 ID</span><b className="mono">{task.id}</b></div>
-            : <div><span>聊天</span><b>{task.chat || "--"}</b></div>}
-          <div><span>状态</span><b>{statusLabel(task.state)}</b></div>
-          <div><span>开始时间</span><b>{dateTimePrecise(task.startedAt)}</b></div>
-          <div><span>结束时间</span><b>{task.finishedAt ? dateTimePrecise(task.finishedAt) : "进行中"}</b></div>
-          <div><span>耗时</span><b>{fmtDuration(elapsed)}</b></div>
-          {planned && <div><span>新增消息</span><b>{(task.messages ?? 0).toLocaleString()} 条</b></div>}
-          {showTransfer && <div><span>已下载 / 总媒体</span><b>{task.done ?? 0} / {task.total ?? 0}</b></div>}
-          {!batchTask && !["sync-all", "refresh-all", "complete-all", "import-official-batch", "merge"].includes(task.kind) && <div><span>任务 ID</span><b className="mono">{task.id}</b></div>}
-          {showTransfer && <div><span>峰值速度</span><b>{rate(task.peakSpeed ?? 0)}</b></div>}
-          <div className="wide"><span>结果</span><b className={failed ? "danger-text" : ""}>{result}</b></div>
-        </div>
-      </section>}
+      {!preparing && <TaskFacts task={task} kind={meta.label} planName={planned ? planName : undefined}
+        result={displayResult} batch={batchTask || task.kind === "sync-all"} toast={toast} />}
 
       {configOpen && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busyAction) setConfigOpen(false); }}>
@@ -1582,28 +1618,9 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
                 <X size={15} />
               </button>
             </div>
-            <div className="task-records-scroll">
+            <div className="task-records-scroll transfer-list is-recent">
               {completed.length > 0 ? (
-                <table className="table task-files-table download-table">
-                  <thead>
-                    <tr>
-                      <th className="col-file">文件</th>
-                      <th className="col-kind center">类型</th>
-                      <th className="col-size">大小</th>
-                      <th className="col-elapsed">耗时</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {pageRecords.map((file, index) => (
-                      <tr key={`${file.id || file.name}-${index}`}>
-                        <td className="col-file" data-tip={file.name}>{file.name}</td>
-                        <td className="col-kind center"><span className={`kind-chip ${mediaGroup(file.kind)}`}>{fileKindLabel(file.kind)}</span></td>
-                        <td className="col-size">{bytes(file.expected || file.transferred)}</td>
-                        <td className="col-elapsed">{file.elapsedMs > 0 ? fmtDuration(file.elapsedMs) : "--"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <TransferRows files={pageRecords} recent />
               ) : (
                 <div className="download-empty"><CheckCircle2 size={14} /> 没有可显示的文件记录。</div>
               )}
