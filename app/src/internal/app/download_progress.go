@@ -65,7 +65,12 @@ func downloadPlanForMessages(messages []map[string]any, include map[string]bool)
 			}
 		} else {
 			p.Total++
-			switch archive.AnyString(m["media_type"]) {
+			kind := archive.AnyString(m["media_type"])
+			// Telegram Desktop can identify a photo solely by its photo field.
+			if kind == "" && strings.TrimSpace(archive.AnyString(m["photo"])) != "" {
+				kind = "photo"
+			}
+			switch kind {
 			case "photo":
 				p.Images++
 				p.Kinds[id] = "image"

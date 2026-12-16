@@ -379,6 +379,39 @@ func TestSyncPlanSnapshotRevisionsDriveRunAction(t *testing.T) {
 	}
 }
 
+func TestStoppingRetryNotifiesTaskAndNewRunDoesNotBorrowItsID(t *testing.T) {
+	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
+	var stopped string
+	s := syncTestService(t, t.TempDir(), &now, SyncPlanHooks{
+		Execute: func(_ context.Context, _ SyncPlan, _ SyncPlanTarget, cp SyncPlanCheckpoint, save func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+			cp.TaskID, cp.Stage = "first-task", "committed"
+			if err := save(cp); err != nil {
+				t.Fatal(err)
+			}
+			return SyncPlanTargetResult{TaskID: cp.TaskID}, SyncPlanBlocked(SyncPlanBlockRemote, "test")
+		},
+		TaskOutcome: func(_, _, id, state string, _, _ int, _ time.Time, _ string) {
+			if state == "stopped" {
+				stopped = id
+			}
+		},
+	})
+	if err := s.save(t.Context(), syncTestDraft(), true); err != nil {
+		t.Fatal(err)
+	}
+	syncTestRun(t, s)
+	id := s.snapshot().Plans[0].ID
+	if err := s.control("syncPlanStop", id); err != nil || stopped != "first-task" {
+		t.Fatalf("stop: %v task=%q", err, stopped)
+	}
+	if err := s.control("syncPlanRetry", id); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.snapshot().Runs[0].Targets[0].TaskID; got != "" {
+		t.Fatalf("new target reused a stale task link: %q", got)
+	}
+}
+
 func TestSyncPlanRetriesAreBoundedPerTargetAcrossRestart(t *testing.T) {
 	now := time.Date(2026, 11, 10, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
