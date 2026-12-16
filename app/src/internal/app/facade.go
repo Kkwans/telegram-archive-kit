@@ -609,7 +609,7 @@ func (f *Facade) runOneClick(ctx context.Context, op *desktopOp, meta WorkspaceM
 
 	rep := &eventReporter{opID: op.id, emit: f.send}
 	rep.Phase(ctx, "preflight", "准备同步", meta.Chat.Name)
-	err := f.a.smartSyncCtx(ctx, op.slug, rep)
+	err := f.a.smartSyncProgress(ctx, op.slug, rep, op.task.reportPreparation)
 	f.mu.Lock()
 	paused := op.paused && !op.stopped
 	a := appAtLibrary(f.a, root)

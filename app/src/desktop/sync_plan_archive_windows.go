@@ -171,7 +171,7 @@ func (b *Bridge) executeSyncPlan(ctx context.Context, plan SyncPlan, target Sync
 			cp.TaskID = taskID
 			return save(cp)
 		},
-		func(ctx context.Context, stage func(string)) (takapp.PlannedArchiveInput, error) {
+		func(ctx context.Context, stage func(takapp.PreparationProgress)) (takapp.PlannedArchiveInput, error) {
 			return b.stagePlanArchive(ctx, plan, target, dir, &cp, save, stage)
 		},
 		func(result takapp.PlannedArchiveResult) error {
@@ -205,8 +205,8 @@ func (b *Bridge) discardPlanStage(plan SyncPlan, target SyncPlanTarget, cp SyncP
 	}
 }
 
-func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target SyncPlanTarget, dir string, cp *SyncPlanCheckpoint, save func(SyncPlanCheckpoint) error, stage func(string)) (takapp.PlannedArchiveInput, error) {
-	stage("正在解析 Telegram 聊天信息…")
+func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target SyncPlanTarget, dir string, cp *SyncPlanCheckpoint, save func(SyncPlanCheckpoint) error, stage func(takapp.PreparationProgress)) (takapp.PlannedArchiveInput, error) {
+	stage(takapp.PreparationProgress{Stage: "正在解析 Telegram 聊天信息…"})
 	chat, err := b.resolveOnlineChatContext(ctx, target.Peer, 20*time.Second)
 	if err != nil {
 		return takapp.PlannedArchiveInput{}, err
@@ -217,7 +217,7 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 		NewMedia: cp.PendingMedia, Added: cp.AddedMessages, Rebuild: cp.Stage == "committed",
 	}
 	if target.Slug != "" && cp.Cursor == 0 {
-		stage("正在核对本地归档基线…")
+		stage(takapp.PreparationProgress{Stage: "正在核对本地归档基线…", Start: 3})
 		_, maxID, err := b.facade.PlanArchiveBaseline(input.ChatID, input.ChatType)
 		if err != nil {
 			return input, err
@@ -259,10 +259,10 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 		}
 		accountID, _ := strconv.ParseInt(plan.AccountID, 10, 64)
 		scan := &plannedMessageScan{Account: accountID, Offset: cp.Offset, Since: since}
-		fetchedMsgs := 0
+		scan.Progress = func(done, total int) {
+			stage(takapp.PreparationProgress{Stage: "正在读取 Telegram 消息", Start: 5, End: 44, Done: done, Total: total, Unit: "条消息"})
+		}
 		scan.Page = func(messages []map[string]any, next, high int, finished bool) error {
-			fetchedMsgs += len(messages)
-			stage(fmt.Sprintf("正在拉取 Telegram 新消息（已获取 %d 条）…", fetchedMsgs))
 			if len(messages) > 0 {
 				page, err := json.Marshal(messages)
 				if err != nil {
@@ -280,18 +280,18 @@ func (b *Bridge) stagePlanArchive(ctx context.Context, plan SyncPlan, target Syn
 			return save(*cp)
 		}
 		if cp.Stage != "fetched" {
-			stage("正在拉取 Telegram 新消息…")
+			stage(takapp.PreparationProgress{Stage: "正在读取 Telegram 消息…", Start: 5})
 			_, _, _, err = b.online.scanMessages(ctx, plan.Namespace, b.facade.EffectiveProxy(), chat, 300*time.Second, cp.Cursor, 0, nil, scan)
 			if err != nil {
 				return input, err
 			}
 		}
-		stage("正在整理并校验新增消息与媒体…")
+		stage(takapp.PreparationProgress{Stage: "正在整理并校验新增消息与媒体…", Start: 45})
 		existing, readErr := b.facade.PlanArchiveMessageIDs(input.ChatID, input.ChatType)
 		if readErr != nil {
 			return input, readErr
 		}
-		input.Source, cp.AddedMessages, cp.AddedMedia, cp.PendingMedia, err = assemblePlanSource(dir, chat, plan.MediaKinds, cp.PendingMedia, existing)
+		input.Source, cp.AddedMessages, cp.AddedMedia, cp.PendingMedia, err = assemblePlanSourceProgress(ctx, dir, chat, plan.MediaKinds, cp.PendingMedia, existing, stage)
 		if err != nil {
 			return input, err
 		}
@@ -345,6 +345,10 @@ func planStagePages(dir string) ([]int, error) {
 }
 
 func assemblePlanSource(dir string, chat OnlineChat, kinds, previous []string, existing map[string]bool) (string, int, int, []string, error) {
+	return assemblePlanSourceProgress(context.Background(), dir, chat, kinds, previous, existing, nil)
+}
+
+func assemblePlanSourceProgress(ctx context.Context, dir string, chat OnlineChat, kinds, previous []string, existing map[string]bool, report func(takapp.PreparationProgress)) (string, int, int, []string, error) {
 	pages, err := planStagePages(dir)
 	if err != nil || len(pages) == 0 {
 		return "", 0, 0, previous, err
@@ -365,7 +369,10 @@ func assemblePlanSource(dir string, chat OnlineChat, kinds, previous []string, e
 	}
 	count, media := 0, 0
 	pending := slices.Clone(previous)
-	for _, offset := range pages {
+	for index, offset := range pages {
+		if err := ctx.Err(); err != nil {
+			return "", 0, 0, previous, err
+		}
 		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("page-%d.json", offset)))
 		if err != nil {
 			return "", 0, 0, previous, err
@@ -396,6 +403,9 @@ func assemblePlanSource(dir string, chat OnlineChat, kinds, previous []string, e
 			if selected {
 				media++
 			}
+		}
+		if report != nil && ((index+1)%max(1, len(pages)/100) == 0 || index+1 == len(pages)) {
+			report(takapp.PreparationProgress{Stage: "正在整理消息分页", Start: 45, End: 54, Done: index + 1, Total: len(pages), Unit: "页"})
 		}
 	}
 	slices.Sort(pending)

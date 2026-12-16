@@ -1209,6 +1209,10 @@ func recoverableDownloadFailure(err error) bool {
 // smartSyncCtx is the headless sync loop shared by the console and the
 // desktop client. It reports through Reporter and never reads the keyboard.
 func (a *App) smartSyncCtx(ctx context.Context, slug string, rep Reporter) error {
+	return a.smartSyncProgress(ctx, slug, rep, nil)
+}
+
+func (a *App) smartSyncProgress(ctx context.Context, slug string, rep Reporter, report func(PreparationProgress)) error {
 	globalEngineRestarts := 0
 	_ = a.removeZeroByteMedia(slug)
 	meta, _ := a.readWorkspaceMeta(slug)
@@ -1218,7 +1222,7 @@ func (a *App) smartSyncCtx(ctx context.Context, slug string, rep Reporter) error
 		err := rep.Check(ctx, "核对媒体完整性", meta.Chat.Name, "正在比对 result.json、已有媒体和官方 ChatExport", func(cctx context.Context, update func(OperationProgress)) error {
 			update(OperationProgress{Stage: fmt.Sprintf("第 %d 轮 · 正在重新计算真正缺失项", pass), Detail: "按 Message ID 与实际文件大小核对；不会相信旧 Resume 状态"})
 			var er error
-			missing, path, er = a.generateMissingJSON(slug)
+			missing, path, er = a.generateMissingProgress(cctx, slug, nil, 0, report)
 			if er == nil {
 				update(OperationProgress{Stage: "核对完成", Detail: fmt.Sprintf("仍需补齐 %d 条媒体消息", missing)})
 			}

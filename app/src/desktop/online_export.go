@@ -189,10 +189,11 @@ func (s *OnlineService) exportMessages(ctx context.Context, ns, proxy string, ch
 }
 
 type plannedMessageScan struct {
-	Account int64
-	Offset  int
-	Since   int64
-	Page    func(messages []map[string]any, next, high int, finished bool) error
+	Account  int64
+	Offset   int
+	Since    int64
+	Progress func(done, total int)
+	Page     func(messages []map[string]any, next, high int, finished bool) error
 }
 
 func (s *OnlineService) scanMessages(ctx context.Context, ns, proxy string, chat OnlineChat, timeout time.Duration, minID, limit int, report func(ExportProgress), scan *plannedMessageScan) (OnlineChat, []map[string]any, int, error) {
@@ -347,6 +348,18 @@ func (s *OnlineService) scanMessages(ctx context.Context, ns, proxy string, chat
 				}
 			}
 			scanned += len(msgs)
+			if scan != nil && scan.Progress != nil {
+				// Only an unrestricted first pass shares the server's denominator.
+				// Incremental IDs can be sparse and time filters stop mid-page.
+				total := 0
+				if scan.Since == 0 && scan.Offset == 0 && baseID == 0 {
+					total = historyCount(res)
+					if total < scanned {
+						total = 0
+					}
+				}
+				scan.Progress(scanned, total)
+			}
 			if baseID > 0 {
 				if highID > baseID {
 					totalEstimate = highID - baseID

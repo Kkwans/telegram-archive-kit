@@ -547,6 +547,34 @@ func TestReusablePlanTaskTracksRetriesUntilExhausted(t *testing.T) {
 	}
 }
 
+func TestPreparationProgressUsesCountsAndKeepsLegacyPercent(t *testing.T) {
+	task := &backgroundTask{dto: TaskDTO{Kind: "sync-plan", State: "running"}}
+	task.setPhase("preparing", 0, "连接")
+	for _, done := range []int{100, 1000, 20000} {
+		task.reportPreparation(PreparationProgress{Start: 5, End: 44, Done: done, Unit: "条消息"})
+		if got := task.snapshot(); got.PreparePercent != 5 || got.PrepareCurrent != done || got.PrepareTotal != 0 {
+			t.Fatalf("invented progress with unknown total: %+v", got)
+		}
+	}
+	task.reportPreparation(PreparationProgress{Start: 68, End: 89, Done: 1192, Total: 2384, Unit: "条消息"})
+	got := task.snapshot()
+	if got.PreparePermille != 785 || got.PreparePercent != 78 || got.PrepareTotal != 2384 {
+		t.Fatalf("incorrect weighted progress: %+v", got)
+	}
+	encoded, err := json.Marshal(got)
+	var legacy struct {
+		Percent int `json:"preparePercent"`
+	}
+	if err != nil || json.Unmarshal(encoded, &legacy) != nil || legacy.Percent != 78 {
+		t.Fatalf("incompatible task history: %s", encoded)
+	}
+	task.setPhase("downloading", 100, "下载")
+	task.reportPreparation(PreparationProgress{Start: 68, End: 89, Done: 2384, Total: 2384})
+	if got := task.snapshot(); got.PreparePercent != 100 || got.PrepareTotal != 0 || got.Detail != "下载" {
+		t.Fatalf("late scan overwrote download: %+v", got)
+	}
+}
+
 func TestLongHistoryPreservesSamplesAndPauseBoundaries(t *testing.T) {
 	const start int64 = 1_700_000_000_000
 	const size = 108000 // 60 hours

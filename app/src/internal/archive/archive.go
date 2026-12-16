@@ -89,6 +89,12 @@ func BuildArchiveFromExport(raw RawExport, mediaDirs []string, extra map[string]
 }
 
 func BuildArchiveFromExportContext(ctx context.Context, raw RawExport, mediaDirs []string, extra map[string][]Media) (*Archive, error) {
+	return BuildArchiveFromExportProgress(ctx, raw, mediaDirs, extra, nil)
+}
+
+// BuildArchiveFromExportProgress reports reconciled source messages. Directory
+// enumeration precedes this pass and has no reliable item count of its own.
+func BuildArchiveFromExportProgress(ctx context.Context, raw RawExport, mediaDirs []string, extra map[string][]Media, progress func(int, int)) (*Archive, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -133,7 +139,8 @@ func BuildArchiveFromExportContext(ctx context.Context, raw RawExport, mediaDirs
 	}
 
 	used := map[string]bool{}
-	for _, rm := range raw.Messages {
+	stride := max(1, len(raw.Messages)/200)
+	for index, rm := range raw.Messages {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -195,6 +202,9 @@ func BuildArchiveFromExportContext(ctx context.Context, raw RawExport, mediaDirs
 			}
 		}
 		arc.Messages = append(arc.Messages, m)
+		if progress != nil && ((index+1)%stride == 0 || index+1 == len(raw.Messages)) {
+			progress(index+1, len(raw.Messages))
+		}
 	}
 	arc.Stats.Messages = len(arc.Messages)
 	arc.Stats.MissingMedia = len(arc.Missing)

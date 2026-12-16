@@ -103,9 +103,13 @@ type TaskDTO struct {
 	FilesDone           int                `json:"filesDone,omitempty"`
 	FilesTotal          int                `json:"filesTotal,omitempty"`
 	Detail              string             `json:"detail,omitempty"`
-	State               string             `json:"state"` // running|done|failed
+	State               string             `json:"state"`           // running|done|failed
 	Phase               string             `json:"phase,omitempty"` // preparing|downloading|reconnecting|retrying|building
 	PreparePercent      int                `json:"preparePercent,omitempty"`
+	PreparePermille     int                `json:"preparePermille,omitempty"`
+	PrepareCurrent      int                `json:"prepareCurrent,omitempty"`
+	PrepareTotal        int                `json:"prepareTotal,omitempty"`
+	PrepareUnit         string             `json:"prepareUnit,omitempty"`
 	Percent             int                `json:"percent"`
 	AvgSpeed            float64            `json:"avgSpeed,omitempty"`
 	SpeedNow            float64            `json:"speedNow,omitempty"`
@@ -379,8 +383,34 @@ func (t *backgroundTask) fileProgress(done, total int) {
 	t.mu.Unlock()
 }
 
+// PreparationProgress describes real work in one part of the preparation
+// pipeline. A missing denominator never advances the estimate on a timer.
+type PreparationProgress struct {
+	Stage, Unit string
+	Start, End  int
+	Done, Total int
+}
+
+func (t *backgroundTask) reportPreparation(p PreparationProgress) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dto.State != "running" || t.dto.Phase != "preparing" {
+		return
+	}
+	value := p.Start * 10
+	if p.Total > 0 && p.End > p.Start {
+		value += (p.End - p.Start) * 10 * min(max(0, p.Done), p.Total) / p.Total
+	}
+	// Keep the legacy integer field readable by previous desktop versions.
+	t.dto.PreparePermille = max(t.dto.PreparePermille, t.dto.PreparePercent*10, min(999, value))
+	t.dto.PreparePercent = t.dto.PreparePermille / 10
+	t.dto.PrepareCurrent, t.dto.PrepareTotal, t.dto.PrepareUnit = p.Done, p.Total, p.Unit
+	t.dto.Detail = p.Stage
+}
+
 func (t *backgroundTask) setPhase(phase string, preparePercent int, detail string) {
 	t.mu.Lock()
+	t.dto.PrepareCurrent, t.dto.PrepareTotal, t.dto.PrepareUnit = 0, 0, ""
 	if phase == "building" {
 		t.dto.SpeedNow, t.dto.ETAMs = 0, 0
 		t.active = nil
@@ -394,6 +424,7 @@ func (t *backgroundTask) setPhase(phase string, preparePercent int, detail strin
 		}
 		if preparePercent > t.dto.PreparePercent || phase == "preparing" {
 			t.dto.PreparePercent = preparePercent
+			t.dto.PreparePermille = preparePercent * 10
 		}
 	}
 	if detail != "" {
@@ -503,6 +534,10 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 		t.dto.PreparePercent = 100
 	}
 	t.dto.AvgSpeed = s.SpeedAvg
+	if t.dto.Phase != "preparing" {
+		t.dto.PreparePermille = t.dto.PreparePercent * 10
+		t.dto.PrepareCurrent, t.dto.PrepareTotal, t.dto.PrepareUnit = 0, 0, ""
+	}
 	t.dto.SpeedNow = s.SpeedNow
 	if s.SpeedPeak > t.dto.PeakSpeed {
 		t.dto.PeakSpeed = s.SpeedPeak

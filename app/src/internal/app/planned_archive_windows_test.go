@@ -31,7 +31,7 @@ func TestPlannedMessagesOnlyAndScopedMissingMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := f.RunPlannedArchive(context.Background(), id, "plan", "run", "Scheduled", "Test group", "", func(string) error { return nil },
-		func(context.Context, func(string)) (PlannedArchiveInput, error) {
+		func(context.Context, func(PreparationProgress)) (PlannedArchiveInput, error) {
 			return PlannedArchiveInput{Source: path, ChatID: "99", ChatType: "private_group", Added: 3}, nil
 		}, func(PlannedArchiveResult) error { return nil })
 	if err != nil || result.Slug == "" || len(result.Pending) != 0 {
@@ -90,7 +90,7 @@ func TestPlannedArchiveResumesExistingPausedTask(t *testing.T) {
 	_, err = f.RunPlannedArchive(context.Background(), id, "plan", "run", "Scheduled", "Test group", paused.snapshot().ID, func(taskID string) error {
 		startedID = taskID
 		return nil
-	}, func(context.Context, func(string)) (PlannedArchiveInput, error) {
+	}, func(context.Context, func(PreparationProgress)) (PlannedArchiveInput, error) {
 		return PlannedArchiveInput{ChatID: "99", ChatType: "private_group"}, nil
 	}, func(PlannedArchiveResult) error { return nil })
 	if err != nil {

@@ -63,7 +63,7 @@ func planPeerFamily(kind string) string {
 // download cannot race a staged export into another workspace.
 func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID, title, name, resumeTaskID string,
 	started func(string) error,
-	prepare func(context.Context, func(string)) (PlannedArchiveInput, error),
+	prepare func(context.Context, func(PreparationProgress)) (PlannedArchiveInput, error),
 	committed func(PlannedArchiveResult) error,
 ) (result PlannedArchiveResult, err error) {
 	resumedTask := f.reusablePlanTask(resumeTaskID, planID, runID)
@@ -136,15 +136,11 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if err = started(task.snapshot().ID); err != nil {
 		return result, err
 	}
-	task.setPhase("preparing", 8, "正在连接 Telegram 并初始化同步…")
+	task.setPhase("preparing", 0, "正在连接 Telegram 并初始化同步…")
 	rep := &eventReporter{opID: op.id, emit: f.send}
-	prepPct := 12
-	input, err := prepare(ctx, func(stage string) {
-		rep.Phase(ctx, "preflight", stage, name)
-		if prepPct < 48 {
-			prepPct += 6
-		}
-		task.setPhase("preparing", prepPct, stage)
+	input, err := prepare(ctx, func(p PreparationProgress) {
+		rep.Phase(ctx, "preflight", p.Stage, name)
+		task.reportPreparation(p)
 	})
 	if err != nil {
 		return result, err
@@ -158,7 +154,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	task.setInfo(input.ChatID, "sync-plan", "", "", input.Added, 0)
 	if input.Source != "" {
 		task.setPhase("preparing", 55, "正在导入并合并新消息记录…")
-		meta, _, importErr := a.importResultJSONWithIdentity(input.Source, false, true)
+		meta, _, importErr := a.importResultJSONProgress(input.Source, false, true, task.reportPreparation)
 		if importErr != nil {
 			return result, importErr
 		}
@@ -167,6 +163,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 		result.Slug, _ = a.planWorkspace(Chat{ID: input.ChatID, Type: input.ChatType})
 	}
 	if result.Slug == "" {
+		task.setPhase("downloading", 100, "准备完成，无新增消息")
 		return result, committed(result)
 	}
 	task.setSlug(result.Slug)
@@ -184,7 +181,9 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if len(input.MediaKinds) > 0 {
 		task.setPhase("preparing", 68, "正在扫描档案库缺失媒体…")
 		scanCtx, cancelScan := context.WithTimeout(ctx, plannedArchiveScanTimeout)
-		result.Pending, err = a.plannedMissingIDsContext(scanCtx, result.Slug, input)
+		result.Pending, err = a.plannedMissingIDsProgress(scanCtx, result.Slug, input, func(done, total int) {
+			task.reportPreparation(PreparationProgress{Stage: "正在核对消息与本地媒体", Start: 68, End: 89, Done: done, Total: total, Unit: "条消息"})
+		})
 		cancelScan()
 		if err != nil {
 			return result, plannedArchiveTimeoutError(err)
@@ -203,10 +202,15 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 		only[id] = true
 	}
 	scanCtx, cancelScan := context.WithTimeout(ctx, plannedArchiveScanTimeout)
-	_, path, err := a.generateMissingWithinContext(scanCtx, result.Slug, only)
+	_, path, err := a.generateMissingProgress(scanCtx, result.Slug, only, 90, task.reportPreparation)
 	cancelScan()
-	if err != nil || path == "" {
+	if err != nil {
 		return result, plannedArchiveTimeoutError(err)
+	}
+	if path == "" {
+		result.Pending = nil
+		task.setPhase("downloading", 100, "准备完成，媒体已完整")
+		return result, committed(result)
 	}
 	mediaPlan, err := loadDownloadPlan(path)
 	if err != nil {
@@ -269,7 +273,11 @@ func (a *App) plannedMissingIDs(slug string, input PlannedArchiveInput) ([]strin
 }
 
 func (a *App) plannedMissingIDsContext(ctx context.Context, slug string, input PlannedArchiveInput) ([]string, error) {
-	plan, _, err := a.estimateMissingPlanContext(ctx, slug)
+	return a.plannedMissingIDsProgress(ctx, slug, input, nil)
+}
+
+func (a *App) plannedMissingIDsProgress(ctx context.Context, slug string, input PlannedArchiveInput, progress func(int, int)) ([]string, error) {
+	plan, _, err := a.estimateMissingPlanProgress(ctx, slug, progress)
 	if err != nil {
 		return nil, err
 	}

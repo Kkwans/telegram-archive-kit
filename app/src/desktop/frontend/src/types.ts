@@ -336,6 +336,10 @@ export interface TaskInfo {
   state: "running" | "retrying" | "done" | "failed" | "partial" | "paused" | "stopped";
   phase?: string;
   preparePercent?: number;
+  preparePermille?: number;
+  prepareCurrent?: number;
+  prepareTotal?: number;
+  prepareUnit?: string;
   percent: number;
   avgSpeed?: number;
   speedNow?: number;

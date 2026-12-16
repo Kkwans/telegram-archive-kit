@@ -604,6 +604,10 @@ func (a *App) importResultJSONMode(src string, buildNow bool) (WorkspaceMeta, bo
 }
 
 func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (WorkspaceMeta, bool, error) {
+	return a.importResultJSONProgress(src, buildNow, strict, nil)
+}
+
+func (a *App) importResultJSONProgress(src string, buildNow, strict bool, report func(PreparationProgress)) (WorkspaceMeta, bool, error) {
 	if err := a.guardWritable(); err != nil {
 		return WorkspaceMeta{}, false, err
 	}
@@ -660,7 +664,7 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 		if oldID := chatFromRaw(existing).ID; oldID != "" && chat.ID != "" && oldID != chat.ID {
 			return WorkspaceMeta{}, existed, errors.New("原有 result.json 的聊天 ID 与本次导入不一致，已停止合并")
 		}
-		merged = mergeExportRoots(existingRoot, incomingRoot)
+		merged = mergeExportRootsProgress(existingRoot, incomingRoot, report)
 		if !strict {
 			history := filepath.Join(ws, "source", "history", "aggregate-"+stamp+".json")
 			if err := copyFile(dst, history); err != nil {
@@ -672,6 +676,9 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 	}
 	if merged == nil {
 		merged = incomingRoot
+	}
+	if report != nil {
+		report(PreparationProgress{Stage: "正在整理合并后的消息", Start: 63})
 	}
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
@@ -699,7 +706,11 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 	} else if existed || !os.IsNotExist(er) {
 		return WorkspaceMeta{}, existed, fmt.Errorf("无法读取原聊天元数据，已停止合并：%w", er)
 	}
-	for _, rm := range mergedRaw.Messages {
+	stride := max(1, len(mergedRaw.Messages)/100)
+	for index, rm := range mergedRaw.Messages {
+		if report != nil && index%stride == 0 {
+			report(PreparationProgress{Stage: "正在核对消息时间范围", Start: 64, End: 67, Done: index, Total: len(mergedRaw.Messages), Unit: "条消息"})
+		}
 		ts := rawMessageTS(rm)
 		if ts <= 0 {
 			continue
@@ -710,6 +721,9 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 		if ts > meta.LastTS {
 			meta.LastTS = ts
 		}
+	}
+	if report != nil {
+		report(PreparationProgress{Stage: "正在保存聊天记录", Start: 67})
 	}
 	if err := platform.AtomicWriteFile(dst, out, 0644); err != nil {
 		return WorkspaceMeta{}, existed, err
@@ -731,6 +745,10 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 }
 
 func mergeExportRoots(oldRoot, newRoot map[string]any) map[string]any {
+	return mergeExportRootsProgress(oldRoot, newRoot, nil)
+}
+
+func mergeExportRootsProgress(oldRoot, newRoot map[string]any, report func(PreparationProgress)) map[string]any {
 	merged := map[string]any{}
 	for k, v := range oldRoot {
 		merged[k] = v
@@ -742,9 +760,18 @@ func mergeExportRoots(oldRoot, newRoot map[string]any) map[string]any {
 	}
 	byID := map[string]map[string]any{}
 	orderless := make([]map[string]any, 0)
+	oldRows, _ := oldRoot["messages"].([]any)
+	newRows, _ := newRoot["messages"].([]any)
+	total := len(oldRows) + len(newRows)
+	stride := max(1, total/100)
+	done := 0
 	add := func(root map[string]any, prefer bool) {
 		arr, _ := root["messages"].([]any)
 		for _, it := range arr {
+			if report != nil && done%stride == 0 {
+				report(PreparationProgress{Stage: "正在合并聊天记录", Start: 55, End: 61, Done: done, Total: total, Unit: "条消息"})
+			}
+			done++
 			m, ok := it.(map[string]any)
 			if !ok {
 				continue
@@ -761,6 +788,9 @@ func mergeExportRoots(oldRoot, newRoot map[string]any) map[string]any {
 	}
 	add(oldRoot, false)
 	add(newRoot, true)
+	if report != nil {
+		report(PreparationProgress{Stage: "正在按时间排序", Start: 61})
+	}
 	msgs := make([]map[string]any, 0, len(byID)+len(orderless))
 	for _, m := range byID {
 		msgs = append(msgs, m)
@@ -870,6 +900,10 @@ func sourceFileReadyContext(ctx context.Context, path string) bool {
 }
 
 func (a *App) readWorkspaceArchiveContext(ctx context.Context, slug string) (*Archive, RawExport, error) {
+	return a.readWorkspaceArchiveProgress(ctx, slug, nil)
+}
+
+func (a *App) readWorkspaceArchiveProgress(ctx context.Context, slug string, progress func(int, int)) (*Archive, RawExport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, RawExport{}, err
 	}
@@ -891,7 +925,7 @@ func (a *App) readWorkspaceArchiveContext(ctx context.Context, slug string) (*Ar
 	if err != nil {
 		return nil, RawExport{}, err
 	}
-	arc, err := archive.BuildArchiveFromExportContext(ctx, raw, a.storageDirs(slug), a.officialMediaByID(slug, false))
+	arc, err := archive.BuildArchiveFromExportProgress(ctx, raw, a.storageDirs(slug), a.officialMediaByID(slug, false), progress)
 	return arc, raw, err
 }
 
@@ -1232,6 +1266,10 @@ func (a *App) generateMissingWithin(slug string, only map[string]bool) (int, str
 }
 
 func (a *App) generateMissingWithinContext(ctx context.Context, slug string, only map[string]bool) (int, string, error) {
+	return a.generateMissingProgress(ctx, slug, only, 0, nil)
+}
+
+func (a *App) generateMissingProgress(ctx context.Context, slug string, only map[string]bool, start int, report func(PreparationProgress)) (int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, "", err
 	}
@@ -1244,7 +1282,12 @@ func (a *App) generateMissingWithinContext(ctx context.Context, slug string, onl
 	if _, err := a.organizeDocumentFilesContext(ctx, slug); err != nil {
 		return 0, "", err
 	}
-	arc, err := a.buildArchiveForWorkspaceContext(ctx, slug)
+	mid := start + (100-start)*2/3
+	arc, _, err := a.readWorkspaceArchiveProgress(ctx, slug, func(done, total int) {
+		if report != nil {
+			report(PreparationProgress{Stage: "正在核对下载范围", Start: start, End: mid, Done: done, Total: total, Unit: "条消息"})
+		}
+	})
 	if err != nil {
 		return 0, "", err
 	}
@@ -1269,13 +1312,17 @@ func (a *App) generateMissingWithinContext(ctx context.Context, slug string, onl
 	}
 	arr, _ := root["messages"].([]any)
 	filtered := make([]any, 0, len(missing))
-	for _, item := range arr {
+	stride := max(1, len(arr)/200)
+	for i, item := range arr {
 		if err := ctx.Err(); err != nil {
 			return 0, "", err
 		}
 		m, ok := item.(map[string]any)
 		if ok && missing[archive.AnyString(m["id"])] {
 			filtered = append(filtered, item)
+		}
+		if report != nil && ((i+1)%stride == 0 || i+1 == len(arr)) {
+			report(PreparationProgress{Stage: "正在生成下载清单", Start: mid, End: 99, Done: i + 1, Total: len(arr), Unit: "条消息"})
 		}
 	}
 	root["messages"] = filtered
@@ -1482,7 +1529,11 @@ func (a *App) estimateMissingPlan(slug string) (downloadPlan, *Archive, error) {
 }
 
 func (a *App) estimateMissingPlanContext(ctx context.Context, slug string) (downloadPlan, *Archive, error) {
-	arc, raw, err := a.readWorkspaceArchiveContext(ctx, slug)
+	return a.estimateMissingPlanProgress(ctx, slug, nil)
+}
+
+func (a *App) estimateMissingPlanProgress(ctx context.Context, slug string, progress func(int, int)) (downloadPlan, *Archive, error) {
+	arc, raw, err := a.readWorkspaceArchiveProgress(ctx, slug, progress)
 	if err != nil {
 		return downloadPlan{}, nil, err
 	}

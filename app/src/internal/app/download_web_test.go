@@ -63,7 +63,7 @@ func TestInterruptedDownloadsPublishCompletedMedia(t *testing.T) {
 			}
 			var slug, id string
 			if mode == "plan-skip" {
-				result, err := f.RunPlannedArchive(ctx, library, "plan", "run", "Demo", "Demo", "", func(taskID string) error { id = taskID; return nil }, func(context.Context, func(string)) (PlannedArchiveInput, error) {
+				result, err := f.RunPlannedArchive(ctx, library, "plan", "run", "Demo", "Demo", "", func(taskID string) error { id = taskID; return nil }, func(context.Context, func(PreparationProgress)) (PlannedArchiveInput, error) {
 					return PlannedArchiveInput{ChatID: "99", ChatType: "private_group", Source: src, IncludeHistory: true, MediaKinds: []string{"image"}}, nil
 				}, func(PlannedArchiveResult) error { return nil })
 				if !errors.Is(err, context.Canceled) {
@@ -136,6 +136,29 @@ func (f *Facade) waitForWebWorker(ctx context.Context) bool {
 	f.taskSaveMu.Lock()
 	f.taskSaveMu.Unlock()
 	return true
+}
+
+func TestMissingProgressReportsRealSourceCounts(t *testing.T) {
+	a := &App{Settings: defaultSettings(), ConfigDir: t.TempDir()}
+	a.Settings.LibraryRoot = t.TempDir()
+	src := filepath.Join(t.TempDir(), "result.json")
+	data := []byte(`{"id":91,"name":"demo","messages":[{"id":1,"type":"message","text":"no media"},{"id":2,"type":"message","photo":"x.jpg"},{"id":3,"type":"message","photo":"y.jpg"}]}`)
+	if err := os.WriteFile(src, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	meta, _, err := a.importResultJSONMode(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reports []PreparationProgress
+	n, _, err := a.generateMissingProgress(context.Background(), meta.Slug, map[string]bool{"3": true}, 90, func(p PreparationProgress) { reports = append(reports, p) })
+	if err != nil || n != 1 || len(reports) < 2 {
+		t.Fatalf("plan: %d reports=%+v err=%v", n, reports, err)
+	}
+	first, last := reports[0], reports[len(reports)-1]
+	if first.Total != 3 || first.Done != 1 || last.Done != 3 || last.Total != 3 || last.End != 99 {
+		t.Fatalf("counts should reflect input rows, not missing media: %+v", reports)
+	}
 }
 
 func TestImportPreservesUnreadableHistory(t *testing.T) {
