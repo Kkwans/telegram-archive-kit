@@ -6,9 +6,11 @@
 
 ```text
 Telegram Archive Library/            ← 数据目录，可整体备份/迁移
-├── index.html                       ← 档案库首页（唯一入口）
+├── index.html                       ← 经典版（Prism Archive）
+├── reader.html                      ← 澄阅（完整阅读）
+├── gallery.html                     ← 拾光（媒体浏览）
 ├── library.json                     ← 聊天清单（机器可读）
-├── library-data.js                  ← 首页数据（index.html 加载）
+├── library-data.js                  ← 三套网页共用的聊天清单
 ├── chat-groups.json                 ← 旧版聊天整理数据（保留兼容读取）
 ├── chat-organization-history/       ← 分组、归属和显示名称的历史快照
 ├── assets/                          ← 网页样式、脚本
@@ -16,7 +18,8 @@ Telegram Archive Library/            ← 数据目录，可整体备份/迁移
 │   ├── tak-bridge.css/.js           ← 聊天页搜索/日期/定位桥接层
 │   ├── tak-lightbox.css/.js         ← 灯箱
 │   ├── tak-prelude.js               ← 六种消息合并模式
-│   ├── favicon.ico                  ← 图标
+│   ├── themes.js / theme-icons.js   ← 本地网页入口清单与离线图标
+│   ├── reader* / gallery*           ← 澄阅和拾光的界面资源
 │   └── beautifier/                  ← 内置完整版美化主题（telegram-export-beautifier，style.css / script.js 与来源记录）
 ├── .logs/                           ← 运行日志
 │   ├── tak-YYYYMMDD.log             ← TAK 日志
@@ -41,6 +44,8 @@ chat_<聊天名称>__<ChatID>/
 ├── thumbs/                          ← 约 720px 的缩略图缓存（按内容哈希命名）
 ├── data/
 │   ├── archive-data.js              ← 消息数据（网页加载）
+│   ├── reader-cover.js              ← 聊天封面相对路径，无可用图片时为 null
+│   ├── media-index.js               ← 媒体索引与原消息页码
 │   ├── search-index.js              ← 全文搜索索引
 │   └── date-index.js                ← 跨页日期索引
 ├── messages.html, messages2.html …  ← 默认视图分页（每页 1000 条）

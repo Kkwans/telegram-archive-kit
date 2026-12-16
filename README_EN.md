@@ -71,8 +71,15 @@ Task information includes the start time and elapsed time. After completion, it 
 
 ![Prism Archive showing a sample conversation and photo group](docs/images/web-archive.jpg)
 
-- **On this computer** — Open `index.html` in the library root. Search messages, jump to dates or browse media by type, filename and time. You can return to the original message from the media viewer.
-- **On a phone or tablet** — Choose a LAN interface or Tailscale under **网页部署** and start the read-only service. Open the displayed address on the other device. Keep the host running and limit access to trusted devices.
+Use the menu next to **打开档案库网页** or open one of the files in the library root. All three views share the same messages and media.
+
+| View | Local entry | Best for |
+| --- | --- | --- |
+| Classic · Prism Archive | `index.html` | The original layout with full-text search and date navigation |
+| Reader · 澄阅 | `reader.html` | Pin chats, resume reading, and adjust text size, preview size and image fit |
+| Gallery · 拾光 | `gallery.html` | Browse photos and videos, filter by type, save favorites and jump to the original message |
+
+- **On a phone or tablet** — Under **网页部署**, select one or more views, choose the default, and start the service on a LAN interface or Tailscale. Select a view to copy its link or scan its QR code. All views share the same port and chat selection. **Gallery still allows access to original messages.** Keep the host running and limit access to trusted devices.
 - **On a NAS** — Use an SMB / UNC path or a configured remote connection. Reconnect an offline share before updating or rebuilding the archive.
 
 ## Optional proxy

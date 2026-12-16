@@ -29,7 +29,7 @@
 - **Wails v3**（<https://github.com/wailsapp/wails/v3>，MIT）：Windows 原生窗口、WebView2 宿主、托盘与单实例。
 - **React 19 / React DOM**（<https://react.dev>，MIT）：界面组件。
 - **Vite**（<https://vite.dev>，MIT）与 **TypeScript**（<https://www.typescriptlang.org>，Apache-2.0）：前端构建与类型检查。
-- **Lucide**（<https://lucide.dev>，ISC）：图标。
+- **Lucide**（<https://lucide.dev>，ISC，含源自 Feather 的 MIT 部分）用于桌面端和档案库网页。运行 `app/src/desktop/frontend/scripts/archive-icons.cjs` 可从已安装的 lucide-react 生成离线图标，许可随 `theme-icons.js` 一并保留。
 - **yet-another-react-lightbox**（<https://yet-another-react-lightbox.com>，MIT）：图片查看器的缩放、缩略图、全屏与键盘导航。
 - **Vidstack**（<https://vidstack.io>，MIT）：视频/音频播放器的控制条、播放列表、倍速、画中画与全屏。
 - **Microsoft Edge WebView2**：由 Windows 系统提供的运行时（Win11 自带；Win10 需单独安装），TAK 不打包其二进制。
