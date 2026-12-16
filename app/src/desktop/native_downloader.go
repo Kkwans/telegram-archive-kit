@@ -1300,7 +1300,7 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 
 	// 1. Fast path: check in-memory and cached online chats for AccessHash.
 	if d.online != nil {
-		if c, ok := d.online.ChatByID(chatID); ok {
+		if c, ok := d.online.ChatByID(ns, chatID); ok {
 			if p := peerInputFromChat(c); p != nil {
 				return cachePeer(p), nil
 			}

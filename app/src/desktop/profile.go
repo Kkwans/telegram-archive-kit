@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/gotd/td/tgerr"
 	"go.etcd.io/bbolt"
 	xproxy "golang.org/x/net/proxy"
+	takapp "telegramarchivekit/internal/app"
 )
 
 var (
@@ -66,8 +68,13 @@ func profileKey(ns string) string {
 			b.WriteRune(r)
 		}
 	}
-	if b.Len() == 0 {
+	if ns == "" {
 		return "default"
+	}
+	if b.String() != ns {
+		// Stripping non-ASCII characters can collapse distinct accounts into
+		// the same cache file, including the default account.
+		return fmt.Sprintf("~%x", sha256.Sum256([]byte(ns)))
 	}
 	return b.String()
 }
@@ -117,6 +124,9 @@ func (s *ProfileService) save(ns, app string, p AccountProfile) {
 }
 
 func tdlSessionPath(ns string) string {
+	if !takapp.ValidTdlNamespace(ns) {
+		return ""
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""

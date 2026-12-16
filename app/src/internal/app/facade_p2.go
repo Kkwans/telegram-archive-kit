@@ -844,6 +844,14 @@ func downloadEngineOrDefault(v string) string {
 }
 
 func (f *Facade) SetSettings(dto SettingsDTO) (SettingsDTO, error) {
+	if ns := strings.TrimSpace(dto.TdlNamespace); ns != "" {
+		if !ValidTdlNamespace(ns) {
+			return f.GetSettings(), errors.New("会话名称不能包含路径、保留文件名或无效字符")
+		}
+		if ns != f.TdlNamespace() && (f.Running() || f.LoginActive() || f.hasRunningTasks()) {
+			return f.GetSettings(), errors.New("任务或登录进行中，请稍后切换会话")
+		}
+	}
 	if dto.Concurrent < 1 || dto.Concurrent > 8 {
 		return f.GetSettings(), errors.New("并发文件任务需在 1–8 之间")
 	}

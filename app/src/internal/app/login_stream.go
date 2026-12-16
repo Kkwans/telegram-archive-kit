@@ -323,13 +323,15 @@ func (f *Facade) StartLogin(kind string) (LoginStateDTO, error) {
 		return LoginStateDTO{}, fmt.Errorf("检测到 tdl.exe 正在运行，请先结束它再登录")
 	}
 	f.mu.Lock()
-	if f.op != nil {
+	if f.op != nil || f.bulkDownloading {
 		f.mu.Unlock()
 		return LoginStateDTO{}, ErrOperationRunning
 	}
-	if f.login != nil && f.login.snapshot().State == "waiting" {
-		f.mu.Unlock()
-		return LoginStateDTO{}, fmt.Errorf("已有登录会话正在进行")
+	if f.login != nil {
+		if state := f.login.snapshot().State; state == "starting" || state == "waiting" {
+			f.mu.Unlock()
+			return LoginStateDTO{}, fmt.Errorf("已有登录会话正在进行")
+		}
 	}
 	launcher := f.loginLaunch
 	ctx, cancel := context.WithCancel(context.Background())
@@ -463,6 +465,5 @@ func (f *Facade) LoginCancel(id string) bool {
 		return false
 	}
 	sess.cancel()
-	_ = killAllTdl()
 	return true
 }

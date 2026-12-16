@@ -900,7 +900,7 @@ func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
 		return localOnlineArchive{}
 	}
 	sameNameOnline := 0
-	for _, oc := range b.online.Chats() {
+	for _, oc := range b.online.Chats(b.facade.TdlNamespace()) {
 		if normalizeChatTitle(oc.Name) == name {
 			sameNameOnline++
 			if sameNameOnline > 1 {
@@ -1031,7 +1031,7 @@ func (b *Bridge) OnlineChatForSlug(slug string) (OnlineChat, error) {
 		}
 		id = parsed
 	}
-	live := b.online.Chats()
+	live := b.online.Chats(info.Namespace)
 	if id > 0 {
 		if chat, ok := findOnlineChatByID(live, id); ok {
 			return chat, nil
@@ -1081,7 +1081,7 @@ func (b *Bridge) resolveOnlineChat(peerKey string, timeout time.Duration) (Onlin
 
 func (b *Bridge) resolveOnlineChatContext(ctx context.Context, peerKey string, timeout time.Duration) (OnlineChat, error) {
 	info := b.facade.AccountInfo()
-	chat, ok := b.online.Chat(peerKey)
+	chat, ok := b.online.Chat(info.Namespace, peerKey)
 	if !ok {
 		if cached, found := b.online.CachedChat(info.Namespace, peerKey); found {
 			chat = cached
@@ -1100,7 +1100,7 @@ func (b *Bridge) resolveOnlineChatContext(ctx context.Context, peerKey string, t
 		}
 		return OnlineChat{}, friendlyOnlineError(fmt.Errorf("该会话缺少访问凭据，请在网络恢复后刷新在线列表：%w", err))
 	}
-	if chat, ok = b.online.Chat(peerKey); ok {
+	if chat, ok = b.online.Chat(info.Namespace, peerKey); ok {
 		if needsAccessHash && chat.AccessHash == 0 {
 			return OnlineChat{}, errors.New("该会话缺少访问凭据，请重新登录或稍后刷新在线列表")
 		}

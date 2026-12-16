@@ -179,7 +179,6 @@ func (f *Facade) Shutdown() {
 	f.mu.Unlock()
 	if s != nil {
 		s.cancel()
-		_ = killAllTdl()
 	}
 	// Downloads also own a tdl child; without this a quit leaves it running,
 	// holding the session file and continuing to write into the library.

@@ -9,6 +9,36 @@ import (
 	takapp "telegramarchivekit/internal/app"
 )
 
+func TestNamespaceCacheIsolation(t *testing.T) {
+	if profileKey("default") != "default" || profileKey("work-1") != "work-1" {
+		t.Fatal("existing plain account keys changed")
+	}
+	if profileKey("资料") == profileKey("default") || profileKey("a.b") == profileKey("ab") {
+		t.Fatal("different namespaces share a cache")
+	}
+	for _, ns := range []string{".", "..", "../demo", "a:b", "name."} {
+		if tdlSessionPath(ns) != "" {
+			t.Fatalf("invalid session path accepted: %q", ns)
+		}
+	}
+}
+
+func TestLiveDialogsStayInTheirSession(t *testing.T) {
+	s := NewOnlineService(t.TempDir())
+	s.refsNS = "first"
+	chat := OnlineChat{ID: 7, Peer: "user:7", Name: "sample"}
+	s.chats[chat.Peer] = chat
+	if _, ok := s.Chat("second", chat.Peer); ok {
+		t.Fatal("peer resolved in another session")
+	}
+	if _, ok := s.ChatByID("second", chat.ID); ok || len(s.Chats("second")) != 0 {
+		t.Fatal("old session leaked into download or name matching")
+	}
+	if got, ok := s.Chat("first", chat.Peer); !ok || got != chat {
+		t.Fatal("original session lost its dialog")
+	}
+}
+
 func TestMatchOnlineChatByName(t *testing.T) {
 	chats := []OnlineChat{
 		{ID: 1, Name: "小反差"},

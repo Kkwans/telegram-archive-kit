@@ -6449,6 +6449,7 @@ export function Account({ ctx }: { ctx: PageCtx }) {
   const [showRaw, setShowRaw] = useState(false);
   const [ready, setReady] = useState(false);
   const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const [killConfirm, setKillConfirm] = useState(false);
   const autoChecked = useRef(false);
 
   const loadInfo = () => {
@@ -6563,6 +6564,7 @@ export function Account({ ctx }: { ctx: PageCtx }) {
   };
 
   const killTdl = async () => {
+    setKillConfirm(false);
     setBusy("kill");
     try {
       await call("killTdl");
@@ -6795,8 +6797,8 @@ ID ${profile.userId}`;
               </button>
             )}
             {info?.running && (
-              <button className="btn sm danger" disabled={busy === "kill"} onClick={killTdl}>
-                <WifiOff size={12} /> 结束 tdl
+              <button className="btn sm danger" disabled={!!busy || running || active} onClick={() => setKillConfirm(true)}>
+                <WifiOff size={12} /> 结束所有 tdl 进程
               </button>
             )}
           </div>
@@ -6908,6 +6910,15 @@ ID ${profile.userId}`;
       </section>
       )}
 
+      <ConfirmDialog
+        open={killConfirm}
+        title="结束所有 tdl 进程？"
+        message="这会中断本机所有 tdl 下载和登录，包括从其他程序启动的任务。"
+        confirmLabel="全部结束"
+        danger
+        onConfirm={() => void killTdl()}
+        onCancel={() => setKillConfirm(false)}
+      />
       <ConfirmDialog
         open={logoutConfirm}
         title="退出当前 Telegram 会话？"

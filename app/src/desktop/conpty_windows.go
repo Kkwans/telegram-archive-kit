@@ -23,6 +23,8 @@ type conptySession struct {
 	consoleOut windows.Handle
 	hpc        windows.Handle
 	pi         windows.ProcessInformation
+	stopWatch  func() bool
+	watchDone  chan struct{}
 	once       sync.Once
 }
 
@@ -48,6 +50,11 @@ func (c *conptySession) Write(p []byte) (int, error) {
 
 func (c *conptySession) Close() error {
 	c.once.Do(func() {
+		// Disarm cancellation before releasing the process handle. A later
+		// logout or application quit must never act on a recycled handle.
+		if c.stopWatch != nil && !c.stopWatch() {
+			<-c.watchDone
+		}
 		if c.hpc != 0 {
 			windows.ClosePseudoConsole(c.hpc)
 		}
@@ -148,10 +155,11 @@ func newConPTYLauncher() func(ctx context.Context, exe string, args []string) (i
 		windows.CloseHandle(pi.Thread)
 
 		c := &conptySession{in: inWrite, out: outRead, consoleIn: inRead, consoleOut: outWrite, hpc: hpc, pi: pi}
-		go func() {
-			<-ctx.Done()
+		c.watchDone = make(chan struct{})
+		c.stopWatch = context.AfterFunc(ctx, func() {
+			defer close(c.watchDone)
 			_ = windows.TerminateProcess(pi.Process, 1)
-		}()
+		})
 		waitFn := func() error {
 			_, _ = windows.WaitForSingleObject(pi.Process, windows.INFINITE)
 			var code uint32

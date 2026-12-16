@@ -39,10 +39,16 @@ func (a *App) tdlNamespace() string {
 	return ns
 }
 
+// ValidTdlNamespace accepts a single Windows filename, never a path or alias.
+func ValidTdlNamespace(ns string) bool {
+	return ns != "" && ns != "." && ns == strings.TrimSpace(ns) && !strings.HasSuffix(ns, ".") &&
+		filepath.IsLocal(ns) && !strings.ContainsAny(ns, "/\\:*?\"<>|\x00")
+}
+
 func (a *App) tdlSessionFile() string {
 	ns := a.tdlNamespace()
-	if ns != filepath.Base(ns) || strings.ContainsAny(ns, `/\:`) {
-		ns = "default"
+	if !ValidTdlNamespace(ns) {
+		return ""
 	}
 	return filepath.Join(tdlDataDir(), "data", ns)
 }
@@ -120,10 +126,14 @@ func (f *Facade) exportAccountInfo() *ExportAccountDTO {
 }
 
 func (f *Facade) LogoutTdl() error {
+	if !ValidTdlNamespace(f.TdlNamespace()) {
+		return fmt.Errorf("当前会话名称无效，请先检查设置")
+	}
+	if f.Running() || f.LoginActive() {
+		return ErrOperationRunning
+	}
 	if isTdlRunning() {
-		if err := killAllTdl(); err != nil {
-			return fmt.Errorf("请先结束 tdl 进程：%w", err)
-		}
+		return fmt.Errorf("tdl 正在运行，请先结束相关任务再退出登录")
 	}
 	src := f.a.tdlSessionFile()
 	if st, err := os.Stat(src); err != nil || st.IsDir() {
@@ -133,7 +143,7 @@ func (f *Facade) LogoutTdl() error {
 	if err := os.MkdirAll(backupDir, 0755); err != nil {
 		return err
 	}
-	dst := filepath.Join(backupDir, f.a.tdlNamespace()+"-"+time.Now().Format("20060102-150405"))
+	dst := filepath.Join(backupDir, f.a.tdlNamespace()+"-"+time.Now().Format("20060102-150405.000000000"))
 	if err := copyFile(src, dst); err != nil {
 		return fmt.Errorf("备份会话失败，已取消退出：%w", err)
 	}

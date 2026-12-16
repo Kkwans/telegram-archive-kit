@@ -137,18 +137,24 @@ func (s *OnlineService) CachedChat(ns, peer string) (OnlineChat, bool) {
 	return OnlineChat{}, false
 }
 
-func (s *OnlineService) Chat(peer string) (OnlineChat, bool) {
+func (s *OnlineService) Chat(ns, peer string) (OnlineChat, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refsNS != ns {
+		return OnlineChat{}, false
+	}
 	chat, ok := s.chats[peer]
 	return chat, ok
 }
 
 // ChatByID resolves a Telegram numeric id (the same id stored in a local
 // workspace) back to the live dialog entry.
-func (s *OnlineService) ChatByID(id int64) (OnlineChat, bool) {
+func (s *OnlineService) ChatByID(ns string, id int64) (OnlineChat, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refsNS != ns {
+		return OnlineChat{}, false
+	}
 	for _, chat := range s.chats {
 		if chat.ID == id {
 			return chat, true
@@ -159,9 +165,12 @@ func (s *OnlineService) ChatByID(id int64) (OnlineChat, bool) {
 
 // Chats returns a snapshot of the in-memory dialog list. It is used to match
 // official ChatExport workspaces (which have no numeric id) back to Telegram.
-func (s *OnlineService) Chats() []OnlineChat {
+func (s *OnlineService) Chats(ns string) []OnlineChat {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refsNS != ns {
+		return nil
+	}
 	out := make([]OnlineChat, 0, len(s.chats))
 	for _, chat := range s.chats {
 		out = append(out, chat)
