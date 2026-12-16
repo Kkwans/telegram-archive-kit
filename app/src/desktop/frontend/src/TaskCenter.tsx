@@ -39,6 +39,7 @@ import {
   Video,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { call } from "./rpc";
 import { Select } from "./Select";
@@ -252,7 +253,6 @@ function PreparationPanel({ task, planName, toast }: {
   const progressLabel = `${Number(milestone.toFixed(1))}%`;
   const measured = total > 0 && current >= 0 && current <= total;
   const step = milestone >= 90 ? 3 : milestone >= 68 ? 2 : milestone >= 55 ? 1 : 0;
-  const Icon = planned ? CalendarClock : Download;
   const copyID = async () => {
     try {
       await navigator.clipboard.writeText(task.id);
@@ -263,24 +263,31 @@ function PreparationPanel({ task, planName, toast }: {
   };
   return (
     <section className="task-preparation" aria-label="任务准备进度">
-      <header className="prep-heading">
-        <span className="prep-mark"><Icon size={25} aria-hidden="true" /></span>
-        <div className="prep-name">
-          <span>{planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}</span>
-          <h2>{task.chat || taskTitle(task)}</h2>
-        </div>
-        <div className="prep-clock">
-          <span><Clock3 size={13} /> 已用时间</span>
-          <b><TaskElapsed {...task} /></b>
+      <header className="download-hero running">
+        <div className="overview-head">
+          <div className="download-hero-icon" data-tip="准备进度根据各阶段的处理量估算，不代表已下载的文件比例"
+            style={{ background: `conic-gradient(var(--accent) ${progressLabel}, var(--surface-3) 0)` }}>
+            <b>{progressLabel}</b>
+          </div>
+          <div className="overview-identity">
+            <div className="overview-title">
+              <h2>{task.chat || taskTitle(task)}</h2>
+              <span className="overview-badge">准备中 · 估算</span>
+            </div>
+            <div className="overview-meta">
+              <span>{planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}</span>
+            </div>
+          </div>
+          <div className="prep-clock">
+            <span><Clock3 size={13} /> 已用时间</span>
+            <b><TaskElapsed {...task} /></b>
+          </div>
         </div>
       </header>
       <div className="prep-body">
         <div className="prep-status" role="status">
           <Loader2 className="spin" size={19} aria-hidden="true" />
           <strong>{task.detail || (planned ? "正在连接 Telegram…" : "正在核对本地媒体…")}</strong>
-          <div className="prep-percent" data-tip="准备进度根据各阶段的处理量估算，不代表已下载的文件比例">
-            <small>准备进度 · 估算</small><b>{progressLabel}</b>
-          </div>
         </div>
         <div className="prep-track" role="progressbar" aria-label="预计准备进度" aria-valuenow={milestone}
           aria-valuemin={0} aria-valuemax={100}><i style={{ width: progressLabel }} /></div>
@@ -927,6 +934,111 @@ interface DownloadConfigDraft {
   reconnectTimeout: string;
 }
 
+function DownloadRate({ task, speed }: { task: TaskDetail; speed: number }) {
+  const samples = task.series?.slice(-28).map((point) => point.now) ?? [];
+  const max = Math.max(1, ...samples);
+  const points = samples.map((value, i) =>
+    `${(i / Math.max(1, samples.length - 1) * 100).toFixed(2)},${(26 - value / max * 24).toFixed(2)}`
+  ).join(" ");
+  return (
+    <div className="overview-rate">
+      <div><Zap size={15} />实时速度 <SpeedValue value={speed} missing="0 B/s" /></div>
+      {samples.length > 1 && <svg className="download-meter-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+        <polygon points={`0,28 ${points} 100,28`} />
+        <polyline points={points} vectorEffect="non-scaling-stroke" />
+      </svg>}
+    </div>
+  );
+}
+
+function OverviewTime({ task, live }: { task: TaskDetail; live: boolean }) {
+  if (live) return <div><dt>预计剩余</dt><dd>{remainingTime(task.etaMs)}</dd></div>;
+  const retry = task.state === "retrying";
+  const time = retry ? task.nextRetryAt : task.finishedAt;
+  if (!time) return <div><dt>累计耗时</dt><dd><TaskElapsed {...task} /></dd></div>;
+  const otherDay = dateTime(time).slice(0, 10) !== dateTime(task.startedAt).slice(0, 10);
+  return <div>
+    <dt>{retry ? "下次重试" : task.state === "paused" ? "暂停时间" : "结束时间"}</dt>
+    <dd data-tip={dateTimePrecise(time)}>{clockText(time, otherDay)}</dd>
+  </div>;
+}
+
+function DownloadOverview({ task, speed, percent, result, pausing }: {
+  task: TaskDetail; speed: number; percent: number; result: string; pausing: boolean;
+}) {
+  const { state, phase } = task;
+  const batch = task.kind === "online-update-batch";
+  const running = state === "running";
+  const live = running && !batch && !pausing && phase !== "building" && phase !== "reconnecting" && phase !== "retrying";
+  const progress = Math.round(percent);
+  const title = batch ? task.title : task.chat || taskTitle(task);
+  const kind = batch ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新")
+    : task.kind === "sync" ? "下载聊天" : kindMeta(task.kind).label;
+  const stage = pausing ? "正在暂停" : phase === "building" ? "收尾中" : phase === "reconnecting" ? "重连中"
+    : phase === "retrying" ? "重试中" : batch ? "进行中" : "下载中";
+  const status = {
+    running: { icon: Loader2, tone: "running", label: stage, heading: batch ? "当前进度" : stage },
+    paused: { icon: Pause, tone: "warning", label: "已暂停", heading: "下载进度已保留" },
+    stopped: { icon: Square, tone: "stopped", label: "已终止", heading: "本轮任务已结束" },
+    failed: { icon: X, tone: "failed", label: "失败", heading: "失败原因" },
+    retrying: { icon: RefreshCw, tone: "warning", label: "等待重试", heading: "等待自动重试" },
+    partial: { icon: AlertTriangle, tone: "warning", label: "部分完成", heading: "部分内容未完成" },
+    done: { icon: Check, tone: "done", label: "已完成", heading: "任务已完成" },
+  }[state];
+  const Icon = status.icon;
+  const description = state === "paused" ? "继续任务时将从断点恢复" :
+    state === "stopped" ? task.error || "已保留下载文件和任务记录" :
+    state === "retrying" && !task.error && !task.detail ? "将按计划重新尝试下载" :
+    state === "done" && !task.detail && !task.error && !noNewMedia(task) ? `累计耗时 ${fmtDuration(taskElapsed(task))}` : result;
+  const showProgress = !running && (batch || !!task.total || !!task.totalBytes);
+  return (
+    <section className={`download-hero ${status.tone}`} aria-label="任务概览">
+      <div className="overview-head">
+        <div className="download-hero-icon" role="progressbar" aria-label="任务进度" aria-valuenow={progress}
+          style={running ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) 0)` } : undefined}>
+          {running ? <b>{progress}%</b> : <Icon size={34} strokeWidth={2.2} />}
+        </div>
+        <div className="overview-identity">
+          <div className="overview-title">
+            <h2 data-tip={title}>{title}</h2>
+            <span className="overview-badge">
+              {live ? <i /> : <Icon className={running ? "spin" : undefined} size={14} />}
+              {live && !task.bytes && task.detail?.startsWith("正在连接") ? "连接中" : status.label}
+              {showProgress && <span>{progress}%</span>}
+            </span>
+          </div>
+          <div className="overview-meta">
+            {title !== kind && <span>{kind}</span>}<span data-tip={dateTimePrecise(task.startedAt)}>开始 {dateTime(task.startedAt)}</span>
+            {live && task.bytes === 0 && task.detail && !task.detail.startsWith("正在下载") && <span data-tip={task.detail}>{task.detail}</span>}
+          </div>
+        </div>
+        {live ? <DownloadRate task={task} speed={speed} /> :
+          <div className="overview-note" role="status">
+            <b>{status.heading}</b>
+            <span data-tip={description}>{description}</span>
+          </div>}
+        {!running && <span className="download-hero-watermark" aria-hidden="true"><Icon size={80} strokeWidth={1.4} /></span>}
+      </div>
+      <dl className="overview-metrics">
+        {batch ? <>
+          <div><dt>预计下载</dt><dd>{task.totalBytes ? bytes(task.totalBytes) : "—"}</dd></div>
+          <div><dt>已完成 / 总聊天</dt><dd>{task.batch?.filter(item => item.state === "done").length ?? 0} <small>/ {task.batch?.length ?? 0} 个</small></dd></div>
+          <div><dt>消息</dt><dd>{(task.messages ?? 0).toLocaleString()} <small>条</small></dd></div>
+          <div><dt>媒体</dt><dd>{(task.media ?? 0).toLocaleString()} <small>个 · 图片 {task.images ?? 0} / 视频 {task.videos ?? 0}</small></dd></div>
+        </> : <>
+          <div><dt>已下载 / {task.totalBytesEstimated ? "预计总大小" : "总大小"}</dt>
+            <dd>{bytes(task.bytes ?? 0)} <small>/ {task.totalBytes ? bytes(task.totalBytes) : "—"}</small></dd></div>
+          <div><dt>已完成 / 总媒体</dt>
+            <dd>{(task.done ?? 0).toLocaleString()} <small>/ {task.total?.toLocaleString() ?? "—"} 个</small></dd></div>
+          <div><dt>平均速度</dt><dd><SpeedValue value={task.avgSpeed} /></dd></div>
+          <div><dt>峰值速度</dt><dd><SpeedValue value={task.peakSpeed} /></dd></div>
+        </>}
+        <OverviewTime task={task} live={live} />
+      </dl>
+    </section>
+  );
+}
+
 export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask, onOpenBatchChildTask, onOpenPlans, toast, fromPlan = false, backLabel }: {
   task: TaskDetail;
   taskIds: ReadonlySet<string>;
@@ -955,7 +1067,6 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const planned = task.kind === "sync-plan";
   const batchTask = task.kind === "online-update-batch";
   const batchItems = task.batch ?? [];
-  const batchCompleted = batchItems.filter((item) => item.state === "done").length;
   const batchHasUnfinished = batchItems.some((item) => item.state !== "done");
   // Plan-sync tasks are download tasks too; only non-download records keep the
   // compact summary layout without transfer modules.
@@ -963,16 +1074,11 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const running = task.state === "running";
   const building = running && task.phase === "building";
   const preparing = preparingTask(task);
-  const reconnecting = running && task.phase === "reconnecting";
   const failed = task.state === "failed";
   const partial = task.state === "partial";
   const paused = task.state === "paused";
-  const retrying = task.state === "retrying";
   const stopped = task.state === "stopped";
   const pausing = pauseRequested && running;
-  const warning = partial || paused || retrying;
-  const noop = noNewMedia(task);
-  const elapsed = taskElapsed(task);
   const percent = task.state === "done" ? 100 : Math.max(0, Math.min(100, task.percent));
   const series = task.series ?? [];
   const active = task.active ?? [];
@@ -1002,7 +1108,6 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
     const totalSize = plannedBytes >= doneSize ? plannedBytes : 0;
     return { ...group, count, done, totalSize, doneSize };
   });
-  const recordedCount = sizedTotals.reduce((sum, item) => sum + item.done, 0);
   const totalCount = sizedTotals.reduce((sum, item) => sum + item.count, 0);
   const planSuffix = task.chat ? ` · ${task.chat}` : "";
   const planName = planned && planSuffix && task.title.endsWith(planSuffix)
@@ -1012,20 +1117,17 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const recordPages = Math.max(1, Math.ceil(completed.length / pageSize));
   const safePage = Math.min(recordPage, recordPages);
   const pageRecords = completed.slice((safePage - 1) * pageSize, safePage * pageSize);
-  const result = task.error || (noop
-    ? "同步完成，本次没有产生媒体下载"
-    : task.detail || (task.state === "done" ? "任务完成" : task.state === "running" ? "任务进行中" : partial ? "部分媒体未能下载" : paused ? "任务已暂停" : stopped ? "任务已终止" : "任务失败"));
-  const displayResult = pausing
-    ? "正在安全暂停，当前文件结束后会保留进度…"
-    : failed ? `失败原因：${result}` : partial ? `部分完成：${result}` : paused ? "任务已暂停，已完成文件和记录会保留" : stopped ? task.error || "任务已终止，已完成文件和记录会保留" : result;
-  const concurrent = Math.max(1, task.concurrent || 4);
-  const threads = Math.max(1, task.threads || 4);
-  const sparkValues = series.slice(-28).map((sample) => sample.now);
-  const sparkLine = sparkValues.length > 1 ? sparkValues : [0, 0];
-  const sparkMax = Math.max(1, ...sparkLine);
-  const sparkPoints = sparkLine.map((value, index) =>
-    `${(index / Math.max(1, sparkLine.length - 1) * 100).toFixed(2)},${(26 - Math.min(1, value / sparkMax) * 24).toFixed(2)}`
-  ).join(" ");
+  const defaultResult = {
+    running: "任务进行中", paused: "任务已暂停", stopped: "任务已终止", done: "任务完成",
+    failed: "任务失败", partial: "部分媒体未能下载", retrying: "等待自动重试",
+  }[task.state];
+  const result = pausing ? "正在安全暂停，当前文件结束后会保留进度…" : task.error ||
+    (noNewMedia(task) ? "同步完成，本次没有产生媒体下载" : task.detail || defaultResult);
+  const currentSettings = running ? transfer : null;
+  const concurrent = task.concurrent || currentSettings?.concurrent;
+  const threads = task.threads || currentSettings?.threads;
+  const stallSeconds = task.stallTimeoutSeconds || currentSettings?.stallTimeoutSeconds;
+  const adjustment = task.transferAdjustment || currentSettings?.transferAdjustment || "";
   const retryLabel: Record<string, string> = {
     increase: "逐步增加线程",
     "increase-both": "线程与并发递增",
@@ -1035,8 +1137,10 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
 
   useEffect(() => {
     if (!running) return;
-    call<Partial<DownloadConfigDraft>>("getSettings")
+    const controller = new AbortController();
+    call<Partial<DownloadConfigDraft>>("getSettings", undefined, controller.signal)
       .then((settings) => {
+        if (controller.signal.aborted) return;
         setTransfer({
           concurrent: task.concurrent ?? settings.concurrent ?? 4,
           threads: task.threads ?? settings.threads ?? 4,
@@ -1050,11 +1154,12 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         });
       })
       .catch(() => undefined);
+    return () => controller.abort();
   }, [running, task.id, task.concurrent, task.threads]);
 
   const openConfig = () => {
     const base = transfer ?? configDraft;
-    setConfigDraft({ ...base, concurrent, threads });
+    setConfigDraft({ ...base, concurrent: concurrent || base.concurrent, threads: threads || base.threads });
     setConfigOpen(true);
   };
 
@@ -1243,97 +1348,12 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
       </div>
 
       {preparing ? <PreparationPanel task={task} planName={planName} toast={toast} /> :
-      <section className={`download-hero ${running ? "running" : stopped ? "stopped" : warning ? "warning" : failed ? "failed" : "done"}`}>
-        <div
-          className="download-hero-icon"
-          role="progressbar"
-          aria-label="下载进度"
-          aria-valuenow={Math.round(percent)}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          style={running ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
-        >
-          {running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
-        </div>
-        <div className="download-hero-main">
-          <span className="download-hero-kicker">{planned ? "计划同步" : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
-          <div className="download-hero-title">
-            <h2>{batchTask || task.kind === "import-official-batch" ? task.title : task.chat || taskTitle(task)}</h2>
-          </div>
-          {building ? (
-            <div className="download-hero-prep" role="status">
-              <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 正在收尾</span>
-              <span className="download-prep-detail">{task.detail || "正在更新网页与媒体索引…"}</span>
-            </div>
-          ) : running && showTransfer ? (
-            <div className="download-hero-configline">
-              <span className="download-config-chip">并发 <b>{concurrent}</b> 个文件</span>
-              <span className="download-config-chip">每文件 <b>{threads}</b> 线程</span>
-              {reconnecting && (
-                <span className="download-prep-pill tone-reconnecting"><RefreshCw size={12} className="spin" /> {task.detail || "正在自动重建连接并恢复下载…"}</span>
-              )}
-              {!reconnecting && task.detail && task.bytes === 0 && (
-                <span className="download-prep-detail">{task.detail}</span>
-              )}
-            </div>
-          ) : (
-            <p className={`download-hero-desc ${failed ? "bad" : warning ? "warn" : ""}`} data-tip={result}>{displayResult}</p>
-          )}
-          <div className="download-hero-info">
-            <span>开始 <b>{dateTime(task.startedAt)}</b></span>
-            {showTransfer && <span>峰值速度 <b><SpeedValue value={task.peakSpeed} /></b></span>}
-            {task.finishedAt ? <span>结束 <b>{dateTime(task.finishedAt)}</b></span> : null}
-          </div>
-        </div>
-        {running && showTransfer && !preparing && !building && (
-          <div className="download-hero-meter running">
-            <span className="download-meter-label"><i />实时速度</span>
-            <div className="download-meter-value"><b><SpeedValue value={speedNow} missing="0 B/s" /></b></div>
-            <svg className="download-meter-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
-              <polygon points={`0,28 ${sparkPoints} 100,28`} />
-              <polyline points={sparkPoints} vectorEffect="non-scaling-stroke" />
-            </svg>
-          </div>
-        )}
-        {!running && (
-          <span className="download-hero-watermark" aria-hidden="true">
-            {stopped ? <Square size={126} strokeWidth={1.4} /> : retrying ? <RefreshCw size={126} strokeWidth={1.4} /> : partial ? <AlertTriangle size={126} strokeWidth={1.4} /> : paused ? <Pause size={126} strokeWidth={1.4} /> : failed ? <X size={132} strokeWidth={1.4} /> : <Check size={144} strokeWidth={1.4} />}
-          </span>
-        )}
-      </section>}
+        <DownloadOverview task={task} speed={speedNow} percent={percent} result={result} pausing={pausing} />}
 
       {!sameLibrary && <div className="task-info-error" role="status">请切换回任务所属档案库后查看聊天或继续下载。</div>}
-      {!running && task.webWarning && !displayResult.includes(task.webWarning) && <div className="task-info-error" role="status">
+      {!running && task.webWarning && !result.includes(task.webWarning) && <div className="task-info-error" role="status">
         <AlertTriangle size={14} /><span>{task.webWarning}</span>
       </div>}
-      {preparing ? null : batchTask ? (
-        <section className="stat-grid download-stats four">
-          <div className="stat"><span>聊天进度</span><div><b>{batchCompleted}</b><em>/ {batchItems.length} 个</em></div></div>
-          <div className="stat"><span>消息</span><div><b>{(task.messages ?? 0).toLocaleString()}</b><em>条</em></div></div>
-          <div className="stat">
-            <span>媒体</span>
-            <div><b>{(task.media ?? 0).toLocaleString()}</b><em>个 · 图片 {task.images ?? 0} / 视频 {task.videos ?? 0}</em></div>
-          </div>
-          <div className="stat"><span>预计下载</span><div><b>{task.totalBytes ? bytes(task.totalBytes) : "—"}</b></div></div>
-        </section>
-      ) : (
-        <section className={`stat-grid download-stats ${showTransfer ? running ? "five" : "four" : "plan-summary-stats"}`}>
-          {!showTransfer && <div className="stat"><span>新增消息</span><div><b>{(task.messages ?? 0).toLocaleString()}</b><em>条</em></div></div>}
-          {running && showTransfer && <div className="stat"><span>实时速度</span><div><b><SpeedValue value={speedNow} missing="0 B/s" /></b></div></div>}
-          {showTransfer && <>
-            <div className="stat"><span>平均速度</span><div><b><SpeedValue value={task.avgSpeed} /></b></div></div>
-            <div className="stat">
-              <span>已下载 / {task.totalBytesEstimated ? "预计总大小" : "总大小"}</span>
-              <div><b>{bytes(task.bytes ?? 0)}</b><em>/ {task.totalBytes ? bytes(task.totalBytes) : "--"}</em></div>
-            </div>
-            <div className="stat"><span>已下载 / 总媒体</span><div><b>{task.done ?? 0}</b><em>/ {task.total ?? 0}</em></div></div>
-          </>}
-          <div className="stat">
-            <span>{running ? "预计还需" : "任务耗时"}</span>
-            <div><b>{running ? (building ? "收尾中" : reconnecting ? "重连中" : remainingTime(task.etaMs)) : fmtDuration(elapsed)}</b></div>
-          </div>
-        </section>
-      )}
 
       {task.kind === "sync-all" && !!task.batch?.length && <section className="panel task-batch-panel">
         <div className="panel-head"><h3><Download size={14} /> 下载聊天</h3><span className="meta">{task.batch.length} 个聊天</span></div>
@@ -1446,41 +1466,36 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         </div>
       </section>}
 
-      {showTransfer && !preparing && totalCount > 0 && <section className="panel download-media-panel">
-        <div className="panel-head">
-          <h3><ChartPie size={14} /> 本次媒体构成</h3>
-          <span className="meta">已下载 {recordedCount.toLocaleString()} / {totalCount.toLocaleString()} 个</span>
+      {showTransfer && !preparing && (totalCount > 0 || running || !!task.total) && (
+        <div className="download-breakdown">
+          {totalCount > 0 && <section className="panel download-media-panel">
+            <h3><ChartPie size={17} />本次媒体构成</h3>
+            <div className="overview-grid">
+              {sizedTotals.map(({ key, icon: Icon, label, done, count, doneSize, totalSize }) => {
+                const size = doneSize > 0 ? bytes(doneSize) : count > 0 && !done && !task.bytes ? "0 B" : "—";
+                const total = totalSize > 0 ? bytes(totalSize) : "—";
+                return <div className={`download-media-card ${key}`} key={key}>
+                  <span className="download-media-icon"><Icon size={17} /></span>
+                  <div>
+                    <div className="overview-count">{label} <b>{done.toLocaleString()}</b> <span>/ {count.toLocaleString()}</span></div>
+                    <div className="overview-size" data-tip={`已下载 ${size} · 总大小 ${total}`}>
+                      {count || doneSize ? `${size} / ${total}` : "—"}
+                    </div>
+                  </div>
+                </div>;
+              })}
+            </div>
+          </section>}
+          <section className="panel download-config-panel">
+            <h3><SlidersHorizontal size={17} />下载配置</h3>
+            <dl className="overview-grid">
+              <div><dt>并发文件</dt><dd>{concurrent ? `${concurrent} 个` : "未记录"}</dd></div>
+              <div><dt>单文件线程</dt><dd>{threads ? `${threads} 条` : "未记录"}</dd></div>
+              <div><dt>卡住判定</dt><dd>{stallSeconds ? `${stallSeconds} 秒` : "未记录"}</dd></div>
+              <div><dt>重试策略</dt><dd>{retryLabel[adjustment] ?? "未记录"}</dd></div>
+            </dl>
+          </section>
         </div>
-        <div className="download-media-grid">
-          {sizedTotals.map((item) => {
-            const Icon = item.icon;
-            return (
-              <div className={`download-media-card ${item.key}`} key={item.key}>
-                <span className="download-media-icon"><Icon size={15} /></span>
-                <div>
-                  <span>{item.label}</span>
-                  <b>{item.done.toLocaleString()} <em>个</em></b>
-                  <small>共 {item.count.toLocaleString()} 个 · {item.totalSize > 0 ? bytes(item.totalSize) : "—"}</small>
-                  <small className="done-size">已下载 {item.doneSize > 0 ? bytes(item.doneSize) : "—"}</small>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>}
-
-      {running && showTransfer && !preparing && !building && (
-        <section className="panel download-config-panel">
-          <div className="panel-head">
-            <h3><SlidersHorizontal size={14} /> 下载配置</h3>
-          </div>
-          <div className="download-config-grid">
-            <div><span>并发文件任务</span><b>{transfer?.concurrent ?? concurrent}<em> 个</em></b></div>
-            <div><span>单文件线程</span><b>{transfer?.threads ?? threads}<em> 条</em></b></div>
-            <div><span>卡住判定</span><b>{transfer?.stallTimeoutSeconds ?? 60}<em> 秒</em></b></div>
-            <div><span>重试策略</span><b>{retryLabel[transfer?.transferAdjustment ?? "increase"] ?? "逐步增加线程"}</b></div>
-          </div>
-        </section>
       )}
 
       {(running || (paused && active.length > 0)) && showTransfer && !preparing && !building && (
@@ -1523,7 +1538,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
       </section>}
 
       {!preparing && <TaskFacts task={task} kind={meta.label} planName={planned ? planName : undefined}
-        result={pausing ? displayResult : result} batch={batchTask || task.kind === "sync-all"} toast={toast}
+        result={result} batch={batchTask || task.kind === "sync-all"} toast={toast}
         speedNow={speedNow} percent={percent} />}
 
       {configOpen && createPortal(

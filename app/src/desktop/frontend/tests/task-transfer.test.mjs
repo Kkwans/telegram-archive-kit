@@ -67,7 +67,7 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     for (const [etaMs,expected] of [[1946000,"32 分 26 秒"],[1945000,"32 分 25 秒"],[7203000,"2:00:03"]]) {
       await render({...task,kind:"sync-plan",title:"每日归档",planKnown:true,done:0,total:17,
         bytes:1842*mb,totalBytes:5734*mb,speedNow:2*mb,etaMs});
-      assert.equal(document.querySelector(".download-stats .stat:last-child b").textContent,expected);
+      assert.equal(document.querySelector(".overview-metrics > div:last-child dd").textContent,expected);
       assert.equal(document.querySelector(".facts-timeline > div:last-child dd").textContent,expected);
     }
     const largeFile = {...file,kind:"file",transferred:1842*mb,expected:2458*mb};
@@ -76,14 +76,32 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     await render({...plan,planMediaBytes:{image:12*mb,video:3264*mb,file:2458*mb}});
     const filePanel = () => document.querySelector(".download-media-card.file");
     assert.match(filePanel().textContent,/2\.4 GB/);
-    assert.match(filePanel().textContent,/已下载 1\.8 GB/);
+    assert.equal(filePanel().querySelector(".overview-size").textContent,"1.8 GB / 2.4 GB");
     await render(plan);
-    assert.match(filePanel().textContent,/共 1 个 · —/);
-    assert.match(filePanel().textContent,/已下载 1\.8 GB/);
+    assert.match(filePanel().querySelector(".overview-count").textContent,/0 \/ 1/);
+    assert.equal(filePanel().querySelector(".overview-size").textContent,"1.8 GB / —");
+    for (const [state,tone] of [["paused","warning"],["retrying","warning"],["partial","warning"],
+      ["stopped","stopped"],["failed","failed"],["done","done"],["running","running"]]) {
+      await render({...plan,state,percent:32,done:5,concurrent:3,threads:6,stallTimeoutSeconds:90,transferAdjustment:"keep"});
+      const header = document.querySelector(".download-hero");
+      assert.ok(header.classList.contains(tone));
+      assert.equal(!!header.querySelector(".overview-head .download-hero-watermark"),state!=="running");
+      assert.equal(!!header.querySelector(".overview-rate"),state==="running");
+      assert.doesNotMatch(header.querySelector(".overview-meta").textContent,/已完成/);
+      const metrics = [...header.querySelectorAll(".overview-metrics dt")].map(el=>el.textContent);
+      assert.deepEqual(metrics.slice(0,4),["已下载 / 总大小","已完成 / 总媒体","平均速度","峰值速度"]);
+      assert.match(header.querySelector(".overview-metrics > div:nth-child(2) dd").textContent,/5 \/ 17 个/);
+      assert.match(document.querySelector(".download-config-panel").textContent,/90 秒.*保持当前配置/);
+    }
+    await render({...task,phase:"preparing",preparePermille:746,prepareCurrent:4,prepareTotal:8,prepareUnit:"条消息"});
+    assert.match(document.querySelector(".download-hero-icon").textContent,/74\.6%/);
+    assert.match(document.querySelector(".prep-count").textContent,/本步 50%/);
+    assert.equal(document.querySelector(".overview-metrics"),null);
     await render({...task,state:"failed",active:[],chat:"同名群",chatId:"12345",detail:"连接中断",
       finishedAt:task.startedAt+2000,elapsedMs:2000,total:2,done:1,totalBytes:2*mb,bytes:mb,
       percent:50,avgSpeed:mb,peakSpeed:20*mb});
     const facts = document.querySelector(".task-facts");
+    assert.match(document.querySelector(".download-config-panel").textContent,/未记录/);
     assert.match(facts.querySelector(".facts-context").textContent,/同名群ID 12345/);
     assert.match(facts.querySelector(".facts-timeline").textContent,/结束时间/);
     assert.equal(facts.querySelector(".facts-track i").style.width,"50%");
@@ -93,6 +111,7 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
       {name:"群一",slug:"one",state:"done"},{name:"群二",slug:"two",state:"running"},
     ],totalBytes:2*mb,percent:60});
     assert.match(document.querySelector(".facts-volume").textContent,/已完成 1 \/ 2 个聊天/);
+    assert.match(document.querySelector(".overview-metrics > div:nth-child(2)").textContent,/1 \/ 2 个/);
     assert.doesNotMatch(document.querySelector(".facts-volume").textContent,/0 B/);
   } finally {
     await React.act(async()=>root.unmount());
