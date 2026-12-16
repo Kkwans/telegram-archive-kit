@@ -269,9 +269,11 @@ function PreparationPanel({ task, planName, toast }: {
             <b>{progressLabel}</b>
           </div>
           <div className="overview-identity">
-            <h2>{task.chat || taskTitle(task)}</h2>
-            <div className="overview-meta">
+            <div className="overview-title">
+              <h2>{task.chat || taskTitle(task)}</h2>
               <span className="overview-state">准备中 · 估算</span>
+            </div>
+            <div className="overview-meta">
               <span>{planned ? <CalendarClock size={15} /> : <Download size={15} />}
                 {planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}
               </span>
@@ -1012,12 +1014,14 @@ function DownloadOverview({ task, speed, percent, result, pausing }: {
           {running ? <b>{progress}%</b> : <Icon size={34} strokeWidth={2.2} />}
         </div>
         <div className="overview-identity">
-          <h2 data-tip={title}>{title}</h2>
-          <div className="overview-meta">
+          <div className="overview-title">
+            <h2 data-tip={title}>{title}</h2>
             <span className="overview-state">
               {connecting ? "连接中" : status.label}
               {showProgress && state !== "done" && ` · ${progress}%`}
             </span>
+          </div>
+          <div className="overview-meta">
             {title !== kind && <span><SourceIcon size={15} />{kind}</span>}
             <span data-tip={dateTimePrecise(task.startedAt)}><Clock3 size={15} />开始于 {dateTime(task.startedAt)}</span>
           </div>

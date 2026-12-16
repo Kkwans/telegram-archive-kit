@@ -71,7 +71,8 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
         series:[{now:mb,at:task.startedAt},{now:2*mb,at:task.startedAt+2000}],
         bytes:1842*mb,totalBytes:5734*mb,speedNow:2*mb,etaMs});
       assert.equal(document.querySelector(".overview-identity h2").textContent,"城市影像研究所");
-      assert.match(document.querySelector(".overview-meta").textContent,/下载中.*计划同步.*开始于/);
+      assert.equal(document.querySelector(".overview-title h2 + .overview-state").textContent,"下载中");
+      assert.match(document.querySelector(".overview-meta").textContent,/计划同步.*开始于/);
       assert.match(document.querySelector(".overview-rate .normal").textContent,/2\.0 MB\/s/);
       assert.equal(document.querySelectorAll(".overview-rate svg path").length,2);
       assert.equal(document.querySelector(".overview-metrics > div:last-child dd").textContent,expected);
@@ -95,7 +96,8 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
       assert.equal(!!header.querySelector(".overview-head .download-hero-watermark"),state!=="running");
       assert.equal(!!header.querySelector(".overview-rate"),state==="running");
       assert.doesNotMatch(header.querySelector(".overview-meta").textContent,/5 \/ 17/);
-      assert.ok(header.querySelector(".overview-meta .overview-state"));
+      assert.ok(header.querySelector(".overview-title h2 + .overview-state"));
+      assert.equal(header.querySelector(".overview-meta .overview-state"),null);
       const metrics = [...header.querySelectorAll(".overview-metrics dt")].map(el=>el.textContent);
       assert.deepEqual(metrics.slice(0,4),["已下载 / 总大小","已完成 / 总媒体","平均速度","峰值速度"]);
       assert.match(header.querySelector(".overview-metrics > div:nth-child(2) dd").textContent,/5 \/ 17 个/);
@@ -103,6 +105,7 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     }
     await render({...task,phase:"preparing",preparePermille:746,prepareCurrent:4,prepareTotal:8,prepareUnit:"条消息"});
     assert.match(document.querySelector(".download-hero-icon").textContent,/74\.6%/);
+    assert.match(document.querySelector(".overview-title h2 + .overview-state").textContent,/准备中/);
     assert.match(document.querySelector(".prep-count").textContent,/本步 50%/);
     assert.equal(document.querySelector(".overview-metrics"),null);
     await render({...task,state:"failed",active:[],chat:"同名群",chatId:"12345",detail:"连接中断",

@@ -8,14 +8,18 @@
 .overview-head { position: relative; display: flex; align-items: center; min-height: 106px; gap: 18px; padding: 19px 24px; }
 .overview-identity { flex: 1; min-width: 0; }
 .overview-meta, .overview-meta > span, .download-breakdown h3 { display: flex; align-items: center; }
-.overview-identity h2 {
-  margin: 0; font-size: 21px; line-height: 1.35; font-weight: 660;
+.overview-title { display: flex; align-items: flex-start; gap: 14px; --title-height: 28px; }
+.overview-title h2 {
+  margin: 0; min-width: 0; font-size: 21px; line-height: var(--title-height); font-weight: 660;
   letter-spacing: -.25px; overflow-wrap: anywhere; text-wrap: balance;
 }
 .overview-meta { gap: 6px 20px; margin-top: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13px; }
 .overview-meta > span { gap: 6px; overflow-wrap: anywhere; }
 .overview-meta svg { flex: none; }
-.overview-state { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.overview-state {
+  display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: var(--title-height);
+  color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap;
+}
 .overview-state::before {
   content: ""; width: 7px; height: 7px; margin: 0 3px; border-radius: 50%;
   background: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb,var(--tone) 12%,transparent);
@@ -100,7 +104,8 @@ html[data-theme="dark"] .download-media-card.file .download-media-icon { color: 
   .overview-reading { display: flex; align-items: center; gap: 10px; }
   .overview-rate .speed-reading { font-size: 21px; }
   .overview-rate svg { height: 34px; }
-  .overview-identity h2 { font-size: 18px; }
+  .overview-title { --title-height: 25px; gap: 10px; }
+  .overview-title h2 { font-size: 18px; }
 }
 @container (max-width: 510px) {
   .overview-metrics > div:nth-child(n) { grid-column: span 3; }
