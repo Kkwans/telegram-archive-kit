@@ -346,6 +346,7 @@ export interface TaskInfo {
   peakSpeed?: number;
   planKnown?: boolean;
   planBytes?: number;
+  planMediaBytes?: Partial<Record<"image" | "video" | "audio" | "file", number>>;
   bytes?: number;
   totalBytes?: number;
   totalBytesEstimated?: boolean;

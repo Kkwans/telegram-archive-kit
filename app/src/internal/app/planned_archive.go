@@ -216,7 +216,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if err != nil {
 		return result, err
 	}
-	task.setDownloadPlan(mediaPlan.Total, mediaPlan.KnownBytes, mediaPlan.Images, mediaPlan.Videos, mediaPlan.Audio, mediaPlan.Files+mediaPlan.Other)
+	task.setMediaPlan(mediaPlan, [4]int{mediaPlan.Images, mediaPlan.Videos, mediaPlan.Audio, mediaPlan.Files + mediaPlan.Other})
 	task.setDownloadBaseline(0, 0, 0, 0, 0, 0)
 	task.setPhase("downloading", 100, fmt.Sprintf("准备完成，开始下载 %d 个媒体", mediaPlan.Total))
 	if free := platform.FreeSpaceBytes(a.workspaceDir(result.Slug)); free > 0 && mediaPlan.KnownBytes > 0 && uint64(mediaPlan.KnownBytes)+uint64(downloadSpaceReserve) > free {

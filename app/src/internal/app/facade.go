@@ -572,7 +572,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 	if planErr == nil && !currentPlan.PlanKnown && currentPlan.PlanTotal <= 0 {
 		composition := f.effectivePlanComposition(slug, plan.Total, plan.Images, plan.Videos, plan.Audio, plan.Files)
 		composition = normalizePlanComposition(composition, plan.Total)
-		task.setDownloadPlan(plan.Total, plan.KnownBytes, composition[0], composition[1], composition[2], composition[3])
+		task.setMediaPlan(plan, composition)
 		// The engine reports progress against the complete chat plan, including
 		// files that existed before this run. Measure that baseline with the same
 		// ID/size matching and subtract it from every displayed value.

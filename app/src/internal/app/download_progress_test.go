@@ -48,6 +48,26 @@ func TestETAUpdatesBeforeFirstFileCompletes(t *testing.T) {
 	}
 }
 
+func TestMediaPlanUsesPerMessageSizesAndSkipsPartialTotals(t *testing.T) {
+	plan := downloadPlanForMessages([]map[string]any{
+		{"id": "1", "media_type": "photo", "file_size": 100},
+		{"id": "1", "media_type": "photo", "file_size": 110},
+		{"id": "2", "media_type": "video_file", "file_size": 200},
+		{"id": "3", "media_type": "video_file"},
+		{"id": "4", "media_type": "file", "file_size": 2500000000},
+	}, nil)
+	task := &backgroundTask{}
+	task.setMediaPlan(plan, [4]int{1, 2, 0, 1})
+	snap := task.snapshot()
+	if !reflect.DeepEqual(snap.PlanMediaBytes, map[string]int64{"image": 110, "file": 2500000000}) {
+		t.Fatalf("wrong media sizes: %#v", snap.PlanMediaBytes)
+	}
+	snap.PlanMediaBytes["file"] = 1
+	if task.snapshot().PlanMediaBytes["file"] != 2500000000 {
+		t.Fatal("snapshot shares the task's plan map")
+	}
+}
+
 func TestDownloadPercentUsesBytes(t *testing.T) {
 	plan := downloadPlan{Total: 4, KnownCount: 4, KnownBytes: 1000}
 	s := newDownloadSnapshot("chat", 1, plan, 1, 250, 10, 20*time.Second, nil, "正在下载", "", 0, 4, 4)

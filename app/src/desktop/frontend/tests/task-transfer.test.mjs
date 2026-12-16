@@ -70,6 +70,16 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
       assert.equal(document.querySelector(".download-stats .stat:last-child b").textContent,expected);
       assert.equal(document.querySelector(".facts-timeline > div:last-child dd").textContent,expected);
     }
+    const largeFile = {...file,kind:"file",transferred:1842*mb,expected:2458*mb};
+    const plan = {...task,title:"下载",images:8,videos:8,files:1,done:0,total:17,
+      bytes:1842*mb,totalBytes:5734*mb,active:[largeFile],recordsComplete:true};
+    await render({...plan,planMediaBytes:{image:12*mb,video:3264*mb,file:2458*mb}});
+    const filePanel = () => document.querySelector(".download-media-card.file");
+    assert.match(filePanel().textContent,/2\.4 GB/);
+    assert.match(filePanel().textContent,/已下载 1\.8 GB/);
+    await render(plan);
+    assert.match(filePanel().textContent,/共 1 个 · —/);
+    assert.match(filePanel().textContent,/已下载 1\.8 GB/);
     await render({...task,state:"failed",active:[],chat:"同名群",chatId:"12345",detail:"连接中断",
       finishedAt:task.startedAt+2000,elapsedMs:2000,total:2,done:1,totalBytes:2*mb,bytes:mb,
       percent:50,avgSpeed:mb,peakSpeed:20*mb});

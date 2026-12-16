@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -94,6 +95,7 @@ type TaskDTO struct {
 	PlanKnown           bool               `json:"planKnown,omitempty"`
 	PlanTotal           int                `json:"planTotal,omitempty"`
 	PlanBytes           int64              `json:"planBytes,omitempty"`
+	PlanMediaBytes      map[string]int64   `json:"planMediaBytes,omitempty"`
 	BaselineTotal       int                `json:"baselineTotal,omitempty"`
 	BaselineBytes       int64              `json:"baselineBytes,omitempty"`
 	BaselineImages      int                `json:"baselineImages,omitempty"`
@@ -328,13 +330,31 @@ func (t *backgroundTask) setTotalBytes(total int64) {
 // preview dialog shows it. The engine's raw progress still counts the whole
 // chat, so this plan is the only authoritative task denominator.
 func (t *backgroundTask) setDownloadPlan(total int, bytes int64, images, videos, audio, files int) {
+	t.setMediaPlan(downloadPlan{Total: total, KnownBytes: bytes}, [4]int{images, videos, audio, files})
+}
+
+func (t *backgroundTask) setMediaPlan(plan downloadPlan, counts [4]int) {
+	// Sum the final size of each message only once. A partially sized group
+	// has no reliable denominator, even if other groups are fully known.
+	sizes := make(map[string]int64, 4)
+	known := make(map[string]int, 4)
+	for id, size := range plan.IDs {
+		if size > 0 {
+			kind := plan.Kinds[id]
+			sizes[kind] += size
+			known[kind]++
+		}
+	}
+	for i, kind := range []string{"image", "video", "audio", "file"} {
+		if known[kind] != counts[i] {
+			delete(sizes, kind)
+		}
+	}
 	t.mu.Lock()
-	t.dto.Images = images
-	t.dto.Videos = videos
-	t.dto.Audio = audio
-	t.dto.Files = files
-	t.dto.PlanTotal = total
-	t.dto.PlanBytes = bytes
+	t.dto.Images, t.dto.Videos, t.dto.Audio, t.dto.Files = counts[0], counts[1], counts[2], counts[3]
+	t.dto.PlanTotal = plan.Total
+	t.dto.PlanBytes = plan.KnownBytes
+	t.dto.PlanMediaBytes = sizes
 	t.dto.PlanKnown = true
 	t.mu.Unlock()
 }
@@ -607,6 +627,7 @@ func (t *backgroundTask) detail() TaskDetailDTO {
 }
 
 func copyTaskDTO(dto TaskDTO) TaskDTO {
+	dto.PlanMediaBytes = maps.Clone(dto.PlanMediaBytes)
 	if len(dto.Batch) > 0 {
 		dto.Batch = append([]TaskBatchItemDTO(nil), dto.Batch...)
 	}

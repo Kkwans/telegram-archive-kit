@@ -518,18 +518,6 @@ function TaskFacts({ task, kind, result, planName, batch, toast, speedNow, perce
   );
 }
 
-function allocateBytes(total: number, weights: number[]): number[] {
-  const target = Math.max(0, Math.round(total));
-  const sum = weights.reduce((value, weight) => value + Math.max(0, weight), 0);
-  if (!sum || !target) return weights.map(() => 0);
-  const exact = weights.map((weight) => target * Math.max(0, weight) / sum);
-  const result = exact.map(Math.floor);
-  let remaining = target - result.reduce((value, part) => value + part, 0);
-  const order = exact.map((value, index) => ({ index, remainder: value - result[index] }))
-    .sort((a, b) => b.remainder - a.remainder);
-  for (let i = 0; i < order.length && remaining > 0; i++, remaining--) result[order[i].index]++;
-  return result;
-}
 
 
 const SPEED_WINDOW_PRESETS = [
@@ -993,42 +981,29 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const plannedCounts = [task.images ?? 0, task.videos ?? 0, task.audio ?? 0, task.files ?? 0];
   const doneCounts = [task.doneImages ?? 0, task.doneVideos ?? 0, task.doneAudio ?? 0, task.doneFiles ?? 0];
   const hasPlan = plannedCounts.some((n) => n > 0);
-  const useDoneStats = Boolean(task.doneStats);
-  const mediaTotals = MEDIA_GROUPS.map((group, index) => {
+  // Only use recorded bytes. File counts cannot tell us how big a video or
+  // document is, and old task records may not have a per-type plan.
+  const records = task.recordsComplete === false ? [] : completed;
+  const exactCounts = task.recordsComplete && records.length === task.done;
+  const sizedTotals = MEDIA_GROUPS.map((group, index) => {
     let recordDone = 0;
-    let size = 0;
-    for (const file of completed) {
+    let doneSize = 0;
+    for (const file of records) {
       if (mediaGroup(file.kind) !== group.key) continue;
       recordDone++;
-      size += file.expected > 0 ? file.expected : file.transferred;
+      doneSize += file.transferred > 0 ? file.transferred : Math.max(0, file.expected);
+    }
+    for (const file of active) {
+      if (mediaGroup(file.kind) === group.key) doneSize += Math.max(0, file.transferred);
     }
     const count = hasPlan ? plannedCounts[index] : recordDone;
-    const done = useDoneStats ? Math.min(doneCounts[index], count) : recordDone;
-    return { ...group, count, done, size };
+    const done = Math.min(count, exactCounts || !task.doneStats ? recordDone : doneCounts[index]);
+    const plannedBytes = task.planMediaBytes?.[group.key] ?? 0;
+    const totalSize = plannedBytes >= doneSize ? plannedBytes : 0;
+    return { ...group, count, done, totalSize, doneSize };
   });
-  const recordedCount = mediaTotals.reduce((sum, item) => sum + item.done, 0);
-  const totalCount = mediaTotals.reduce((sum, item) => sum + item.count, 0);
-  // Per-type downloaded size follows the live transfer counters of active and
-  // completed files, then is scaled to the task total so the cards always sum
-  // to "已下载 / 总大小" while a large file is still in flight.
-  const liveSize = mediaTotals.map((item) => {
-    let size = 0;
-    for (const file of active) {
-      if (mediaGroup(file.kind) === item.key) size += Math.max(0, file.transferred ?? 0);
-    }
-    for (const file of completed) {
-      if (mediaGroup(file.kind) === item.key) size += Math.max(0, file.expected > 0 ? file.expected : file.transferred ?? 0);
-    }
-    return size;
-  });
-  const liveSizeTotal = liveSize.reduce((sum, size) => sum + size, 0);
-  const totalSizes = allocateBytes(task.totalBytes ?? 0, mediaTotals.map((item) => item.count));
-  const doneSizes = allocateBytes(task.bytes ?? 0, liveSizeTotal > 0 ? liveSize : (recordedCount > 0 ? mediaTotals.map((item) => item.done) : plannedCounts));
-  const sizedTotals = mediaTotals.map((item, index) => ({
-    ...item,
-    totalSize: totalSizes[index],
-    doneSize: doneSizes[index],
-  }));
+  const recordedCount = sizedTotals.reduce((sum, item) => sum + item.done, 0);
+  const totalCount = sizedTotals.reduce((sum, item) => sum + item.count, 0);
   const planSuffix = task.chat ? ` · ${task.chat}` : "";
   const planName = planned && planSuffix && task.title.endsWith(planSuffix)
     ? task.title.slice(0, -planSuffix.length)
