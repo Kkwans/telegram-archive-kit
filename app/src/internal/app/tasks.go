@@ -135,6 +135,9 @@ type SpeedPoint struct {
 	Now   float64 `json:"now"`
 	Avg   float64 `json:"avg"`
 	Phase string  `json:"phase,omitempty"`
+	Peak  float64 `json:"peak,omitempty"`
+	Count int     `json:"count,omitempty"`
+	EndAt int64   `json:"endAt,omitempty"`
 }
 
 // TaskDetailDTO adds the full speed series; it is only fetched on demand so
@@ -427,8 +430,12 @@ func (t *backgroundTask) appendSeriesPointLocked(pt SpeedPoint) {
 		end := start + ((p.At-start)/width+1)*width
 		j := i + 1
 		for j < len(head) && head[j].At < end && head[j].Phase == p.Phase {
-			p.Now = max(p.Now, head[j].Now)
-			p.Avg = head[j].Avg
+			next := head[j]
+			left, right := max(1, p.Count), max(1, next.Count)
+			p.Peak = max(p.Peak, p.Now, next.Peak, next.Now)
+			p.Now = (p.Now*float64(left) + next.Now*float64(right)) / float64(left+right)
+			p.Count, p.EndAt = left+right, max(next.At, next.EndAt)
+			p.Avg = next.Avg
 			j++
 		}
 		out = append(out, p)
@@ -1210,6 +1217,11 @@ func (f *Facade) taskDetails() []TaskDetailDTO {
 // oscillate between derived and raw values on every poll.
 func (f *Facade) displayTask(d *TaskDTO, allowSource bool) {
 	if d == nil || (d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan") {
+		return
+	}
+	// A live plan has not scanned its media yet. Treating it as a legacy
+	// record would turn unknown totals into a completed, empty download plan.
+	if d.Kind == "sync-plan" && d.State == "running" && !d.PlanKnown {
 		return
 	}
 	var src [4]int

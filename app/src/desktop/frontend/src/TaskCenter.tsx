@@ -5,6 +5,11 @@ import {
   Activity,
   ArrowLeft,
   CalendarClock,
+  Clock3,
+  Files,
+  ListChecks,
+  MessagesSquare,
+  ScanSearch,
   Check,
   CheckCircle2,
   ChartPie,
@@ -213,6 +218,75 @@ function taskChatIdLabel(task: TaskDetail): string {
   return "";
 }
 
+const preparationSteps = [
+  { label: "读取消息", icon: MessagesSquare },
+  { label: "合并记录", icon: Files },
+  { label: "核对媒体", icon: ScanSearch },
+  { label: "生成清单", icon: ListChecks },
+];
+
+function preparingTask(task: TaskInfo) {
+  return task.state === "running" && task.phase !== "building" &&
+    (task.phase === "preparing" || (task.kind === "sync-plan" && !task.planKnown && task.phase !== "downloading"));
+}
+
+function PreparationPanel({ task, planName, toast }: {
+  task: TaskDetail;
+  planName: string;
+  toast: (message: string, error?: boolean) => void;
+}) {
+  const planned = task.kind === "sync-plan";
+  // The engine reports milestones, not a percentage of bytes or files scanned.
+  const milestone = task.preparePercent ?? 0;
+  const step = milestone >= 90 ? 3 : milestone >= 68 ? 2 : milestone >= 55 ? 1 : 0;
+  const Icon = planned ? CalendarClock : Download;
+  const copyID = async () => {
+    try {
+      await navigator.clipboard.writeText(task.id);
+      toast("已复制任务 ID");
+    } catch {
+      toast("无法复制任务 ID，请稍后再试", true);
+    }
+  };
+  return (
+    <section className="task-preparation" aria-label="任务准备进度">
+      <header className="prep-heading">
+        <span className="prep-mark"><Icon size={25} aria-hidden="true" /></span>
+        <div className="prep-name">
+          <span>{planned ? "计划同步" : "下载聊天"}{planned && planName && planName !== task.chat && <> · {planName}</>}</span>
+          <h2>{task.chat || taskTitle(task)}</h2>
+        </div>
+        <div className="prep-clock">
+          <span><Clock3 size={13} /> 已用时间</span>
+          <b><TaskElapsed {...task} /></b>
+        </div>
+      </header>
+      <div className="prep-body">
+        <div className="prep-status" role="status">
+          <Loader2 className="spin" size={19} aria-hidden="true" />
+          <strong>{task.detail || (planned ? "正在连接 Telegram…" : "正在核对本地媒体…")}</strong>
+          {planned && <span>第 {step + 1} / 4 步</span>}
+        </div>
+        {planned && <ol className="prep-steps" aria-label="准备步骤">
+          {preparationSteps.map(({ label, icon: StepIcon }, index) => (
+            <li key={label} className={index < step ? "passed" : index === step ? "current" : ""}
+              aria-current={index === step ? "step" : undefined}>
+              {index < step ? <CheckCircle2 size={15} aria-label="已完成" /> : <StepIcon size={15} aria-hidden="true" />}
+              {label}
+            </li>
+          ))}
+        </ol>}
+      </div>
+      <dl className="prep-facts">
+        <div><dt>开始时间</dt><dd>{dateTime(task.startedAt)}</dd></div>
+        {task.chatId && <div><dt>聊天 ID</dt><dd>{task.chatId}</dd></div>}
+        {planned && (task.messages ?? 0) > 0 && <div><dt>新增消息</dt><dd>{task.messages?.toLocaleString()} 条</dd></div>}
+        <div><dt>任务 ID</dt><dd><button type="button" onClick={copyID} data-tip="复制任务 ID" aria-label="复制任务 ID">{task.id}<Copy size={13} /></button></dd></div>
+      </dl>
+    </section>
+  );
+}
+
 const STATUS_FILTERS = [
   ["all", "全部"],
   ["running", "进行中"],
@@ -223,10 +297,11 @@ const STATUS_FILTERS = [
   ["failed", "失败"],
 ] as const;
 
-function clockText(ms: number): string {
+function clockText(ms: number, withDate = false): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const prefix = withDate ? `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ` : "";
+  return `${prefix}${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 function fileKindLabel(kind: string): string {
@@ -309,7 +384,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     if (samples.length < 2) return null;
     let peakVal = 0;
     for (const s of samples) {
-      if (s.now > peakVal) peakVal = s.now;
+      peakVal = Math.max(peakVal, s.now, s.peak ?? 0);
       if (s.avg > peakVal) peakVal = s.avg;
     }
     const prevCeiling = ceilingRef.current.taskId === task.id && ceilingRef.current.windowSec === windowSec && ceilingRef.current.value > 0
@@ -379,15 +454,15 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
           out.push({
             x: xs[i],
             nowY: yOf(item.now),
-            peakY: yOf(item.now),
+            peakY: yOf(item.peak ?? item.now),
             avgY: yOf(item.avg),
             now: item.now,
             avg: item.avg,
-            peakNow: item.now,
+            peakNow: item.peak ?? item.now,
             at,
             startAt: at,
-            endAt: at,
-            count: 1,
+            endAt: item.endAt || at,
+            count: item.count || 1,
           });
         }
         return out;
@@ -406,17 +481,19 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
         let sumAvg = 0;
         let sumAt = 0;
         let peakNow = 0;
-        const count = bEnd - bStart;
+        let count = 0;
         for (let i = bStart; i < bEnd; i++) {
           const item = samples[i];
-          sumX += xs[i];
-          sumNow += item.now;
-          sumAvg += item.avg;
-          sumAt += item.at || first + span * (xs[i] / 100);
-          if (item.now > peakNow) peakNow = item.now;
+          const weight = item.count || 1;
+          count += weight;
+          sumX += xs[i] * weight;
+          sumNow += item.now * weight;
+          sumAvg += item.avg * weight;
+          sumAt += (item.at || first + span * (xs[i] / 100)) * weight;
+          peakNow = Math.max(peakNow, item.peak ?? item.now);
         }
         const firstAt = samples[bStart].at || first + span * (xs[bStart] / 100);
-        const lastAt = samples[bEnd - 1].at || first + span * (xs[bEnd - 1] / 100);
+        const lastAt = samples[bEnd - 1].endAt || samples[bEnd - 1].at || first + span * (xs[bEnd - 1] / 100);
         const x = b === 0 ? xs[s] : b === targetCount - 1 ? xs[e - 1] : sumX / count;
         const at = b === 0 ? firstAt : b === targetCount - 1 ? lastAt : Math.round(sumAt / count);
         const nowVal = sumNow / count;
@@ -436,20 +513,6 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
         });
       }
 
-      if (rawLen / targetCount >= 2.2 && buckets.length >= 5) {
-        const smoothed = buckets.map((pt) => pt.now);
-        for (let i = 1; i < buckets.length - 1; i++) {
-          smoothed[i] = buckets[i - 1].now * 0.2 + buckets[i].now * 0.6 + buckets[i + 1].now * 0.2;
-        }
-        for (let i = 1; i < buckets.length - 1; i++) {
-          buckets[i].now = smoothed[i];
-          buckets[i].nowY = yOf(smoothed[i]);
-          if (buckets[i].peakNow < smoothed[i]) {
-            buckets[i].peakNow = smoothed[i];
-            buckets[i].peakY = yOf(smoothed[i]);
-          }
-        }
-      }
 
       return buckets;
     };
@@ -563,9 +626,11 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
     : hover?.kind === "band"
       ? hover.at
       : 0;
-  const hoverTitle = hoveringPoint && hoveringPoint.count > 1 && clockText(hoveringPoint.startAt) !== clockText(hoveringPoint.endAt)
-    ? `${clockText(hoveringPoint.startAt)} – ${clockText(hoveringPoint.endAt)}`
-    : clockText(hoverTime);
+  const crossDay = new Date(geometry.first).toDateString() !== new Date(geometry.first + geometry.span).toDateString();
+  const timeLabel = (at: number) => clockText(at, crossDay);
+  const hoverTitle = hoveringPoint && hoveringPoint.count > 1 && timeLabel(hoveringPoint.startAt) !== timeLabel(hoveringPoint.endAt)
+    ? `${timeLabel(hoveringPoint.startAt)} – ${timeLabel(hoveringPoint.endAt)}`
+    : timeLabel(hoverTime);
   const tipPosition = hoverX > 68 ? "flip" : hoverX < 28 ? "start" : "";
 
   return (
@@ -633,7 +698,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
                 className={index === 0 ? "start" : index === ticks.length - 1 ? "end" : ""}
                 style={{ left: `${f * 100}%` }}
               >
-                {clockText(geometry.first + geometry.span * f)}
+                {timeLabel(geometry.first + geometry.span * f)}
               </span>
             ))}
           </div>
@@ -657,7 +722,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
             <>
               <div className="speed-crosshair" style={{ left: `${hoverX}%` }} />
               <div className={`speed-tip ${tipPosition}`} style={{ left: `${hoverX}%` }}>
-                <b>{clockText(hoverTime)}</b>
+                <b>{timeLabel(hoverTime)}</b>
                 <span>{bandMeta(hover.bandKind).tipTitle} <em>0 B/s</em></span>
                 <span className="speed-tip-muted">持续 {duration(hover.endAt - hover.startAt)}</span>
               </div>
@@ -716,9 +781,8 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const showTransfer = meta.group === "download" && !batchTask;
   const running = task.state === "running";
   const building = running && task.phase === "building";
-  const preparing = running && !building && (task.phase === "preparing" || (planned && !task.planKnown));
+  const preparing = preparingTask(task);
   const reconnecting = running && task.phase === "reconnecting";
-  const preparePct = Math.max(0, Math.min(100, task.preparePercent ?? 0));
   const failed = task.state === "failed";
   const partial = task.state === "partial";
   const paused = task.state === "paused";
@@ -1012,20 +1076,21 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         </div>
       </div>
 
+      {preparing ? <PreparationPanel task={task} planName={planName} toast={toast} /> :
       <section className={`download-hero ${running ? "running" : stopped ? "stopped" : warning ? "warning" : failed ? "failed" : "done"}`}>
         <div
           className="download-hero-icon"
           role="progressbar"
-          aria-label={preparing ? `准备阶段 ${preparePct}%` : undefined}
-          aria-valuenow={Math.round(preparing ? preparePct : percent)}
+          aria-label="下载进度"
+          aria-valuenow={Math.round(percent)}
           aria-valuemin={0}
           aria-valuemax={100}
-          style={running ? { background: `conic-gradient(${preparing ? "var(--info, #0ea5e9)" : "var(--accent)"} ${preparing ? Math.max(4, preparePct) : percent}%, var(--surface-3) ${preparing ? Math.max(4, preparePct) : percent}% 100%)` } : undefined}
+          style={running ? { background: `conic-gradient(var(--accent) ${percent}%, var(--surface-3) ${percent}% 100%)` } : undefined}
         >
-          {preparing ? <b>{preparePct}%</b> : running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
+          {running ? <b>{Math.round(percent)}%</b> : stopped ? <Square size={28} strokeWidth={2.2} /> : retrying ? <RefreshCw size={28} strokeWidth={2.2} /> : partial ? <AlertTriangle size={30} strokeWidth={2.1} /> : paused ? <Pause size={30} strokeWidth={2.2} /> : failed ? <X size={32} strokeWidth={2.2} /> : <Check size={36} strokeWidth={2.6} />}
         </div>
         <div className="download-hero-main">
-          <span className="download-hero-kicker">{planned ? (preparing ? "计划同步 · 准备阶段" : "计划同步") : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
+          <span className="download-hero-kicker">{planned ? "计划同步" : batchTask ? (task.mode === "archive" ? "批量在线归档" : "批量在线更新") : task.kind === "import-official-batch" ? "批量官方导入" : "下载聊天"}</span>
           <div className="download-hero-title">
             <h2>{batchTask || task.kind === "import-official-batch" ? task.title : task.chat || taskTitle(task)}</h2>
           </div>
@@ -1033,11 +1098,6 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
             <div className="download-hero-prep" role="status">
               <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 正在收尾</span>
               <span className="download-prep-detail">{task.detail || "正在更新网页与媒体索引…"}</span>
-            </div>
-          ) : preparing ? (
-            <div className="download-hero-prep">
-              <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 准备阶段 {preparePct}%</span>
-              <span className="download-prep-detail">{task.detail || "正在连接 Telegram 并扫描增量消息…"}</span>
             </div>
           ) : running && showTransfer ? (
             <div className="download-hero-configline">
@@ -1074,16 +1134,13 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
             {stopped ? <Square size={126} strokeWidth={1.4} /> : retrying ? <RefreshCw size={126} strokeWidth={1.4} /> : partial ? <AlertTriangle size={126} strokeWidth={1.4} /> : paused ? <Pause size={126} strokeWidth={1.4} /> : failed ? <X size={132} strokeWidth={1.4} /> : <Check size={144} strokeWidth={1.4} />}
           </span>
         )}
-      </section>
+      </section>}
 
       {!sameLibrary && <div className="task-info-error" role="status">请切换回任务所属档案库后查看聊天或继续下载。</div>}
       {!running && task.webWarning && !displayResult.includes(task.webWarning) && <div className="task-info-error" role="status">
         <AlertTriangle size={14} /><span>{task.webWarning}</span>
       </div>}
-      {preparing ? <section className="panel task-preparing-panel" role="status">
-        <Loader2 size={18} className="spin" />
-        <div><b>正在准备下载</b><span>{task.detail || "正在读取聊天与媒体信息，尚未启动下载任务。"}</span></div>
-      </section> : batchTask ? (
+      {preparing ? null : batchTask ? (
         <section className="stat-grid download-stats four">
           <div className="stat"><span>聊天进度</span><div><b>{batchCompleted}</b><em>/ {batchItems.length} 个</em></div></div>
           <div className="stat"><span>消息</span><div><b>{(task.messages ?? 0).toLocaleString()}</b><em>条</em></div></div>
@@ -1223,7 +1280,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         </div>
       </section>}
 
-      {showTransfer && !preparing && <section className="panel download-media-panel">
+      {showTransfer && !preparing && totalCount > 0 && <section className="panel download-media-panel">
         <div className="panel-head">
           <h3><ChartPie size={14} /> 本次媒体构成</h3>
           <span className="meta">已下载 {recordedCount.toLocaleString()} / {totalCount.toLocaleString()} 个</span>
@@ -1391,7 +1448,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         )}
       </section>}
 
-      <section className="panel">
+      {!preparing && <section className="panel">
         <div className="panel-head">
           <h3><ListTodo size={14} /> 任务信息</h3>
           <span className="meta">任务 {task.id}</span>
@@ -1412,7 +1469,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           {showTransfer && <div><span>峰值速度</span><b>{rate(task.peakSpeed ?? 0)}</b></div>}
           <div className="wide"><span>结果</span><b className={failed ? "danger-text" : ""}>{result}</b></div>
         </div>
-      </section>
+      </section>}
 
       {configOpen && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busyAction) setConfigOpen(false); }}>
@@ -2094,7 +2151,7 @@ export function TasksPage({
                           </button>
                         </b>
                         {t.state === "done" && noNewMedia(t) && <span className="task-note">无新增</span>}
-                        {t.retryCount && t.retryCount > 0 && t.state !== "retrying" && (
+                        {(t.retryCount ?? 0) > 0 && t.state !== "retrying" && (
                           <span className="task-note" data-tip="本次任务内部自动重试次数">
                             重试 {t.retryCount}{t.maxRetries ? `/${t.maxRetries}` : ""}
                           </span>
@@ -2107,8 +2164,8 @@ export function TasksPage({
                     <td className="task-duration"><TaskElapsed state={t.state} elapsedMs={t.elapsedMs} startedAt={t.startedAt} finishedAt={t.finishedAt} /></td>
                     <td>
                       <div className="task-progress">
-                        <div className="mini"><i className={t.state} style={{ width: `${t.kind === "sync-plan" && t.state === "running" && !t.planKnown ? 0 : t.state === "done" ? 100 : Math.max(t.state === "running" ? 1 : 0, Math.min(100, t.percent))}%` }} /></div>
-                        <span>{t.kind === "sync-plan" && t.state === "running" && !t.planKnown ? "准备中" : t.state === "done" ? "100%" : `${t.percent}%`}</span>
+                        <div className="mini"><i className={t.state} style={{ width: `${preparingTask(t) ? t.preparePercent ?? 0 : t.state === "done" ? 100 : Math.max(t.state === "running" ? 1 : 0, Math.min(100, t.percent))}%` }} /></div>
+                        <span>{preparingTask(t) ? "准备中" : t.state === "running" && t.phase === "building" ? "收尾中" : t.state === "done" ? "100%" : `${t.percent}%`}</span>
                       </div>
                     </td>
                     <td className="task-col-actions">

@@ -565,6 +565,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 	}
 	task.setSlug(slug)
 	task.setInfo(meta.Chat.ID, "", "", "", 0, 0)
+	task.setPhase("preparing", 0, "正在核对本地媒体…")
 	// A task's plan is exactly what its preview dialog showed: the media that
 	// are still missing. It is captured once when the task is created and kept
 	// across pause/resume, so the denominator never drifts while downloading.

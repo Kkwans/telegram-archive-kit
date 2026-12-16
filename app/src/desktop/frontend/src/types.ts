@@ -363,6 +363,9 @@ export interface TaskInfo {
 
 export interface SpeedPoint {
   at: number;
+  endAt?: number;
+  count?: number;
+  peak?: number;
   now: number;
   avg: number;
   phase?: string;

@@ -1399,10 +1399,61 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 }
 .download-hero-icon > * { position: relative; z-index: 1; }
 .download-hero-icon b { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.task-preparing-panel { display: flex; align-items: center; gap: 12px; padding: 16px; color: var(--accent); }
-.task-preparing-panel > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.task-preparing-panel b { color: var(--text); font-size: 13px; font-weight: 650; }
-.task-preparing-panel span { color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.task-preparation {
+  container-type: inline-size; overflow: hidden; border: 1px solid var(--line);
+  background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-sm);
+  --prep-ink: color-mix(in srgb, var(--accent) 78%, var(--text));
+}
+.prep-heading, .prep-status, .prep-steps li, .prep-clock span, .prep-facts button {
+  display: flex; align-items: center;
+}
+.prep-heading {
+  padding: 24px; gap: 16px; border-bottom: 1px solid var(--line);
+  background: linear-gradient(110deg, var(--accent-soft), transparent 82%);
+}
+.prep-mark {
+  display: grid; place-items: center; flex: none; width: 50px; height: 50px;
+  background: var(--surface); color: var(--prep-ink); border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  border-radius: 14px; box-shadow: 0 3px 10px var(--accent-soft);
+}
+.prep-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.prep-name span, .prep-clock span, .prep-facts dt { color: var(--muted); font-size: 12px; font-weight: 500; }
+.prep-name h2 { margin: 5px 0 0; line-height: 1.3; font-size: 22px; letter-spacing: -.02em; }
+.prep-clock { text-align: right; flex: none; font-variant-numeric: tabular-nums; }
+.prep-clock span { justify-content: flex-end; gap: 5px; }
+.prep-clock b { display: block; margin-top: 5px; font-size: 18px; }
+.prep-body { padding: 26px 24px; }
+.prep-status { gap: 10px; }
+.prep-status svg { flex: none; color: var(--prep-ink); }
+.prep-status strong { font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
+.prep-status span { margin-left: auto; flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.prep-steps { list-style: none; margin: 22px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }
+.prep-steps li { position: relative; gap: 6px; padding-top: 16px; color: var(--muted); font-size: 13px; font-weight: 540; }
+.prep-steps li::before { content: ""; position: absolute; inset: 0 0 auto; height: 5px; border-radius: 8px; background: var(--surface-3); }
+.prep-steps .passed::before { background: var(--accent); }
+.prep-steps .passed svg, .prep-steps .current { color: var(--prep-ink); }
+.prep-steps .current { font-weight: 680; }
+.prep-steps .current::before { background: repeating-linear-gradient(120deg, var(--accent) 0 6px, color-mix(in srgb, var(--accent) 50%, var(--surface)) 6px 10px); }
+.prep-facts {
+  margin: 0; padding: 18px 24px; display: flex; gap: 16px 32px; flex-wrap: wrap;
+  border-top: 1px solid var(--line); background: color-mix(in srgb,var(--surface-2) 60%, var(--surface));
+}
+.prep-facts > div { min-width: 0; flex: auto; }
+.prep-facts dd { margin: 6px 0 0; font-size: 13px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.prep-facts button { padding: 0; gap: 7px; border: 0; background: transparent; font: inherit; color: var(--muted); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.prep-facts button:hover { color: var(--prep-ink); }
+.prep-facts button svg { flex: none; }
+@container (max-width: 680px) {
+  .prep-heading, .prep-body, .prep-facts { padding: 16px; gap: 12px; }
+  .prep-name h2 { font-size: 18px; }
+  .prep-steps li { flex-direction: column; text-align: center; font-size: 12px; }
+  .prep-facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (max-width: 400px) {
+  .prep-mark { display: none; }
+  .prep-clock b { font-size: 14px; }
+  .prep-facts { grid-template-columns: 1fr; }
+}
 .download-hero-main { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 9px; }
 .download-hero-title { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
 .download-hero-title h2 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }

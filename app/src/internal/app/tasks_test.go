@@ -547,6 +547,37 @@ func TestReusablePlanTaskTracksRetriesUntilExhausted(t *testing.T) {
 	}
 }
 
+func TestLongHistoryPreservesSamplesAndPauseBoundaries(t *testing.T) {
+	const start int64 = 1_700_000_000_000
+	const size = 108000 // 60 hours
+	task := &backgroundTask{}
+	for i := 0; i < size; i++ {
+		point := SpeedPoint{At: start + int64(i)*2000, Now: 100}
+		if i == 10 {
+			point.Now = 10000
+		}
+		if i == 500 {
+			point.Now, point.Phase = 0, "paused"
+		}
+		task.appendSeriesPointLocked(point)
+	}
+	var n int
+	var sum, peak float64
+	var pause bool
+	for i, point := range task.series {
+		weight := max(1, point.Count)
+		n += weight
+		sum += float64(weight) * point.Now
+		peak = max(peak, point.Now, point.Peak)
+		if point.Phase == "paused" {
+			pause = point.At == start+500*2000 && i+1 < len(task.series) && task.series[i+1].At == start+501*2000
+		}
+	}
+	if !pause || n != size || peak != 10000 || int(sum+0.5) != size*100+9800 || task.series[0].At != start || len(task.series) > 3600 {
+		t.Fatalf("count=%d peak=%v sum=%v pause=%v points=%d", n, peak, sum, pause, len(task.series))
+	}
+}
+
 func TestAppendSeriesPointLockedPreservesFullLifecycle(t *testing.T) {
 	task := &backgroundTask{}
 	startAt := int64(1_700_000_000_000)
