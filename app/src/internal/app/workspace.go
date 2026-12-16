@@ -523,7 +523,8 @@ func (a *App) findWorkspaceByChat(chat Chat) (string, bool) {
 	}
 	// Official HTML exports do not expose the chat ID in a stable machine-readable
 	// place. A provisional legacy workspace therefore joins a later full result.json
-	// by exact chat name only when that workspace still has no ID.
+	// by exact chat name only when there is one unambiguous ID-less candidate.
+	var candidate string
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -533,13 +534,30 @@ func (a *App) findWorkspaceByChat(chat Chat) (string, bool) {
 			continue
 		}
 		if m.Chat.ID == "" && strings.EqualFold(strings.TrimSpace(m.Chat.Name), strings.TrimSpace(chat.Name)) {
-			return e.Name(), true
-		}
-		if chat.ID == "" && m.Chat.ID == "" && strings.EqualFold(m.Chat.Name, chat.Name) && (m.Chat.Type == chat.Type || m.Chat.Type == "" || chat.Type == "") {
-			return e.Name(), true
+			if candidate != "" {
+				return stableSlug(chat), false
+			}
+			candidate = e.Name()
 		}
 	}
+	if candidate != "" {
+		return candidate, true
+	}
 	return stableSlug(chat), false
+}
+
+// Never reuse an occupied fallback path when metadata is unreadable or ambiguous.
+func (a *App) unusedWorkspaceSlug(chat Chat, lastTS int64) (string, error) {
+	for _, slug := range []string{datedSlug(chat, lastTS), stableSlug(chat)} {
+		_, err := os.Lstat(a.workspaceDir(slug))
+		if os.IsNotExist(err) {
+			return slug, nil
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("目标聊天目录已被占用，请先核对档案库")
 }
 
 func (a *App) migrateWorkspaceSlug(oldSlug string, chat Chat) string {
@@ -608,14 +626,9 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 	if existed && !strict {
 		slug = a.migrateWorkspaceSlug(slug, chat)
 	} else if !existed {
-		slug = datedSlug(chat, rawLastTimestamp(raw))
-		if _, err := os.Stat(a.workspaceDir(slug)); err == nil {
-			slug = stableSlug(chat)
-		}
-		if strict {
-			if _, err := os.Stat(a.workspaceDir(slug)); !os.IsNotExist(err) {
-				return WorkspaceMeta{}, false, errors.New("目标聊天目录已被占用，请先核对档案库")
-			}
+		slug, err = a.unusedWorkspaceSlug(chat, rawLastTimestamp(raw))
+		if err != nil {
+			return WorkspaceMeta{}, false, err
 		}
 	}
 	ws := a.workspaceDir(slug)
@@ -632,26 +645,30 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 		history = filepath.Join(ws, "source", "history", "plan-"+hex.EncodeToString(stage[:])+".json")
 	}
 	if !fileExists(history) {
-		_ = copyFile(src, history)
+		if err := copyFile(src, history); err != nil {
+			return WorkspaceMeta{}, existed, fmt.Errorf("无法备份导入源文件：%w", err)
+		}
 	}
 
 	dst := a.sourcePath(slug)
 	var merged map[string]any
-	if sourceFileReady(dst) {
-		_, existingRoot, er := readRawExport(dst)
-		if strict && er != nil {
-			return WorkspaceMeta{}, existed, er
+	if _, statErr := os.Lstat(dst); statErr == nil {
+		existing, existingRoot, er := readRawExport(dst)
+		if er != nil {
+			return WorkspaceMeta{}, existed, fmt.Errorf("无法读取原有 result.json，已停止合并并保留原文件：%w", er)
 		}
-		if er == nil {
-			merged = mergeExportRoots(existingRoot, incomingRoot)
-			if !strict {
-				old, _ := os.ReadFile(dst)
-				if len(old) > 0 {
-					history := filepath.Join(ws, "source", "history", "aggregate-"+stamp+".json")
-					_ = os.WriteFile(history, old, 0644)
-				}
+		if oldID := chatFromRaw(existing).ID; oldID != "" && chat.ID != "" && oldID != chat.ID {
+			return WorkspaceMeta{}, existed, errors.New("原有 result.json 的聊天 ID 与本次导入不一致，已停止合并")
+		}
+		merged = mergeExportRoots(existingRoot, incomingRoot)
+		if !strict {
+			history := filepath.Join(ws, "source", "history", "aggregate-"+stamp+".json")
+			if err := copyFile(dst, history); err != nil {
+				return WorkspaceMeta{}, existed, fmt.Errorf("无法备份原聊天记录，已停止合并：%w", err)
 			}
 		}
+	} else if !os.IsNotExist(statErr) {
+		return WorkspaceMeta{}, existed, statErr
 	}
 	if merged == nil {
 		merged = incomingRoot
@@ -660,10 +677,6 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 	if err != nil {
 		return WorkspaceMeta{}, existed, err
 	}
-	if err := platform.AtomicWriteFile(dst, out, 0644); err != nil {
-		return WorkspaceMeta{}, existed, err
-	}
-
 	// Derive source metadata without walking media or generating HTML. Those expensive
 	// operations belong to sync/build, not to the instant "I selected a JSON" action.
 	var mergedRaw RawExport
@@ -683,6 +696,8 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 		if meta.ImportedAt.IsZero() {
 			meta.ImportedAt = now
 		}
+	} else if existed || !os.IsNotExist(er) {
+		return WorkspaceMeta{}, existed, fmt.Errorf("无法读取原聊天元数据，已停止合并：%w", er)
 	}
 	for _, rm := range mergedRaw.Messages {
 		ts := rawMessageTS(rm)
@@ -695,6 +710,9 @@ func (a *App) importResultJSONWithIdentity(src string, buildNow, strict bool) (W
 		if ts > meta.LastTS {
 			meta.LastTS = ts
 		}
+	}
+	if err := platform.AtomicWriteFile(dst, out, 0644); err != nil {
+		return WorkspaceMeta{}, existed, err
 	}
 	if err := a.writeWorkspaceMeta(slug, meta); err != nil {
 		return WorkspaceMeta{}, existed, err
@@ -1323,9 +1341,8 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 	_, err = io.Copy(out, in)
-	return err
+	return errors.Join(err, out.Close())
 }
 
 func (a *App) removeZeroByteMedia(slug string) int {

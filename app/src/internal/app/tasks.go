@@ -1740,11 +1740,17 @@ func (f *Facade) StartImportJSON(paths []string) (string, error) {
 		for i, p := range paths {
 			t.fileProgress(i, len(paths))
 			t.update(i*100/len(paths), filepath.Base(p))
-			if _, _, err := f.a.importResultJSONMode(p, false); err != nil {
+			meta, _, err := f.a.importResultJSONMode(p, false)
+			if err != nil {
 				if firstErr == nil {
 					firstErr = fmt.Errorf("%s: %w", filepath.Base(p), err)
 				}
 				continue
+			}
+			if len(paths) == 1 {
+				t.setSlug(meta.Slug)
+				t.setChat(meta.Chat.Name)
+				t.setInfo(meta.Chat.ID, "", "", "", meta.MessageCount, meta.MediaCount)
 			}
 			ok++
 			t.fileProgress(i+1, len(paths))

@@ -506,14 +506,17 @@ func (f *Facade) EnsureOfficialSource(slug string) error {
 // workspace before an online export, so the new result.json merges into it
 // instead of creating a duplicate chat.
 func (f *Facade) BindChatIdentity(slug, id, name, chatType string) error {
-	if strings.TrimSpace(slug) == "" || slug != filepath.Base(slug) {
-		return errors.New("无效的聊天标识")
+	if _, err := checkedWorkspaceDir(f.a.Settings.LibraryRoot, slug); err != nil {
+		return err
 	}
 	meta, err := f.a.readWorkspaceMeta(slug)
 	if err != nil {
 		return err
 	}
 	if id = strings.TrimSpace(id); id != "" {
+		if current := strings.TrimSpace(meta.Chat.ID); current != "" && current != id {
+			return errors.New("本地档案已绑定其他聊天 ID，请选择对应的在线聊天")
+		}
 		meta.Chat.ID = id
 	}
 	if name = strings.TrimSpace(name); name != "" {

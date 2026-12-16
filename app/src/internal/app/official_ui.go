@@ -50,9 +50,9 @@ func (a *App) ensureProvisionalWorkspace(name string, lastTS int64) (WorkspaceMe
 	if existed {
 		return a.readWorkspaceMeta(slug)
 	}
-	slug = datedSlug(chat, lastTS)
-	if _, err := os.Stat(a.workspaceDir(slug)); err == nil {
-		slug = stableSlug(chat)
+	slug, err := a.unusedWorkspaceSlug(chat, lastTS)
+	if err != nil {
+		return WorkspaceMeta{}, err
 	}
 	ws := a.workspaceDir(slug)
 	for _, p := range []string{filepath.Join(ws, "source"), filepath.Join(ws, "source", "history"), a.mediaDir(slug), a.filesDir(slug), a.dataDir(slug)} {

@@ -501,7 +501,10 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 		return "", fmt.Errorf("读取聊天失败: %w", err)
 	}
 	if !sourceFileReady(a.sourcePath(slug)) {
-		if _, err := a.ensureOfficialSource(slug); err != nil || !sourceFileReady(a.sourcePath(slug)) {
+		if _, err := a.ensureOfficialSource(slug); err != nil {
+			return "", err
+		}
+		if !sourceFileReady(a.sourcePath(slug)) {
 			return "", errors.New("该聊天只有官方导入，请先导入 result.json")
 		}
 	}

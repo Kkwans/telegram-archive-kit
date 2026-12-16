@@ -193,6 +193,13 @@ func (a *App) persistOfficialSource(slug string, arc *Archive) error {
 	if sourceFileReady(path) {
 		return nil
 	}
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Size() != 0 {
+			return errors.New("已有 result.json 无法识别，已保留原文件，请核对聊天源数据")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	root := officialResultRoot(arc)
 	b, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
