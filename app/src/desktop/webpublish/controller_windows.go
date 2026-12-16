@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -26,6 +27,10 @@ func (c *Controller) Close() { c.idle.Close() }
 
 func (c *Controller) Status(refresh bool) Status {
 	if status, err := callWorker(c.dir, controlRequest{Action: "status"}); err == nil {
+		if status.Config.Themes == nil {
+			// A previous release may still be serving its classic page on exit.
+			status.Config.Themes = []string{"classic"}
+		}
 		return status
 	}
 	c.idle.reloadIdle()
@@ -60,19 +65,24 @@ func (c *Controller) Requested() bool {
 }
 
 func (c *Controller) HasAddress(address string) bool {
-	for _, endpoint := range c.Status(false).Endpoints {
-		if endpoint.URL != "" && endpoint.URL == address {
-			return true
-		}
-	}
-	return false
+	status := c.Status(false)
+	return hasAddress(status.Endpoints, status.Config.Themes, address)
 }
 
 func (c *Controller) Save(cfg Config, start bool) error {
 	c.commands.Lock()
 	defer c.commands.Unlock()
 	root := c.current()
-	if _, err := callWorker(c.dir, controlRequest{Action: "save", Config: cfg, Library: root}); !errors.Is(err, errWorkerOffline) {
+	// An older worker ignores unknown JSON fields on "save". Use a distinct
+	// action so it rejects a selection it cannot serve before changing scope.
+	action := "save"
+	if cfg.Themes != nil && !slices.Equal(cfg.Themes, []string{"classic"}) {
+		action = "saveThemes"
+	}
+	if status, err := callWorker(c.dir, controlRequest{Action: action, Config: cfg, Library: root}); !errors.Is(err, errWorkerOffline) {
+		if action == "saveThemes" && status.Requested && status.Config.Themes == nil {
+			return errors.New("旧版网页部署仍在运行，请先停止部署，再启用新的网页主题")
+		}
 		return err
 	}
 	if c.pending() {

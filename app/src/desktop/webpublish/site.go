@@ -37,6 +37,7 @@ type Site struct {
 	mu       sync.Mutex
 	entries  map[string]*entry
 	index    []byte
+	themes   themeRoutes
 	version  [32]byte
 	cache    int
 	closed   bool
@@ -61,7 +62,13 @@ func NewSite(library string) *Site {
 	return &Site{library: library, entries: map[string]*entry{}, loads: make(chan struct{}, 2), media: make(chan struct{}, 12), requests: make(chan struct{}, 64)}
 }
 
-func (s *Site) Publish(catalog Catalog, scope Scope) int {
+// Publish swaps entry pages and chat access together. Omitting themes keeps
+// the classic entry point for existing callers.
+func (s *Site) Publish(catalog Catalog, scope Scope, themes ...string) int {
+	routes := routesForThemes(themes)
+	if routes.files == nil {
+		scope = Scope{}
+	}
 	selected := make(map[string]string, len(scope.Chats))
 	for _, item := range scope.Chats {
 		selected[item.Slug] = item.ID
@@ -72,6 +79,7 @@ func (s *Site) Publish(catalog Catalog, scope Scope) int {
 	if s.closed {
 		return 0
 	}
+	s.themes = routes
 	next := make(map[string]*entry)
 	visibleGroups := make(map[string]bool)
 	for _, chat := range catalog.Chats {
@@ -123,10 +131,12 @@ func (s *Site) Close() {
 		e.cancel()
 	}
 	s.entries, s.index, s.cache = nil, nil, 0
+	s.themes = themeRoutes{}
 }
 
+// Shared by multiple entry pages or by standalone message links.
 var assetRoutes = map[string]string{
-	"/": "index.html", "/index.html": "index.html", "/favicon.svg": "favicon.svg", "/favicon.ico": "favicon.ico",
+	"/favicon.svg": "favicon.svg", "/favicon.ico": "favicon.ico", "/assets/theme-icons.js": "theme-icons.js",
 	"/assets/app.css": "app.css", "/assets/app.js": "app.js", "/assets/tak-lightbox.css": "tak-lightbox.css",
 	"/assets/tak-lightbox.js": "tak-lightbox.js", "/assets/tak-prelude.js": "tak-prelude.js",
 	"/assets/tak-bridge.css": "tak-bridge.css", "/assets/tak-bridge.js": "tak-bridge.js",
@@ -154,42 +164,26 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	if asset, ok := assetRoutes[r.URL.Path]; ok {
-		data, err := assets.UI.ReadFile("ui/" + asset)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/assets/") || strings.HasPrefix(r.URL.Path, "/favicon.") {
-			w.Header().Set("Cache-Control", "private, max-age=3600")
-		}
-		serveBytes(w, r, asset, data)
+	chatPath, isChat := strings.CutPrefix(r.URL.Path, "/chats/")
+	if !isChat {
+		s.serveLibrary(w, r)
 		return
 	}
-	if r.URL.Path == "/library-data.js" {
-		s.mu.Lock()
-		index := s.index
-		s.mu.Unlock()
-		if index == nil {
-			unavailable(w)
-			return
-		}
-		serveBytes(w, r, "library-data.js", index)
-		return
-	}
-	slug, route, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/chats/"), "/")
-	if !ok || !strings.HasPrefix(r.URL.Path, "/chats/") {
+	slug, route, ok := strings.Cut(chatPath, "/")
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	page, media := pagePattern.FindStringSubmatch(route), mediaPattern.FindStringSubmatch(route)
-	if page == nil && media == nil && route != "data/search-index.js" && route != "data/date-index.js" && route != "data/media-index.js" {
-		http.NotFound(w, r)
-		return
+	if page == nil && media == nil {
+		switch route {
+		case "data/search-index.js", "data/date-index.js", "data/media-index.js", "data/reader-cover.js":
+		default:
+			http.NotFound(w, r)
+			return
+		}
 	}
-	s.mu.Lock()
-	e := s.entries[slug]
-	s.mu.Unlock()
+	e := s.publishedEntry(slug, route)
 	if e == nil {
 		http.NotFound(w, r)
 		return
@@ -219,6 +213,14 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		serveBytes(w, r, "date-index.js", content.dates)
 	case route == "data/media-index.js":
 		serveBytes(w, r, "media-index.js", content.mediaIndex)
+	case route == "data/reader-cover.js":
+		// A slow library read may outlive a theme change while the chat
+		// itself remains available to other pages.
+		if s.publishedEntry(slug, route) != e {
+			http.NotFound(w, r)
+			return
+		}
+		serveBytes(w, r, "reader-cover.js", content.readerCover)
 	case media != nil:
 		if file, ok := content.files[media[1]]; ok {
 			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
@@ -245,6 +247,54 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		serveBytes(w, r, route, []byte(html))
 	}
+}
+
+func (s *Site) publishedEntry(slug, route string) *entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if route == "data/reader-cover.js" && s.themes.files["/reader.html"] == "" {
+		return nil
+	}
+	return s.entries[slug]
+}
+
+func (s *Site) serveLibrary(w http.ResponseWriter, r *http.Request) {
+	path := r.URL.Path
+	s.mu.Lock()
+	index, themes := s.index, s.themes
+	s.mu.Unlock()
+	switch path {
+	case "/library-data.js", "/assets/themes.js":
+		name, script := "library-data.js", index
+		if path == "/assets/themes.js" {
+			name, script = "themes.js", themes.script
+		}
+		if script == nil {
+			unavailable(w)
+			return
+		}
+		serveBytes(w, r, name, script)
+		return
+	}
+
+	asset, shared := assetRoutes[path]
+	if !shared {
+		asset = themes.files[path]
+	}
+	if asset == "" {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := assets.UI.ReadFile("ui/" + asset)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	// Keep theme-specific URLs revalidated when an active deployment changes.
+	if shared {
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+	}
+	serveBytes(w, r, asset, data)
 }
 
 var strictLinks = regexp.MustCompile(`href="messages(\d*)\.html`)

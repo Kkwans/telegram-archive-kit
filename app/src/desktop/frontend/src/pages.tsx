@@ -80,6 +80,7 @@ import { pinyin } from "pinyin-pro";
 import { call } from "./rpc";
 import { chatDisplayName } from "./chatDisplay";
 import { Select } from "./Select";
+import { OfflineViewerButton } from "./OfflineViewerButton";
 import { applyRangeSelect } from "./selection";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteConnections, type SavedRemoteConnection } from "./RemoteConnections";
@@ -289,13 +290,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           <h1>你的离线档案库，一眼掌握</h1>
           <p className="home-lede">把 Telegram 的聊天、图片和视频整理成离线档案；下载、构建与检索都在这里完成。</p>
           <div className="home-cta">
-            <button
-              className="btn primary"
-              onClick={() => boot && call("openLibrary", { slug: syncSlug || selected || chats[0]?.slug || "" }).catch((e: Error) => toast(e.message, true))}
-              disabled={!boot?.libraryRoot}
-            >
-              <Globe size={14} /> 打开档案库网页
-            </button>
+            <OfflineViewerButton ctx={ctx} variant="primary" slug={syncSlug || selected || chats[0]?.slug || ""} />
             <button className="btn ghost" onClick={importJSON}>
               <Download size={14} /> 导入 result.json
             </button>
@@ -4305,13 +4300,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
             <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
               <FolderTree size={13} /> 整理分组
             </button>
-            <button
-              className="btn sm primary"
-              disabled={!boot?.libraryRoot}
-              onClick={() => boot && call("openLibrary", { slug: selected || "" }).catch((e: Error) => toast(e.message, true))}
-            >
-              <Globe size={12} /> 打开档案库网页
-            </button>
+            <OfflineViewerButton ctx={ctx} variant="sm primary" />
           </div>
         </div>
         <div className={`chat-toolbar ${sel.size > 0 ? "has-sel" : ""}`}>

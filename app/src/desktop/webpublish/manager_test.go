@@ -97,7 +97,46 @@ func TestRestorePortConflictAndExplicitStop(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(string(b), "local") {
 		t.Fatal("no published manifest over the listener")
 	}
+	if !m.HasAddress(address) || !m.HasAddress(address+"index.html") || m.HasAddress(address+"reader.html") {
+		t.Fatal("classic-only deployment should allow root and index.html")
+	}
+	config.Themes = []string{"reader", "gallery", "reader"}
+	if err := m.Save(config, false); err != nil {
+		t.Fatal(err)
+	}
+	config.Themes[0] = "classic"
+	status := m.Status(false)
+	if strings.Join(status.Config.Themes, ",") != "reader,gallery" || !status.PortLocked || !m.HasAddress(address) {
+		t.Fatalf("live theme update changed listener or order: %+v", status)
+	}
+	status.Config.Themes[0] = "classic"
+	for _, invalid := range [][]string{{}, {"unknown"}, {"reader", "../index.html"}} {
+		config.Themes = invalid
+		if err := m.Save(config, false); err == nil {
+			t.Fatalf("accepted invalid themes: %v", invalid)
+		}
+	}
+	if !m.HasAddress(address) || !m.HasAddress(address+"reader.html") || !m.HasAddress(address+"gallery.html") {
+		t.Fatal("running deployment lost an enabled theme after invalid settings or snapshot mutation")
+	}
+	for _, suffix := range []string{"index.html", "reader.html#hash", "gallery.html?a=b", "assets/reader.js", "../gallery.html"} {
+		if m.HasAddress(address + suffix) {
+			t.Fatalf("accepted an inactive or non-canonical address: %s", suffix)
+		}
+	}
+	res, err = client.Get(address + "assets/themes.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(b), `["reader","gallery"]`) {
+		t.Fatalf("live listener did not update its enabled themes: %s", b)
+	}
 	m.Close()
+	if m.HasAddress(address) || m.HasAddress(address+"reader.html") {
+		t.Fatal("closed deployment kept a stale launch URL")
+	}
 	if res, err := client.Get(address); err == nil {
 		res.Body.Close()
 		t.Fatal("closing the app must close the listener")
@@ -105,9 +144,15 @@ func TestRestorePortConflictAndExplicitStop(t *testing.T) {
 	restored := NewManager(configDir, current, discover, startup)
 	defer restored.Close()
 	restored.Restore()
-	waitStatus(t, restored, func(s Status) bool { return s.Phase == "running" })
+	running = waitStatus(t, restored, func(s Status) bool { return s.Phase == "running" })
+	if strings.Join(running.Config.Themes, ",") != "reader,gallery" || restored.HasAddress(address+"index.html") || !restored.HasAddress(address+"gallery.html") {
+		t.Fatal("saved theme selection was lost on restart")
+	}
 	if err := restored.Stop(); err != nil {
 		t.Fatal(err)
+	}
+	if restored.HasAddress(address) || restored.HasAddress(address+"gallery.html") {
+		t.Fatal("stopped deployment kept a stale launch URL")
 	}
 	restored.Close()
 	stopped := NewManager(configDir, current, discover, startup)

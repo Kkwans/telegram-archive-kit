@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,15 +19,16 @@ import (
 )
 
 type Config struct {
-	Scope            Scope  `json:"scope"`
-	Adapter          string `json:"adapter"`
-	LANIPv6          bool   `json:"lanIPv6"`
-	Tailscale        bool   `json:"tailscale"`
-	Port             int    `json:"port"`
-	Auto             bool   `json:"auto"`
-	KeepOnExit       bool   `json:"keepOnExit"`
-	RestartOnFailure bool   `json:"restartOnFailure"`
-	RestartLimit     int    `json:"restartLimit"`
+	Scope            Scope    `json:"scope"`
+	Themes           []string `json:"themes"`
+	Adapter          string   `json:"adapter"`
+	LANIPv6          bool     `json:"lanIPv6"`
+	Tailscale        bool     `json:"tailscale"`
+	Port             int      `json:"port"`
+	Auto             bool     `json:"auto"`
+	KeepOnExit       bool     `json:"keepOnExit"`
+	RestartOnFailure bool     `json:"restartOnFailure"`
+	RestartLimit     int      `json:"restartLimit"`
 }
 
 type savedConfig struct {
@@ -120,7 +122,7 @@ func NewManager(dir string, current func() string, discover func(context.Context
 }
 
 func readConfig(path string) savedConfig {
-	defaults := savedConfig{Config: Config{Port: 8780, RestartLimit: 3, Scope: Scope{All: true}, Adapter: autoLAN, LANIPv6: true}}
+	defaults := savedConfig{Config: Config{Port: 8780, RestartLimit: 3, Scope: Scope{All: true}, Themes: []string{"classic"}, Adapter: autoLAN, LANIPv6: true}}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return defaults
@@ -129,8 +131,24 @@ func readConfig(path string) savedConfig {
 	// Old files without an explicit scope must not publish more on sign-in.
 	saved.Scope = Scope{}
 	saved.Adapter, saved.LANIPv6 = "", false
-	if json.Unmarshal(data, &saved) != nil || saved.Port < 1 || saved.Port > 65535 {
+	// Decode themes separately so a damaged selection never resets a saved
+	// subset of chats or network settings to the defaults for a new library.
+	disk := struct {
+		*savedConfig
+		Themes json.RawMessage `json:"themes"`
+	}{savedConfig: &saved}
+	if json.Unmarshal(data, &disk) != nil || saved.Port < 1 || saved.Port > 65535 {
 		return defaults
+	}
+	if disk.Themes != nil {
+		var names []string
+		decodeErr := json.Unmarshal(disk.Themes, &names)
+		themes, err := normalizeThemes(names)
+		if decodeErr != nil || err != nil {
+			saved.Resume = false
+		} else {
+			saved.Themes = themes
+		}
 	}
 	if saved.RestartLimit < 1 || saved.RestartLimit > 10 {
 		saved.RestartLimit = 3
@@ -165,6 +183,8 @@ func (m *Manager) Status(refresh bool) Status {
 		}
 	}
 	cfg := m.saved.Config
+	cfg.Themes = slices.Clone(cfg.Themes)
+	cfg.Scope.Chats = slices.Clone(cfg.Scope.Chats)
 	if m.saved.Library != "" && !sameRoot(root, m.saved.Library) && !m.requested {
 		cfg.Scope = Scope{All: true}
 	}
@@ -203,15 +223,10 @@ func (m *Manager) SwitchLibrary(change func() error) error {
 func (m *Manager) HasAddress(address string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, endpoint := range m.endpoints {
-		if endpoint.URL != "" && endpoint.URL == address {
-			return true
-		}
-	}
-	return false
+	return hasAddress(m.endpoints, m.saved.Themes, address)
 }
 
-// Save applies scope and network changes immediately. A live address keeps its port.
+// Save applies theme, scope and network changes immediately. A live address keeps its port.
 func (m *Manager) Save(cfg Config, start bool) error {
 	return m.save(cfg, start, false)
 }
@@ -240,6 +255,8 @@ func (m *Manager) save(cfg Config, start, prepare bool) error {
 	}
 	if cfg.Scope.All {
 		cfg.Scope.Chats = nil
+	} else {
+		cfg.Scope.Chats = slices.Clone(cfg.Scope.Chats)
 	}
 	m.mu.Lock()
 	previous, running, closed, listening := m.saved, m.requested, m.closed, len(m.listeners) != 0
@@ -247,6 +264,15 @@ func (m *Manager) save(cfg Config, start, prepare bool) error {
 	if closed {
 		return errors.New("网页部署已关闭")
 	}
+	// Older clients omit themes. Keep the current selection when they save.
+	if cfg.Themes == nil {
+		cfg.Themes = previous.Themes
+	}
+	themes, err := normalizeThemes(cfg.Themes)
+	if err != nil {
+		return err
+	}
+	cfg.Themes = themes
 	if running && (!sameRoot(previous.Library, root) || (listening && previous.Port != cfg.Port)) {
 		return errors.New("请先停止部署，再更换档案库或端口")
 	}
@@ -271,7 +297,7 @@ func (m *Manager) save(cfg Config, start, prepare bool) error {
 	m.mu.Lock()
 	m.saved, m.requested = next, next.Resume && !prepare
 	if m.site != nil {
-		m.published = m.site.Publish(m.catalog, cfg.Scope)
+		m.published = m.site.Publish(m.catalog, cfg.Scope, cfg.Themes...)
 		if m.published > 0 {
 			m.reconcile()
 		} else {
@@ -331,6 +357,7 @@ func (m *Manager) Close() {
 	defer m.mu.Unlock()
 	m.closed, m.requested = true, false
 	m.closeSite()
+	m.endpoints = nil
 }
 
 func (m *Manager) closeSite() {
@@ -432,7 +459,7 @@ func (m *Manager) refresh() {
 		m.site = NewSite(root)
 	}
 	if m.published == 0 || catalog.Version != previous.Version {
-		m.published = m.site.Publish(catalog, m.saved.Scope)
+		m.published = m.site.Publish(catalog, m.saved.Scope, m.saved.Themes...)
 	}
 	if m.published == 0 {
 		m.closeSite()

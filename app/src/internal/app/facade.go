@@ -800,11 +800,29 @@ func (f *Facade) Running() bool {
 }
 
 func (f *Facade) OpenLibrary(slug string) error {
-	// Best-effort incremental sync so offline libraries always open with the
-	// latest web viewer assets (media modal fallback & scroll optimizations).
-	_ = f.a.syncLibraryUIAssets()
-	target := localFileURL(f.a.libraryIndex(), slug)
-	return openInBrowser(target)
+	return f.OpenLibraryTheme(slug, "classic")
+}
+
+func (f *Facade) OpenLibraryTheme(slug, theme string) error {
+	name := "index.html"
+	switch theme {
+	case "", "classic":
+	case "reader", "gallery":
+		name = theme + ".html"
+	default:
+		return errors.New("未知的档案库网页样式")
+	}
+	root := f.libraryRoot()
+	if strings.TrimSpace(root) == "" {
+		return errors.New("当前尚未选择档案库目录")
+	}
+	a := &App{Settings: Settings{LibraryRoot: root}}
+	target := filepath.Join(root, name)
+	// Previously generated libraries may be on a read-only drive.
+	if err := a.syncLibraryUIAssets(); err != nil && !fileExists(target) {
+		return fmt.Errorf("无法准备档案库网页：%w", err)
+	}
+	return openInBrowser(localFileURL(target, slug))
 }
 
 func (f *Facade) RevealChat(slug string) error {

@@ -375,6 +375,7 @@ func (b *Bridge) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 type apiParams struct {
+	Theme               string                   `json:"theme"`
 	Slug                string                   `json:"slug"`
 	Folder              string                   `json:"folder"`
 	Mode                string                   `json:"mode"`
@@ -601,7 +602,7 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "stopTask":
 		return b.facade.StopTask(p.ID)
 	case "openLibrary":
-		return nil, b.facade.OpenLibrary(p.Slug)
+		return nil, b.facade.OpenLibraryTheme(p.Slug, p.Theme)
 	case "revealChat":
 		return nil, b.facade.RevealChat(p.Slug)
 	case "revealLogs":

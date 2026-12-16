@@ -1,8 +1,13 @@
 package webpublish
 
 import (
+	"encoding/json"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Microsoft/go-winio"
 )
 
 func TestOldConfigDefaultsToStoppingOnExit(t *testing.T) {
@@ -42,5 +47,44 @@ func TestNewLaunchRevokesPreviousRecovery(t *testing.T) {
 	second, err := startWorkerRun(dir)
 	if err != nil || !workerRequested(dir, second) || workerRequested(dir, first) {
 		t.Fatalf("new run did not replace the previous run: %v", err)
+	}
+}
+
+func TestControllerRejectsThemeChangesOnLegacyWorker(t *testing.T) {
+	dir, library := t.TempDir(), t.TempDir()
+	sid, err := processSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := winio.ListenPipe(pipeName(dir), &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const address = "http://[fd7a:115c:a1e0::1]:8780/"
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req controlRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		reply := controlReply{Status: Status{Requested: true, Endpoints: []Endpoint{{URL: address}}}}
+		switch req.Action {
+		case "status":
+		case "save":
+			t.Error("legacy worker would silently accept a change it cannot apply")
+		default:
+			reply.Error = "不支持的后台部署操作"
+		}
+		_ = json.NewEncoder(w).Encode(reply)
+	})}
+	defer server.Close()
+	go server.Serve(pipe)
+	c := NewController(dir, func() string { return library })
+	defer c.Close()
+	if !c.HasAddress(address) || !c.HasAddress(address+"index.html") || c.HasAddress(address+"reader.html") {
+		t.Fatal("the previous release only supports classic addresses")
+	}
+	if err := c.Save(Config{Themes: []string{"reader"}}, false); err == nil || !strings.Contains(err.Error(), "旧版") {
+		t.Fatalf("expected a stop-and-restart message, got %v", err)
 	}
 }

@@ -7,9 +7,9 @@ import {
   Copy,
   Database,
   ExternalLink,
-  FolderOpen,
   Globe,
   Images,
+  LayoutTemplate,
   ListChecks,
   LoaderCircle,
   MessageSquareText,
@@ -27,6 +27,7 @@ import {
   X,
 } from "lucide-react";
 import type { PageCtx } from "./pages";
+import { OfflineViewerButton, webThemes } from "./OfflineViewerButton";
 import { Select } from "./Select";
 import { call } from "./rpc";
 import { bytes } from "./format";
@@ -35,8 +36,11 @@ import "./WebPublication.css";
 
 type Selection = { slug: string; id: string };
 type Chat = Selection & { name: string; messages: number; ready: boolean };
+type WebTheme = keyof typeof webThemes;
+const themeKeys = Object.keys(webThemes) as WebTheme[];
 type PublishConfig = {
   scope: { all: boolean; chats: Selection[] | null };
+  themes?: WebTheme[];
   adapter: string;
   lanIPv6: boolean;
   tailscale: boolean;
@@ -46,6 +50,8 @@ type PublishConfig = {
   restartOnFailure: boolean;
   restartLimit: number;
 };
+type SettingsDraft = Partial<Omit<PublishConfig, "scope" | "themes">>;
+type PublishMethod = "webPublishSave" | "webPublishStart" | "webPublishStop";
 type Endpoint = { kind: "lan" | "tailscale"; url?: string; error?: string; portBlocked?: boolean };
 type PortOwner = { pid: number; name: string; path?: string; started?: string; addresses: string[]; canEnd: boolean; reason?: string };
 type PortCheck = { port: number; owners?: PortOwner[]; error?: string };
@@ -71,6 +77,69 @@ type PublishStatus = {
 const phaseText = { stopped: "未部署", starting: "正在启动", waiting: "等待连接", running: "部署运行中" };
 const networkName = { lan: "局域网", tailscale: "Tailscale" };
 const PAGE_SIZE = 60;
+
+function publishedThemes(config?: PublishConfig): WebTheme[] {
+  const themes = [...new Set(config?.themes)].filter((id) => themeKeys.includes(id));
+  return themes.length ? themes : ["classic"];
+}
+
+function sameThemes(left: WebTheme[], right: WebTheme[]) {
+  return left[0] === right[0] && left.length === right.length && left.every((id) => right.includes(id));
+}
+
+function themeAddress(root: string, theme?: WebTheme) {
+  return theme ? root + webThemes[theme].file : root;
+}
+
+function PublicationThemes({ themes, dirty, disabled, onChange }: {
+  themes: WebTheme[];
+  dirty: boolean;
+  disabled: boolean;
+  onChange: (themes: WebTheme[]) => void;
+}) {
+  return (
+    <section className="panel publish-themes" aria-labelledby="publish-themes-title">
+      <header className="panel-head">
+        <h3 id="publish-themes-title"><LayoutTemplate size={15} /> 网页主题</h3>
+        <span className="publish-theme-note">可多选，至少保留一套。所有主题共用端口和聊天范围，访问权限相同。</span>
+        <span className="publish-theme-count" role="status">{dirty && "草稿 · "}已选 {themes.length} 套</span>
+      </header>
+      <div className="publish-theme-options">
+        {themeKeys.map((id) => {
+          const { name, description } = webThemes[id];
+          const selected = themes.includes(id);
+          const isDefault = themes[0] === id;
+          const only = selected && themes.length === 1;
+          const others = themes.filter((entry) => entry !== id);
+          const tip = only ? "至少保留一套主题，请先勾选其他主题" : selected
+            ? `取消勾选${name}${isDefault ? `，默认入口将改为${webThemes[others[0]].name}` : ""}`
+            : `勾选${name}，与其他已选主题一起部署`;
+          return (
+            <div key={id} className={`publish-theme-option${selected ? " selected" : ""}`}>
+              <label data-tip={disabled ? undefined : tip}>
+                <input
+                  type="checkbox" aria-label={`部署${name}`} aria-describedby={`publish-description-${id}`}
+                  checked={selected} disabled={disabled || only}
+                  onChange={() => onChange(selected ? others : [...themes, id])}
+                />
+                <span><b>{name}</b><small id={`publish-description-${id}`}>{description}</small></span>
+              </label>
+              {selected && (
+                <button
+                  type="button" className={isDefault ? "publish-theme-default" : "publish-theme-set"} disabled={disabled}
+                  aria-disabled={isDefault || disabled} tabIndex={isDefault ? -1 : 0}
+                  aria-label={isDefault ? `${name}是默认入口` : `将${name}设为默认入口`}
+                  data-tip={isDefault ? `访问根地址 / 时打开${name}` : `让根地址 / 打开${name}，其他主题仍可单独访问`}
+                  onClick={() => { if (!isDefault) onChange([id, ...others]); }}
+                >{isDefault ? "默认入口" : "设为默认"}</button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
 
 function adapterKey(id: string) {
   return id.replace(/^\{|\}$/g, "").toLowerCase();
@@ -162,14 +231,25 @@ function ChatIdentity({ chat, displayName, mediaCount }: { chat: Chat; displayNa
 
 export function WebPublication({ ctx }: { ctx: PageCtx }) {
   const [status, setStatus] = useState<PublishStatus>();
-  const [draft, setDraft] = useState<PublishConfig>();
-  const [busy, setBusy] = useState(false);
+  const [scopeDraft, setScopeDraft] = useState<PublishConfig["scope"]>();
+  const [themeDraft, setThemeDraft] = useState<WebTheme[]>();
+  const [settingsDraft, setSettingsDraft] = useState<SettingsDraft>({});
+  const savedThemes = publishedThemes(status?.config);
+  const draft = status && {
+    ...status.config,
+    ...settingsDraft,
+    scope: scopeDraft ?? status.config.scope,
+    themes: themeDraft ?? savedThemes,
+  };
+  const [operation, setOperation] = useState<PublishMethod>();
+  const busy = !!operation;
   const [rebuildingAll, setRebuildingAll] = useState(false);
   const [query, setQuery] = useState("");
   const [readinessFilter, setReadinessFilter] = useState<"all" | "ready" | "unready">("all");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [loadError, setLoadError] = useState("");
-  const [qr, setQR] = useState<{ url: string; src: string }>();
+  const [addressTheme, setAddressTheme] = useState<WebTheme>();
+  const [qr, setQR] = useState<{ url: string; src?: string }>();
   const [view, setView] = useState<"console" | "settings">("console");
   const [manualPort, setManualPort] = useState<number>();
   const [check, setCheck] = useState<PortCheck>();
@@ -186,6 +266,16 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
     manualPort === draft?.port || blockedPort === draft?.port ? draft?.port : undefined
   );
 
+  function resetPublication() {
+    setScopeDraft(undefined);
+    setThemeDraft(undefined);
+  }
+
+  function applyStatus(next: PublishStatus) {
+    setStatus(next);
+    setAddressTheme((current) => current && publishedThemes(next.config).includes(current) ? current : undefined);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -194,8 +284,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
       try {
         const next = await call<PublishStatus>("webPublishStatus", undefined, controller.signal);
         if (controller.signal.aborted || request !== sequence.current) return;
-        setStatus(next);
-        setDraft((previous) => previous ?? next.config);
+        applyStatus(next);
         setLoadError("");
       } catch (error) {
         if (!controller.signal.aborted) setLoadError((error as Error).message);
@@ -203,22 +292,43 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
         if (!controller.signal.aborted) timer = setTimeout(poll, 1500);
       }
     }
-    setDraft(undefined);
+    resetPublication();
+    setSettingsDraft({});
+    setAddressTheme(undefined);
+    setOperation(undefined);
     setStatus(undefined);
     setQR(undefined);
     setManualPort(undefined);
     setConfirmOwner(undefined);
     void poll();
     return () => {
+      sequence.current++;
       controller.abort();
       clearTimeout(timer);
     };
   }, [ctx.boot?.libraryKey]);
 
+  const qrURL = qr?.url;
+  const qrAvailable = status?.endpoints.some((entry) => entry.url && !entry.portBlocked && themeAddress(entry.url, addressTheme) === qrURL);
   useEffect(() => {
+    if (!qrURL) return;
+    if (!qrAvailable) {
+      setQR(undefined);
+      return;
+    }
     const dialog = qrDialog.current;
-    if (qr && dialog && !dialog.open) dialog.showModal();
-  }, [qr]);
+    if (dialog && !dialog.open) dialog.showModal();
+    const controller = new AbortController();
+    call<string>("webPublishQR", { url: qrURL }, controller.signal).then(
+      (src) => { if (!controller.signal.aborted) setQR({ url: qrURL, src }); },
+      (error: Error) => {
+        if (controller.signal.aborted) return;
+        setQR(undefined);
+        ctx.toast(error.message, "error");
+      },
+    );
+    return () => controller.abort();
+  }, [qrURL, qrAvailable, ctx.toast]);
 
   useEffect(() => {
     if (confirmOwner && !confirmDialog.current?.open) confirmDialog.current?.showModal();
@@ -257,9 +367,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
 
   function navigate(next: typeof view) {
     setManualPort(undefined);
-    if (view === "settings" && next === "console" && status) {
-      setDraft((prev) => (prev ? { ...status.config, scope: prev.scope } : status.config));
-    }
+    if (next === "console") setSettingsDraft({});
     setView(next);
     requestAnimationFrame(() => {
       title.current?.scrollIntoView({ block: "start" });
@@ -334,25 +442,32 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
     });
   }, [query, readinessFilter, status?.chats, chatMetaBySlug]);
 
-  function update(patch: Partial<PublishConfig>) {
-    setDraft((previous) => previous && { ...previous, ...patch });
+  function update(patch: SettingsDraft) {
+    setSettingsDraft((previous) => ({ ...previous, ...patch }));
   }
 
-  async function save(method: "webPublishSave" | "webPublishStart" | "webPublishStop") {
-    sequence.current++;
-    setBusy(true);
+  async function save(method: PublishMethod) {
+    if (!status || !draft) return;
+    const request = ++sequence.current;
+    setOperation(method);
     try {
-      const next = await call<PublishStatus>(method, method === "webPublishStop" ? undefined : draft);
-      sequence.current++;
-      setStatus(next);
-      setDraft(next.config);
+      // Network settings and the overview each save only their own edits.
+      const config = view === "settings" ? { ...status.config, ...settingsDraft, themes: savedThemes } : draft;
+      const next = await call<PublishStatus>(method, method === "webPublishStop" ? undefined : config);
+      if (request !== sequence.current) return;
+      applyStatus(next);
+      if (view === "settings") setSettingsDraft({});
+      else if (method !== "webPublishStop") resetPublication();
       setQR(undefined);
       if (method === "webPublishSave") ctx.toast(next.requested ? "部署设置已应用" : "部署设置已保存", "success");
       if (method === "webPublishStop") ctx.toast("网页部署已停止", "success");
     } catch (error) {
-      ctx.toast((error as Error).message, "error");
+      if (request === sequence.current) ctx.toast((error as Error).message, "error");
     } finally {
-      setBusy(false);
+      if (request === sequence.current) {
+        sequence.current++;
+        setOperation(undefined);
+      }
     }
   }
 
@@ -377,17 +492,15 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
     }
   }
 
-  async function act(endpoint: Endpoint, action: "copy" | "open" | "qr") {
-    if (!endpoint.url) return;
+  async function act(url: string, action: "copy" | "open" | "qr") {
     try {
       if (action === "copy") {
-        await navigator.clipboard.writeText(endpoint.url);
+        await navigator.clipboard.writeText(url);
         ctx.toast("访问地址已复制", "success");
       } else if (action === "open") {
-        await call("webPublishOpen", { url: endpoint.url });
+        await call("webPublishOpen", { url });
       } else {
-        const src = await call<string>("webPublishQR", { url: endpoint.url });
-        setQR({ url: endpoint.url, src });
+        setQR({ url });
       }
     } catch (error) {
       ctx.toast((error as Error).message, "error");
@@ -400,9 +513,10 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
   }, [query, readinessFilter]);
 
   function toggle(chat: Chat, shiftKey = false) {
-    setDraft((previous) => {
-      if (!previous || previous.scope.all || !chat.ready) return previous;
-      const current = previous.scope.chats ?? [];
+    setScopeDraft((previous) => {
+      const scope = previous ?? status?.config.scope;
+      if (!scope || scope.all || !chat.ready) return previous;
+      const current = scope.chats ?? [];
       const curMap = new Map(current.map((item) => [item.slug, item]));
       const shouldSelect = !(curMap.get(chat.slug)?.id === chat.id);
       const readyVisible = filtered.filter((c) => c.ready);
@@ -419,23 +533,18 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
         else curMap.delete(t.slug);
       }
       lastPubSlug.current = chat.slug;
-      return { ...previous, scope: { all: false, chats: [...curMap.values()] } };
+      return { all: false, chats: [...curMap.values()] };
     });
   }
 
   function selectAllReady() {
-    setDraft((previous) => {
-      if (!previous || previous.scope.all) return previous;
-      const readyList = (status?.chats ?? []).filter((c) => c.ready).map((c) => ({ slug: c.slug, id: c.id }));
-      return { ...previous, scope: { all: false, chats: readyList } };
-    });
+    if (!draft || draft.scope.all) return;
+    const readyList = (status?.chats ?? []).filter((c) => c.ready).map((c) => ({ slug: c.slug, id: c.id }));
+    setScopeDraft({ all: false, chats: readyList });
   }
 
   function clearSelectedChats() {
-    setDraft((previous) => {
-      if (!previous || previous.scope.all) return previous;
-      return { ...previous, scope: { all: false, chats: [] } };
-    });
+    if (draft && !draft.scope.all) setScopeDraft({ all: false, chats: [] });
   }
 
   if (!status || !draft) {
@@ -460,8 +569,12 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
   const unreadyCount = scopeStats.unreadyCount;
   const networkConfigured = Boolean(draft.adapter || draft.tailscale);
   const scopeDirty = JSON.stringify(status.config.scope) !== JSON.stringify(draft.scope);
-  const settingsDirty = JSON.stringify({ ...status.config, scope: null }) !== JSON.stringify({ ...draft, scope: null });
-  const dirty = view === "settings" ? settingsDirty : scopeDirty;
+  const themesDirty = !sameThemes(savedThemes, draft.themes);
+  const settingsDirty = Object.entries(settingsDraft).some(([key, value]) => status.config[key as keyof SettingsDraft] !== value);
+  const dirty = view === "settings" ? settingsDirty : scopeDirty || themesDirty;
+  const pending = view === "settings" ? "部署设置" : [themesDirty && "网页主题", scopeDirty && "发布范围"].filter(Boolean).join("和");
+  const operationText = operation === "webPublishStop" ? "正在停止部署…" : operation === "webPublishStart"
+    ? "正在启动部署…" : status.requested ? "正在应用设置…" : "正在保存设置…";
   const validPort = Number.isInteger(draft.port) && draft.port >= 1 && draft.port <= 65535;
   const validLimit = !draft.restartOnFailure || (Number.isInteger(draft.restartLimit) && draft.restartLimit >= 1 && draft.restartLimit <= 10);
   const canStart = Boolean(status.library && chosen && validPort && validLimit && networkConfigured);
@@ -492,13 +605,15 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
         : "已选网卡暂不可用";
 
   const activeAdapterCount = endpoints.filter((e) => Boolean(e.url)).length;
+  const defaultName = webThemes[savedThemes[0]].name;
+  const addressName = addressTheme ? webThemes[addressTheme].name : `默认入口 · ${defaultName}`;
 
   return (
     <div className={view === "settings" ? "page publish-page publish-page-settings" : "page publish-page"}>
       <header className="page-head">
         <div>
           <h1 ref={title} tabIndex={-1}>{view === "console" ? "网页部署" : "部署设置"}</h1>
-          <p>{view === "console" ? "在局域网或 Tailscale 设备上直接浏览档案网页与 5.0 独立媒体库" : "管理局域网网卡、监听端口、Tailscale 访问与后台保活策略"}</p>
+          <p>{view === "console" ? "通过局域网或 Tailscale 浏览档案网页和媒体库" : "管理局域网网卡、监听端口、Tailscale 访问与后台保活策略"}</p>
         </div>
         <div className="actions">
           {view === "settings" ? (
@@ -507,24 +622,17 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                className="btn ghost"
-                disabled={!status.library}
-                onClick={() => call("openLibrary", { slug: ctx.selected || "" }).catch((e: Error) => ctx.toast(e.message, true))}
-              >
-                <Globe size={14} /> 打开档案库网页
-              </button>
+              <OfflineViewerButton ctx={ctx} />
               <button type="button" className="btn ghost" onClick={() => navigate("settings")}>
                 <Settings2 size={14} /> 部署设置
               </button>
               {status.requested ? (
                 <button type="button" className="btn danger" disabled={busy} onClick={() => void save("webPublishStop")}>
-                  {busy ? <LoaderCircle size={14} className="spin" /> : <Square size={13} />} 停止部署
+                  {operation === "webPublishStop" ? <LoaderCircle size={14} className="spin" /> : <Square size={13} />} 停止部署
                 </button>
               ) : (
                 <button type="button" className="btn primary" disabled={busy || !canStart} onClick={() => void save("webPublishStart")}>
-                  {busy ? <LoaderCircle size={14} className="spin" /> : <Play size={13} />} 启动部署
+                  {operation === "webPublishStart" ? <LoaderCircle size={14} className="spin" /> : <Play size={13} />} 启动部署
                 </button>
               )}
             </>
@@ -609,10 +717,30 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
 
               {status.message && <div className="publish-notice" role="status">{status.message}</div>}
 
+              {activeAdapterCount > 0 && (
+                <div className="publish-address-themes publish-filter-pills" role="group" aria-label="切换已发布主题的访问地址">
+                  <button
+                    type="button" className={!addressTheme ? "on" : ""} aria-pressed={!addressTheme}
+                    data-tip={`根地址 / 当前打开${defaultName}，更换默认主题后会随之切换`}
+                    onClick={() => setAddressTheme(undefined)}
+                  >默认 · {defaultName}</button>
+                  <div className="publish-fixed-addresses">
+                    <span>固定入口</span>
+                    {savedThemes.map((id) => (
+                      <button
+                        type="button" key={id} className={addressTheme === id ? "on" : ""} aria-pressed={addressTheme === id}
+                        data-tip={`查看${webThemes[id].name}的固定地址 /${webThemes[id].file}`}
+                        onClick={() => setAddressTheme(id)}
+                      >{webThemes[id].name}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {endpoints.length > 0 ? (
                 <div className="publish-endpoints">
                   {endpoints.map((endpoint, index) => {
-                    const label = endpoint.url ? `${networkName[endpoint.kind]} ${endpoint.url.includes("[") ? "IPv6" : "IPv4"}` : networkName[endpoint.kind];
+                    const url = endpoint.url && themeAddress(endpoint.url, addressTheme);
+                    const label = `${networkName[endpoint.kind]} ${url?.includes("[") ? "IPv6" : "IPv4"} ${addressName}`;
                     return (
                       <div className="publish-endpoint" key={endpoint.url || `${endpoint.kind}-${index}`}>
                         <span className="publish-endpoint-label">
@@ -620,19 +748,19 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
                           <span>{networkName[endpoint.kind]}</span>
                           {endpoint.url && <small>{endpoint.url.includes("[") ? "IPv6" : "IPv4"}</small>}
                         </span>
-                        {endpoint.url ? (
+                        {url ? (
                           <>
-                            <button type="button" className="publish-address" data-tip={`在浏览器打开 ${endpoint.url}`} onClick={() => void act(endpoint, "open")}>
-                              <code>{endpoint.url}</code>
+                            <button type="button" className="publish-address" data-tip={`在浏览器打开 ${url}`} onClick={() => void act(url, "open")}>
+                              <code>{url}</code>
                             </button>
                             <div className="publish-endpoint-actions">
-                              <button className="btn sm ghost" aria-label={`复制 ${label} 地址`} data-tip="复制地址" onClick={() => void act(endpoint, "copy")}>
+                              <button className="btn sm ghost" aria-label={`复制 ${label} 地址`} data-tip={`复制 ${addressName} 地址`} onClick={() => void act(url, "copy")}>
                                 <Copy size={14} />
                               </button>
-                              <button className="btn sm ghost" aria-label={`打开 ${label} 地址`} data-tip="浏览器打开" onClick={() => void act(endpoint, "open")}>
+                              <button className="btn sm ghost" aria-label={`打开 ${label} 地址`} data-tip={`在浏览器打开 ${addressName}`} onClick={() => void act(url, "open")}>
                                 <ExternalLink size={14} />
                               </button>
-                              <button className="btn sm ghost" aria-label={`${label} 二维码`} data-tip="显示二维码" onClick={() => void act(endpoint, "qr")}>
+                              <button className="btn sm ghost" aria-label={`${label} 二维码`} data-tip={`显示 ${addressName} 二维码`} onClick={() => void act(url, "qr")}>
                                 <QrCode size={14} />
                               </button>
                             </div>
@@ -694,6 +822,12 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
               </header>
               <div className="publish-config-list">
                 <div className="publish-config-row">
+                  <span>{status.phase === "running" ? "已发布主题" : "已保存主题"}</span>
+                  <strong className="publish-config-themes">
+                    {savedThemes.map((id, index) => <span key={id}>{webThemes[id].name}{index === 0 && <em className="publish-mini-tag on">默认</em>}</span>)}
+                  </strong>
+                </div>
+                <div className="publish-config-row">
                   <span>局域网网卡</span>
                   <strong title={adapterSummary}>{adapterSummary}</strong>
                 </div>
@@ -723,6 +857,11 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
             </section>
           </div>
 
+          <PublicationThemes
+            themes={draft.themes} dirty={themesDirty} disabled={settingsLocked}
+            onChange={(next) => setThemeDraft(sameThemes(next, savedThemes) ? undefined : next)}
+          />
+
           {/* Full-Width Scope & Chat Readiness Explorer */}
           <section className="panel publish-scope">
             <header className="panel-head">
@@ -749,11 +888,11 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
               <div className="publish-scope-controls">
                 <div className="publish-scope-options" role="radiogroup" aria-label="发布范围">
                   <label data-tip="所有已生成网页的聊天都会自动纳入部署，后续新归档或更新的聊天也会自动同步发布">
-                    <input className="publish-control-input" type="radio" name="publish-scope" checked={draft.scope.all} disabled={settingsLocked} onChange={() => update({ scope: { ...draft.scope, all: true } })} />
+                    <input className="publish-control-input" type="radio" name="publish-scope" checked={draft.scope.all} disabled={settingsLocked} onChange={() => setScopeDraft({ ...draft.scope, all: true })} />
                     <span>整个档案库</span>
                   </label>
                   <label data-tip="仅部署手动勾选的聊天网页">
-                    <input className="publish-control-input" type="radio" name="publish-scope" checked={!draft.scope.all} disabled={settingsLocked} onChange={() => update({ scope: { all: false, chats: draft.scope.chats ?? [] } })} />
+                    <input className="publish-control-input" type="radio" name="publish-scope" checked={!draft.scope.all} disabled={settingsLocked} onChange={() => setScopeDraft({ all: false, chats: draft.scope.chats ?? [] })} />
                     <span>指定聊天</span>
                   </label>
                 </div>
@@ -959,16 +1098,18 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
       {status.controlLocked && view === "settings" && <p className="publish-settings-lock" role="status">{status.message || "后台部署进程正在恢复，连接后即可修改设置。"}</p>}
       {(dirty || busy) && (
         <div className="publish-footer">
-          <span aria-live="polite">{busy ? <><LoaderCircle size={13} className="spin" /> 正在应用…</> : "有未应用的设置"}</span>
-          <button className="btn ghost" disabled={busy || !dirty} onClick={() => setDraft(status.config)}><RefreshCw size={13} /> 恢复设置</button>
+          <span aria-live="polite">{busy ? <><LoaderCircle size={13} className="spin" /> {operationText}</> : `${pending}尚未${status.requested ? "应用" : "保存"}`}</span>
+          <button className="btn ghost" disabled={busy || !dirty} onClick={() => view === "settings" ? setSettingsDraft({}) : resetPublication()}><RefreshCw size={13} /> 恢复设置</button>
           <button className="btn primary" disabled={settingsLocked || !dirty || !validPort || !validLimit || (status.requested && !networkConfigured)} onClick={() => void save("webPublishSave")}>{status.requested ? "应用设置" : "保存设置"}</button>
         </div>
       )}
 
       {qr && (
-        <dialog className="publish-qr" ref={qrDialog} onClose={() => setQR(undefined)} aria-modal="true" aria-label="扫码打开档案网页">
-          <header><h2>扫码打开档案网页</h2><button className="btn sm ghost publish-icon-button" aria-label="关闭二维码" onClick={() => qrDialog.current?.close()}><X size={16} /></button></header>
-          <div className="publish-qr-image"><img src={qr.src} alt="档案网页访问地址二维码" width={220} height={220} /></div>
+        <dialog className="publish-qr" ref={qrDialog} onClose={() => setQR(undefined)} aria-modal="true" aria-labelledby="publish-qr-title">
+          <header><h2 id="publish-qr-title">扫码打开 {addressName}</h2><button className="btn sm ghost publish-icon-button" aria-label="关闭二维码" data-tip="关闭二维码" onClick={() => qrDialog.current?.close()}><X size={16} /></button></header>
+          <div className="publish-qr-image" aria-busy={!qr.src}>
+            {qr.src ? <img src={qr.src} alt={`${addressName}访问地址二维码`} width={220} height={220} /> : <LoaderCircle size={20} className="spin" aria-label="正在生成二维码" />}
+          </div>
           <code>{qr.url}</code>
         </dialog>
       )}

@@ -120,7 +120,7 @@ func RunWorker(dir, token string) error {
 			case "status":
 			case "refresh":
 				manager.signal()
-			case "save":
+			case "save", "saveThemes":
 				if !sameRoot(req.Library, saved.Library) || !manager.Requested() {
 					actionErr = errors.New("请先停止当前档案库的部署")
 				} else {

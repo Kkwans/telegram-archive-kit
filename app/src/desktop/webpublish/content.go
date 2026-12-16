@@ -192,14 +192,15 @@ type fileRef struct {
 }
 
 type chatContent struct {
-	chat       model.Chat
-	pages      [][]model.Message
-	strict     [][]model.Message
-	search     []byte
-	dates      []byte
-	mediaIndex []byte
-	files      map[string]fileRef
-	cost       int
+	chat        model.Chat
+	pages       [][]model.Message
+	strict      [][]model.Message
+	search      []byte
+	dates       []byte
+	mediaIndex  []byte
+	readerCover []byte
+	files       map[string]fileRef
+	cost        int
 }
 
 func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
@@ -268,7 +269,12 @@ func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
 	if out.mediaIndex, err = app.MediaIndexScript(arc); err != nil {
 		return nil, err
 	}
-	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.mediaIndex) + len(out.files)*192
+	// Reuse only the sanitized media references above. A missing cover should
+	// never make the chat or any of its other indices unavailable.
+	if out.readerCover, err = app.ReaderCoverScript(arc); err != nil || len(out.readerCover) == 0 {
+		out.readerCover = []byte("window.__TAK_READER_COVER__ = null;\n")
+	}
+	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.mediaIndex) + len(out.readerCover) + len(out.files)*192
 	return out, nil
 }
 
