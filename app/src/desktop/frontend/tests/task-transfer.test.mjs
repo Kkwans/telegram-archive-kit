@@ -63,6 +63,21 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     assert.match(rows[0].textContent,/100%/);
     assert.match(rows[0].textContent,/50 ms/);
     assert.equal(document.querySelectorAll(".task-facts-copy").length,1);
+    assert.match(document.querySelector(".facts-timeline").textContent,/预计剩余估算中/);
+    await render({...task,state:"failed",active:[],chat:"同名群",chatId:"12345",detail:"连接中断",
+      finishedAt:task.startedAt+2000,elapsedMs:2000,total:2,done:1,totalBytes:2*mb,bytes:mb,
+      percent:50,avgSpeed:mb,peakSpeed:20*mb});
+    const facts = document.querySelector(".task-facts");
+    assert.match(facts.querySelector(".facts-context").textContent,/同名群ID 12345/);
+    assert.match(facts.querySelector(".facts-timeline").textContent,/结束时间/);
+    assert.equal(facts.querySelector(".facts-track i").style.width,"50%");
+    assert.equal(facts.querySelector(".task-facts-result").textContent,"失败原因连接中断");
+    assert.match(facts.querySelector(".facts-speeds .normal").dataset.tip,/普通/);
+    await render({...task,kind:"online-update-batch",title:"批量更新",batch:[
+      {name:"群一",slug:"one",state:"done"},{name:"群二",slug:"two",state:"running"},
+    ],totalBytes:2*mb,percent:60});
+    assert.match(document.querySelector(".facts-volume").textContent,/已完成 1 \/ 2 个聊天/);
+    assert.doesNotMatch(document.querySelector(".facts-volume").textContent,/0 B/);
   } finally {
     await React.act(async()=>root.unmount());
     globalThis.fetch = oldFetch;

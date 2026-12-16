@@ -7,8 +7,6 @@ import {
   ArrowLeft,
   CalendarClock,
   Clock3,
-  Gauge,
-  Timer,
   Files,
   ListChecks,
   MessagesSquare,
@@ -433,8 +431,9 @@ function TransferList({ files, recent = false, paused = false, concurrent = 0, o
   );
 }
 
-function TaskFacts({ task, kind, result, planName, batch, toast }: {
+function TaskFacts({ task, kind, result, planName, batch, toast, speedNow, percent }: {
   task: TaskDetail; kind: string; result: string; planName?: string; batch: boolean;
+  speedNow: number; percent: number;
   toast: (message: string, error?: boolean) => void;
 }) {
   const running = task.state === "running";
@@ -453,48 +452,64 @@ function TaskFacts({ task, kind, result, planName, batch, toast }: {
   const nextRetry = task.state === "retrying" ? task.nextRetryAt : undefined;
   const endLabel = nextRetry ? "下次重试" : task.state === "paused" ? "暂停时间" : "结束时间";
   const end = nextRetry || task.finishedAt;
-  const summary = task.error || (running && /^正在下载(?:\s*·.*)?$/.test(result) ? "" : result);
-  const elapsed = <TaskElapsed {...task} />;
-  return <section className="panel task-facts" aria-label="任务信息">
-    <div className="panel-head">
-      <h3><ListTodo size={16} />任务信息</h3>
-      <button className="task-facts-copy" onClick={copy} aria-label="复制任务 ID" data-tip={`复制任务 ID · ${task.id}`}>
-        <span>{task.id}</span><Copy size={13} />
-      </button>
-    </div>
-    <div className="facts-body">
-      <div className="facts-subject">
-        <span className="facts-avatar">{batch ? <Files size={21} /> : <MessagesSquare size={21} />}</span>
-        <div className="facts-identity">
-          <h4>{subject}</h4>
-          <div>{[kind, planName, !batch && task.chatId ? `ID ${task.chatId}` : ""].filter(Boolean).join("  ·  ")}</div>
-        </div>
+  const summary = task.error || (running && /^(?:正在下载(?:\s*·.*)?|任务进行中)$/.test(result) ? "" : result);
+  const totalBytes = task.totalBytes ?? 0;
+  const scope = planName && planName !== subject ? `${kind} · ${planName}` : kind;
+  const showBytes = !batch && !!(totalBytes || task.bytes);
+  const hasProgress = batch ? total > 0 : showBytes || !!(task.total || task.done);
+  const progress = batch ? `已完成 ${finished} / ${total} 个聊天` :
+    `${(task.done ?? 0).toLocaleString()}${task.total ? " / " + task.total.toLocaleString() : ""} 个媒体`;
+  const stage = task.phase === "building" ? "生成网页" : task.phase === "reconnecting" ? "重新连接" : "";
+  return (
+    <section className={`panel task-facts facts-${task.state}`} aria-label="任务信息">
+      <div className="panel-head">
+        <h3><ListTodo size={16} />任务信息</h3>
         <span className={`task-state ${task.state}`}><i />{status}</span>
+        <button type="button" className="task-facts-copy" onClick={copy} aria-label="复制任务 ID" data-tip={`复制任务 ID · ${task.id}`}>
+          <span>{task.id}</span><Copy size={13} />
+        </button>
       </div>
-      <div className="facts-metrics">
-        <div>
-          <span><Timer size={14}/>累计耗时</span><strong>{elapsed}</strong>
-          <small data-tip={dateTimePrecise(task.startedAt)}>开始于 {dateTime(task.startedAt)}</small>
-          {!!end && <small data-tip={dateTimePrecise(end)}>{endLabel} {dateTime(end)}</small>}
-        </div>
-        <div>
-          <span><ArrowDownToLine size={14}/>{batch ? "已完成聊天" : "已下载媒体"}</span>
-          <strong>{batch ? finished : (task.done ?? 0).toLocaleString()}<em> / {batch ? total : task.total?.toLocaleString() ?? "—"} 个</em></strong>
-          <small>{bytes(task.bytes ?? 0)}{task.totalBytes ? ` / ${bytes(task.totalBytes)}` : ""}</small>
-          {planName && !!task.messages && <small>新增 {task.messages.toLocaleString()} 条消息</small>}
-        </div>
-        <div>
-          <span><Gauge size={14}/>平均速度</span><strong><SpeedValue value={task.avgSpeed} /></strong>
-          <small>峰值 <SpeedValue value={task.peakSpeed} /></small>
-          {running && task.phase !== "building" && <small>实时 <SpeedValue value={task.speedNow} /></small>}
+      <div className="facts-context">
+        <h4>{subject}</h4>
+        {!batch && task.chatId && <span className="facts-id">ID {task.chatId}</span>}
+        <span className="facts-origin">{planName ? <CalendarClock size={14} /> : <Download size={14} />}{scope}</span>
+      </div>
+      <div className="facts-body">
+        <dl className="facts-timeline">
+          <div><dt>开始时间</dt><dd data-tip={dateTimePrecise(task.startedAt)}>{dateTime(task.startedAt)}</dd></div>
+          <div><dt>累计耗时</dt><dd><TaskElapsed {...task} /></dd></div>
+          {end ? <div><dt>{endLabel}</dt><dd data-tip={dateTimePrecise(end)}>{dateTime(end)}</dd></div> :
+            running && <div>
+              <dt>{stage ? "当前阶段" : "预计剩余"}</dt>
+              <dd>{stage || (task.etaMs && task.etaMs > 0 ? fmtDuration(task.etaMs) : "估算中")}</dd>
+            </div>}
+        </dl>
+        <div className="facts-transfer">
+          <div className="facts-volume">
+            <span>{showBytes ? <><strong>{bytes(task.bytes ?? 0)}</strong>{totalBytes > 0 && ` / ${task.totalBytesEstimated ? "约 " : ""}${bytes(totalBytes)}`}</> :
+              <strong>{hasProgress ? progress : running ? "等待传输" : "未下载媒体"}</strong>}</span>
+            {hasProgress && <b>{percent}%</b>}
+          </div>
+          {hasProgress && <div className="facts-track" aria-hidden="true"><i style={{width: `${percent}%`}} /></div>}
+          <div className="facts-caption">
+            {showBytes && <span>{progress}</span>}
+            {batch && totalBytes > 0 && <span>预计下载 {bytes(totalBytes)}</span>}
+            {planName && !!task.messages && <span>新增 {task.messages.toLocaleString()} 条消息</span>}
+            {!!task.retryCount && <span>已重试 {task.retryCount} 次</span>}
+          </div>
+          {(!!speedNow || !!task.avgSpeed || !!task.peakSpeed) && <dl className="facts-speeds">
+            {running && !stage && <div><dt>实时速度</dt><dd><SpeedValue value={speedNow} missing="0 B/s" /></dd></div>}
+            <div><dt>平均速度</dt><dd><SpeedValue value={task.avgSpeed} /></dd></div>
+            <div><dt>峰值速度</dt><dd><SpeedValue value={task.peakSpeed} /></dd></div>
+          </dl>}
         </div>
       </div>
-    </div>
-    {summary && <div className={`task-facts-result ${task.state}`}>
-      <b>{running ? "当前进度" : task.state === "failed" ? "失败原因" : "执行结果"}</b>
-      <span>{summary}</span>
-    </div>}
-  </section>;
+      {summary && <div className={`task-facts-result ${task.state}`}>
+        <b>{running ? "当前进度" : task.state === "failed" ? "失败原因" : "执行结果"}</b>
+        <span>{summary}</span>
+      </div>}
+    </section>
+  );
 }
 
 function allocateBytes(total: number, weights: number[]): number[] {
@@ -1527,7 +1542,8 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
       </section>}
 
       {!preparing && <TaskFacts task={task} kind={meta.label} planName={planned ? planName : undefined}
-        result={displayResult} batch={batchTask || task.kind === "sync-all"} toast={toast} />}
+        result={pausing ? displayResult : result} batch={batchTask || task.kind === "sync-all"} toast={toast}
+        speedNow={speedNow} percent={percent} />}
 
       {configOpen && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget && !busyAction) setConfigOpen(false); }}>
