@@ -273,12 +273,14 @@ const SPEED_WINDOW_PRESETS = [
   { value: 0, label: "完整" },
 ];
 
-type SpeedBandKind = "preparing" | "paused" | "reconnecting" | "retrying";
+type SpeedBandKind = "preparing" | "building" | "paused" | "reconnecting" | "retrying";
 
 function bandMeta(kind: SpeedBandKind): { label: string; tipTitle: string } {
   switch (kind) {
     case "preparing":
       return { label: "准备中", tipTitle: "准备阶段（扫描 / 初始化）" };
+    case "building":
+      return { label: "更新网页", tipTitle: "校验媒体、生成封面与网页" };
     case "reconnecting":
       return { label: "重连网络", tipTitle: "代理切换 / 网络重连中" };
     case "retrying":
@@ -503,7 +505,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
       const phase = prev.phase;
       if (prev.now !== 0 || !phase || !isNonTransferPhase(phase)) continue;
       if (i - 1 > segStart) pushSegment(segStart, i - 1);
-      const kind = phase === "paused" || phase === "retrying" || phase === "reconnecting" ? phase : "preparing";
+      const kind = phase === "paused" || phase === "retrying" || phase === "reconnecting" || phase === "building" ? phase : "preparing";
       pushBand(kind, xs[i - 1], xs[i], prev.at, samples[i].at);
       segStart = i;
     }
@@ -589,7 +591,7 @@ function TaskSpeedChart({ task, windowSec }: { task: TaskDetail; windowSec: numb
               >
                 {showPill && (
                   <span className={`speed-pause-pill kind-${g.kind}`}>
-                    {g.kind === "preparing" ? <Loader2 size={10} /> : g.kind === "reconnecting" || g.kind === "retrying" ? <RefreshCw size={10} /> : <Pause size={10} />}
+                    {g.kind === "preparing" ? <Loader2 size={10} /> : g.kind === "paused" ? <Pause size={10} /> : <RefreshCw size={10} />}
                     <span>{showDuration ? `${meta.label} · ${duration(g.endAt - g.startAt)}` : meta.label}</span>
                   </span>
                 )}
@@ -679,9 +681,10 @@ interface DownloadConfigDraft {
   reconnectTimeout: string;
 }
 
-export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchChildTask, onOpenPlans, toast, fromPlan = false, backLabel }: {
+export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask, onOpenBatchChildTask, onOpenPlans, toast, fromPlan = false, backLabel }: {
   task: TaskDetail;
   taskIds: ReadonlySet<string>;
+  sameLibrary: boolean;
   onBack: () => void;
   onOpenTask: (taskId: string) => void;
   onOpenBatchChildTask?: (taskId: string) => void;
@@ -712,7 +715,8 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
   // compact summary layout without transfer modules.
   const showTransfer = meta.group === "download" && !batchTask;
   const running = task.state === "running";
-  const preparing = running && (task.phase === "preparing" || (planned && !task.planKnown));
+  const building = running && task.phase === "building";
+  const preparing = running && !building && (task.phase === "preparing" || (planned && !task.planKnown));
   const reconnecting = running && task.phase === "reconnecting";
   const preparePct = Math.max(0, Math.min(100, task.preparePercent ?? 0));
   const failed = task.state === "failed";
@@ -728,7 +732,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
   const series = task.series ?? [];
   const active = task.active ?? [];
   const completed = task.completed ?? [];
-  const speedNow = series.length > 0 ? series[series.length - 1].now : 0;
+  const speedNow = running && !building ? task.speedNow ?? series.at(-1)?.now ?? 0 : 0;
   const speed = rateParts(speedNow);
   const plannedCounts = [task.images ?? 0, task.videos ?? 0, task.audio ?? 0, task.files ?? 0];
   const doneCounts = [task.doneImages ?? 0, task.doneVideos ?? 0, task.doneAudio ?? 0, task.doneFiles ?? 0];
@@ -783,7 +787,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
     : task.detail || (task.state === "done" ? "任务完成" : task.state === "running" ? "任务进行中" : partial ? "部分媒体未能下载" : paused ? "任务已暂停" : stopped ? "任务已终止" : "任务失败"));
   const displayResult = pausing
     ? "正在安全暂停，当前文件结束后会保留进度…"
-    : failed ? `失败原因：${result}` : partial ? `部分完成：${result}` : paused ? "任务已暂停，已完成文件和记录会保留" : stopped ? "任务已终止，已完成文件和记录会保留" : result;
+    : failed ? `失败原因：${result}` : partial ? `部分完成：${result}` : paused ? "任务已暂停，已完成文件和记录会保留" : stopped ? task.error || "任务已终止，已完成文件和记录会保留" : result;
   const concurrent = Math.max(1, task.concurrent || 4);
   const threads = Math.max(1, task.threads || 4);
   const sparkValues = series.slice(-28).map((sample) => sample.now);
@@ -934,7 +938,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
     setBusyAction("stop");
     try {
       await call("stopTask", { id: task.id });
-      toast("任务已终止，已完成文件和记录会保留");
+      toast("已请求终止，已下载文件会保留");
       onOpenTask(task.id);
     } catch (e) {
       toast((e as Error).message, true);
@@ -950,20 +954,20 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
           <ArrowLeft size={14} /> {backLabel || (fromPlan ? "返回同步计划" : "返回任务中心")}
         </button>
         <div className="actions">
-          {!batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} />}
+          {sameLibrary && !batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} />}
           {planned && <button className="btn ghost" onClick={() => onOpenPlans(task.planId, task.planRunId)}><CalendarClock size={13} /> 查看同步计划</button>}
-          {!planned && !batchTask && task.kind !== "sync-all" && running && !pausing && (
+          {!planned && !batchTask && task.kind !== "sync-all" && running && !building && !pausing && (
             <button className="btn ghost" onClick={openConfig}>
               <SlidersHorizontal size={13} /> 下载配置
             </button>
           )}
-          {!planned && !batchTask && task.slug && (
+          {sameLibrary && !building && !batchTask && task.slug && (!planned || !running) && (
             <button className="btn ghost" disabled={!!busyAction} onClick={() => void rebuild()} data-tip="重新生成数据、网页与缺失的视频封面">
               {busyAction === "rebuild" ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
               重建网页
             </button>
           )}
-          {!planned && !batchTask && task.slug && (
+          {sameLibrary && !batchTask && task.slug && (
             <button
               className="btn ghost"
               onClick={() => call("openLibrary", { slug: task.slug }).catch((e: Error) => toast(e.message, true))}
@@ -977,13 +981,13 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
               {batchTask ? "结束批量更新" : "结束任务"}
             </button>
           )}
-          {!planned && task.slug && (failed || partial || paused) && (
+          {sameLibrary && !planned && task.slug && (failed || partial || paused) && (
             <button className="btn primary" disabled={!!busyAction} onClick={() => void resume()}>
               {busyAction === "resume" ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
               继续下载
             </button>
           )}
-          {batchTask && (paused || ((failed || stopped || partial) && batchHasUnfinished)) && (
+          {sameLibrary && batchTask && (paused || ((failed || stopped || partial) && batchHasUnfinished)) && (
             <button className="btn primary" disabled={!!busyAction} onClick={() => void resumeBatch()}>
               {busyAction === "resume-batch" ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
               {paused ? "继续更新" : "重试未完成"}
@@ -995,7 +999,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
               暂停更新
             </button>
           )}
-          {!planned && !batchTask && task.kind !== "sync-all" && running && (pausing ? (
+          {!planned && !batchTask && task.kind !== "sync-all" && running && !building && (pausing ? (
             <button className="btn warn" disabled>
               <Loader2 size={13} className="spin" /> 正在暂停…
             </button>
@@ -1025,7 +1029,12 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
           <div className="download-hero-title">
             <h2>{batchTask || task.kind === "import-official-batch" ? task.title : task.chat || taskTitle(task)}</h2>
           </div>
-          {preparing ? (
+          {building ? (
+            <div className="download-hero-prep" role="status">
+              <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 正在收尾</span>
+              <span className="download-prep-detail">{task.detail || "正在更新网页与媒体索引…"}</span>
+            </div>
+          ) : preparing ? (
             <div className="download-hero-prep">
               <span className="download-prep-pill"><Loader2 size={12} className="spin" /> 准备阶段 {preparePct}%</span>
               <span className="download-prep-detail">{task.detail || "正在连接 Telegram 并扫描增量消息…"}</span>
@@ -1050,7 +1059,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
             {task.finishedAt ? <span>结束 <b>{dateTime(task.finishedAt)}</b></span> : null}
           </div>
         </div>
-        {running && showTransfer && !preparing && (
+        {running && showTransfer && !preparing && !building && (
           <div className="download-hero-meter running">
             <span className="download-meter-label"><i />实时速度</span>
             <div className="download-meter-value"><b>{speed.value}</b><em>{speed.unit}</em></div>
@@ -1067,6 +1076,10 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
         )}
       </section>
 
+      {!sameLibrary && <div className="task-info-error" role="status">请切换回任务所属档案库后查看聊天或继续下载。</div>}
+      {!running && task.webWarning && !displayResult.includes(task.webWarning) && <div className="task-info-error" role="status">
+        <AlertTriangle size={14} /><span>{task.webWarning}</span>
+      </div>}
       {preparing ? <section className="panel task-preparing-panel" role="status">
         <Loader2 size={18} className="spin" />
         <div><b>正在准备下载</b><span>{task.detail || "正在读取聊天与媒体信息，尚未启动下载任务。"}</span></div>
@@ -1105,8 +1118,8 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
           <thead><tr><th>聊天</th><th>状态</th><th className="center">详情</th></tr></thead>
           <tbody>{task.batch.map((item) => <tr key={item.slug}>
             <td>{item.name}</td>
-            <td data-tip={item.error}>{stopped && item.state === "running" ? "已终止" : item.status}</td>
-            <td className="center"><TaskChatButton compact slug={item.slug} name={item.name} /></td>
+            <td data-tip={item.error}>{stopped && !item.state ? "未执行" : item.status}{item.error && item.state === "done" && " · 封面待补齐"}</td>
+            <td className="center">{sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} />}</td>
           </tr>)}</tbody>
         </table>
       </section>}
@@ -1169,7 +1182,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
                       <b data-tip={item.name}>{item.name}</b>
                       {item.onlineName && item.onlineName !== item.name && <small>在线：{item.onlineName}</small>}
                     </span>
-                    <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.peer?.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />
+                    {sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.peer?.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />}
                   </span>
                 </td>
                 <td className="batch-col-new center">{(item.messages ?? 0).toLocaleString()}</td>
@@ -1233,7 +1246,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
         </div>
       </section>}
 
-      {running && showTransfer && !preparing && (
+      {running && showTransfer && !preparing && !building && (
         <section className="panel download-config-panel">
           <div className="panel-head">
             <h3><SlidersHorizontal size={14} /> 下载配置</h3>
@@ -1247,7 +1260,7 @@ export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchC
         </section>
       )}
 
-      {(running || (paused && active.length > 0)) && showTransfer && !preparing && (
+      {(running || (paused && active.length > 0)) && showTransfer && !preparing && !building && (
         <section className={`panel download-active-panel ${paused ? "is-paused" : ""}`}>
           <div className="panel-head">
             <h3>{paused ? <Pause size={14} /> : <Download size={14} />} {paused ? "已暂停的下载" : "正在下载"}</h3>
@@ -1820,6 +1833,7 @@ export function TasksPage({
 
   if (active) {
     return <TaskDetailView key={active.id} task={active} taskIds={new Set(tasks.map((item) => item.id))}
+      sameLibrary={!active.libraryKey || active.libraryKey === boot?.libraryKey}
       fromPlan={activeFromPlan}
       backLabel={activeParent ? "返回批量任务" : undefined}
       onBack={() => {
@@ -1929,11 +1943,11 @@ export function TasksPage({
       <div className="batch-chat" key={index}>
         <span className="batch-chat-text"><b>{item.name}</b></span>
         <small>{item.status}</small>
-        <TaskChatButton compact slug={item.slug} name={item.name} beforeOpen={closeModal} />
+        {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton compact slug={item.slug} name={item.name} beforeOpen={closeModal} />}
       </div>
     ))}</div>}
     <div className="modal-actions">
-      <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} beforeOpen={closeModal} />
+      {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} beforeOpen={closeModal} />}
       <button className="btn ghost" onClick={closeModal}><X size={12} /> 关闭</button>
     </div>
   </>;

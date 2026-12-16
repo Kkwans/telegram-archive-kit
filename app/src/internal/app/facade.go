@@ -56,6 +56,9 @@ type Facade struct {
 	taskMu          sync.Mutex
 	taskSaveMu      sync.Mutex
 	rebuildMu       sync.Mutex
+	bulkDownloading bool
+	webLifetime     context.Context
+	cancelWeb       context.CancelFunc
 	taskSeq         int64
 	tasks           []*backgroundTask
 	lastTaskPersist time.Time
@@ -84,6 +87,7 @@ func OpenFacade() (*Facade, error) {
 		return nil, err
 	}
 	f := &Facade{a: a}
+	f.webLifetime, f.cancelWeb = context.WithCancel(context.Background())
 	a.workspaceChanged = f.invalidateWorkspaceMedia
 	f.loadTasks()
 	return f, nil
@@ -158,9 +162,18 @@ func (f *Facade) LoginActive() bool {
 	return st == "starting" || st == "waiting"
 }
 
+// BeginShutdown also cancels web finalization, which normally survives a
+// download stop. A quit must not start a new scan while releasing the library.
+func (f *Facade) BeginShutdown() {
+	if f.cancelWeb != nil {
+		f.cancelWeb()
+	}
+	f.Cancel()
+}
+
 // Shutdown stops any in-flight work and releases the library mutex.
 func (f *Facade) Shutdown() {
-	f.Cancel()
+	f.BeginShutdown()
 	f.mu.Lock()
 	s := f.login
 	f.mu.Unlock()
@@ -473,7 +486,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 		return "", errors.New("缺少聊天标识")
 	}
 	f.mu.Lock()
-	if f.op != nil {
+	if f.op != nil || f.bulkDownloading {
 		f.mu.Unlock()
 		return "", ErrOperationRunning
 	}
@@ -534,7 +547,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 		f.mu.Unlock()
 		return "", errors.New("档案库已切换，请重新选择聊天")
 	}
-	if f.op != nil {
+	if f.op != nil || f.bulkDownloading {
 		f.mu.Unlock()
 		return "", ErrOperationRunning
 	}
@@ -594,27 +607,26 @@ func (f *Facade) runOneClick(ctx context.Context, op *desktopOp, meta WorkspaceM
 	rep := &eventReporter{opID: op.id, emit: f.send}
 	rep.Phase(ctx, "preflight", "准备同步", meta.Chat.Name)
 	err := f.a.smartSyncCtx(ctx, op.slug, rep)
-	if err == nil {
-		rep.Phase(ctx, "build", "正在构建网页", "生成页面、搜索与日期索引")
-		var arc *Archive
-		arc, err = f.a.buildWorkspaceModeWithProgressCtx(ctx, op.slug, true, func(p OperationProgress) {
-			f.send("tak:operation", OperationDTO{
-				OpID: op.id, Phase: "build", Stage: p.Stage, Detail: p.Detail,
-				Current: p.Current, Total: p.Total, Unit: p.Unit,
-			})
-		})
-		if err == nil && arc != nil {
-			f.send("tak:done", DoneDTO{
-				OpID: op.id, OK: true, Stage: "完成",
-				Messages: arc.Stats.Messages, Media: arc.Stats.MediaFiles, Missing: arc.Stats.MissingMedia,
-			})
-			return
-		}
+	f.mu.Lock()
+	paused := op.paused && !op.stopped
+	a := appAtLibrary(f.a, root)
+	f.mu.Unlock()
+	var arc *Archive
+	if !paused {
+		var buildErr error
+		arc, buildErr = f.finalizeDownload(a, op.slug, op.task, op.id)
+		err = errors.Join(err, buildErr)
 	}
 	f.mu.Lock()
-	paused := op.paused
-	stopped := op.stopped
+	paused, stopped := op.paused, op.stopped
 	f.mu.Unlock()
+	if err == nil && arc != nil && !paused && !stopped {
+		f.send("tak:done", DoneDTO{
+			OpID: op.id, OK: true, Stage: "完成",
+			Messages: arc.Stats.Messages, Media: arc.Stats.MediaFiles, Missing: arc.Stats.MissingMedia,
+		})
+		return
+	}
 	if stopped {
 		f.send("tak:done", DoneDTO{OpID: op.id, Stopped: true, Stage: "任务已终止", Error: "任务已终止，进度已保留"})
 		return
@@ -719,6 +731,16 @@ func (f *Facade) StopTask(id string) (bool, error) {
 		if dto.ID != id {
 			continue
 		}
+		if dto.State == "running" && dto.Kind == "sync-all" {
+			// Keep the library busy until the current chat has been indexed.
+			task.mu.Lock()
+			if task.cancel != nil {
+				task.cancel()
+			}
+			task.mu.Unlock()
+			f.taskMu.Unlock()
+			return true, nil
+		}
 		if dto.State != "running" && dto.State != "paused" && dto.State != "partial" && dto.State != "retrying" {
 			f.taskMu.Unlock()
 			return false, errors.New("该任务当前不可终止")
@@ -726,6 +748,23 @@ func (f *Facade) StopTask(id string) (bool, error) {
 		task.stop()
 		f.taskMu.Unlock()
 		f.saveTasks()
+		if dto.State == "paused" && dto.Kind == "sync" && dto.Slug != "" {
+			// A paused worker already returned without its usual final build.
+			// Only rebuild a verified workspace in the original library.
+			root := f.libraryRoot()
+			if root == "" || (dto.LibraryKey != "" && dto.LibraryKey != libraryFingerprint(root)) {
+				return true, errors.New("任务已终止，请打开原档案库后重建网页")
+			}
+			if _, err := checkedWorkspaceDir(root, dto.Slug); err != nil {
+				return true, fmt.Errorf("任务已终止，无法访问聊天档案：%w", err)
+			}
+			meta, err := f.a.readWorkspaceMeta(dto.Slug)
+			if err != nil || (dto.ChatID != "" && meta.Chat.ID != dto.ChatID) || (dto.LibraryKey == "" && dto.ChatID == "") {
+				return true, errors.New("任务已终止，无法确认原聊天，请在原档案库中手动重建网页")
+			}
+			_, err = f.StartRefreshWeb(dto.Slug)
+			return true, err
+		}
 		return true, nil
 	}
 	f.taskMu.Unlock()
@@ -753,7 +792,7 @@ func (f *Facade) SyncCurrentChat() (string, error) {
 func (f *Facade) Running() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.op != nil
+	return f.op != nil || f.bulkDownloading
 }
 
 func (f *Facade) OpenLibrary(slug string) error {

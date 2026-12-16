@@ -1073,7 +1073,7 @@ func (b *Bridge) shutdownResources() {
 		b.shuttingDown.Store(true)
 		// Immediately cancel running operations and reap owned tdl children
 		// via their Job Objects so syncPlans.Close does not stall on downloads.
-		b.facade.Cancel()
+		b.facade.BeginShutdown()
 		b.facade.StopTrackedTdl()
 
 		if b.publication != nil {

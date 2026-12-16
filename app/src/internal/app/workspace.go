@@ -150,9 +150,18 @@ func (a *App) rewriteTaskSlugs(renamed map[string]string) {
 	}
 	changed := false
 	for i := range tasks {
+		if tasks[i].LibraryKey != "" && tasks[i].LibraryKey != libraryFingerprint(a.Settings.LibraryRoot) {
+			continue
+		}
 		if next, ok := renamed[tasks[i].Slug]; ok {
 			tasks[i].Slug = next
 			changed = true
+		}
+		for j, item := range tasks[i].Batch {
+			if next, ok := renamed[item.Slug]; ok {
+				tasks[i].Batch[j].Slug = next
+				changed = true
+			}
 		}
 	}
 	if !changed {
@@ -957,7 +966,14 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 				}
 			})
 			if e != nil {
-				return nil, fmt.Errorf("无法为视频生成预览图：自动安装 FFmpeg 失败：%w", e)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				// The thumbnail plan can still render native image formats.
+				decoder = ""
+				if progress != nil {
+					progress(OperationProgress{Stage: "视频预览引擎不可用", Detail: "继续生成图片封面和网页，视频封面可稍后补齐"})
+				}
 			}
 		}
 		if err := plan.generate(ctx, arc, decoder, func(done, total int, name string) {
@@ -1002,7 +1018,7 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	}
 	js := append([]byte("window.__TAK_CHAT_DATA__ = "), payload...)
 	js = append(js, []byte(";\n")...)
-	if err := os.WriteFile(filepath.Join(a.dataDir(slug), "archive-data.js"), js, 0644); err != nil {
+	if err := platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "archive-data.js"), js, 0644); err != nil {
 		return nil, err
 	}
 	if e := stage(5, "全文搜索索引", "整理消息内容与文件名以支持本地搜索"); e != nil {
@@ -1023,7 +1039,7 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	if e := stage(7, "生成聊天 HTML 页面", "使用 telegram-export-beautifier 的消息视图，保留分页与媒体灯箱"); e != nil {
 		return nil, e
 	}
-	if err := a.buildBeautifierPages(slug, arc); err != nil {
+	if err := a.buildBeautifierPagesContext(ctx, slug, arc); err != nil {
 		return nil, err
 	}
 	if e := stage(8, "保存统计与归档报告", "写入完整性结果并刷新档案库元数据"); e != nil {
@@ -1034,7 +1050,10 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 		return nil, err
 	}
 	first, last := archive.ArchiveTimeRange(arc)
-	meta, _ := a.readWorkspaceMeta(slug)
+	meta, metaErr := a.readWorkspaceMeta(slug)
+	if metaErr != nil && !os.IsNotExist(metaErr) {
+		return nil, fmt.Errorf("读取聊天元数据失败：%w", metaErr)
+	}
 	if meta.Slug == "" {
 		meta.Slug = slug
 		meta.ImportedAt = time.Now()
@@ -1054,7 +1073,9 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	meta.FirstTS = first
 	meta.LastTS = last
 	meta.SourceVersion = version
-	_ = a.writeWorkspaceMeta(slug, meta)
+	if err := a.writeWorkspaceMeta(slug, meta); err != nil {
+		return nil, fmt.Errorf("保存聊天元数据失败：%w", err)
+	}
 	if err := a.writeWorkspaceRedirect(slug); err != nil {
 		return nil, err
 	}
@@ -1071,7 +1092,7 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 
 func (a *App) writeWorkspaceRedirect(slug string) error {
 	html := `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Telegram Archive</title><script>location.replace('messages.html')</script><p><a href="messages.html">打开聊天归档</a></p>`
-	return os.WriteFile(filepath.Join(a.workspaceDir(slug), "index.html"), []byte(html), 0644)
+	return platform.AtomicWriteFile(filepath.Join(a.workspaceDir(slug), "index.html"), []byte(html), 0644)
 }
 
 func formatMetaTime(t time.Time) string {
@@ -1101,7 +1122,7 @@ func (a *App) syncLibraryUIAssets() error {
 		if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, b) {
 			continue
 		}
-		if err := os.WriteFile(dst, b, 0644); err != nil {
+		if err := platform.AtomicWriteFile(dst, b, 0644); err != nil {
 			return err
 		}
 	}
@@ -1178,7 +1199,7 @@ func (a *App) buildLibrary() error {
 	}
 	js := append([]byte("window.__TAK_LIBRARY__ = "), b...)
 	js = append(js, []byte(";\n")...)
-	if err := os.WriteFile(filepath.Join(a.Settings.LibraryRoot, "library-data.js"), js, 0644); err != nil {
+	if err := platform.AtomicWriteFile(filepath.Join(a.Settings.LibraryRoot, "library-data.js"), js, 0644); err != nil {
 		return err
 	}
 	return writeJSON(filepath.Join(a.Settings.LibraryRoot, "library.json"), manifest)
@@ -1286,7 +1307,7 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0644)
+	return platform.AtomicWriteFile(path, b, 0644)
 }
 
 func copyFile(src, dst string) error {

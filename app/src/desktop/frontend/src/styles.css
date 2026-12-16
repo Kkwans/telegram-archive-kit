@@ -5681,7 +5681,7 @@ html[data-theme="dark"] .ctx-menu {
 }
 
 /* Semantic Speed Chart Status Bands & Preparation Hero Pill */
-.speed-pause-band.kind-preparing {
+.speed-pause-band.kind-building, .speed-pause-band.kind-preparing {
   background: repeating-linear-gradient(
     -45deg,
     color-mix(in srgb, #0ea5e9 11%, transparent) 0 7px,
@@ -5690,7 +5690,7 @@ html[data-theme="dark"] .ctx-menu {
   border-left-color: color-mix(in srgb, #0ea5e9 40%, transparent);
   border-right-color: color-mix(in srgb, #0ea5e9 40%, transparent);
 }
-.speed-pause-pill.kind-preparing {
+.speed-pause-pill.kind-building, .speed-pause-pill.kind-preparing {
   border-color: color-mix(in srgb, #0ea5e9 36%, var(--line));
   color: color-mix(in srgb, #0284c7 84%, var(--text));
 }

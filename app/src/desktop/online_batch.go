@@ -231,6 +231,9 @@ func (b *Bridge) RetryOnlineUpdateBatch(id string) (string, error) {
 // written before peer keys were persisted. It fetches the live dialog list once
 // and only fills unfinished rows that have no stored peer.
 func (b *Bridge) resolveBatchItemPeers(detail takapp.TaskDetailDTO) (map[int]string, error) {
+	if detail.LibraryKey != "" && detail.LibraryKey != b.facade.LibraryKey() {
+		return nil, errors.New("请切换回创建此批量任务的档案库再继续")
+	}
 	peers := make(map[int]string, len(detail.Batch))
 	var chats []OnlineChat
 	var locals []takapp.ChatDTO

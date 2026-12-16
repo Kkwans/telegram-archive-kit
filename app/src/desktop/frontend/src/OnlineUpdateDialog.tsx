@@ -383,9 +383,10 @@ export function OnlineUpdateDialog({
     setPreviewError("");
     try {
       if (target.mode === "bulk") {
-        await call("startSyncAllMissing");
+        const { taskId } = await call<{ taskId: string }>("startSyncAllMissing");
         onClose();
         toast("批量同步任务已加入任务中心");
+        if (taskId) onStarted(taskId);
         return;
       }
       if (target.mode === "backfill" || target.mode === "sync" || preview.backfillOnly) {

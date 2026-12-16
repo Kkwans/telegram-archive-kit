@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	static "telegramarchivekit/assets"
+	"telegramarchivekit/internal/platform"
 	"telegramarchivekit/internal/render"
 )
 
@@ -61,10 +63,10 @@ func (a *App) ensureBeautifierAssets(progress func(string)) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(a.beautifierStyle(), css, 0644); err != nil {
+	if err := platform.AtomicWriteFile(a.beautifierStyle(), css, 0644); err != nil {
 		return err
 	}
-	if err := os.WriteFile(a.beautifierScript(), js, 0644); err != nil {
+	if err := platform.AtomicWriteFile(a.beautifierScript(), js, 0644); err != nil {
 		return err
 	}
 	source := "TelegramArchiveKit built-in theme\nedition=full (Kkwans/telegram-export-beautifier 608ac73a4b4cf6a02811d28d224f1285d90ba03d)\nthemeVersion=" + builtinThemeVersion + "\n"
@@ -72,59 +74,74 @@ func (a *App) ensureBeautifierAssets(progress func(string)) error {
 }
 
 func (a *App) buildBeautifierPages(slug string, arc *Archive) error {
+	return a.buildBeautifierPagesContext(context.Background(), slug, arc)
+}
+
+func (a *App) buildBeautifierPagesContext(ctx context.Context, slug string, arc *Archive) error {
 	if arc == nil {
 		return fmt.Errorf("archive is nil")
 	}
 	if err := a.ensureBeautifierAssets(nil); err != nil {
 		return err
 	}
-	return a.renderWorkspacePages(slug, arc)
+	return a.renderWorkspacePagesContext(ctx, slug, arc)
 }
 
 func (a *App) renderWorkspacePages(slug string, arc *Archive) error {
+	return a.renderWorkspacePagesContext(context.Background(), slug, arc)
+}
+
+var generatedPageName = regexp.MustCompile(`^(strict-)?messages[0-9]*\.html$`)
+var messagePageLink = regexp.MustCompile(`href="messages(\d*)\.html`)
+
+func (a *App) renderWorkspacePagesContext(ctx context.Context, slug string, arc *Archive) error {
 	ws := a.workspaceDir(slug)
-	// Remove stale extra pages from previous builds.
-	entries, _ := os.ReadDir(ws)
-	for _, e := range entries {
-		n := strings.ToLower(e.Name())
-		if n == "messages.html" || (strings.HasPrefix(n, "messages") && strings.HasSuffix(n, ".html")) || (strings.HasPrefix(n, "strict-messages") && strings.HasSuffix(n, ".html")) {
-			_ = os.Remove(filepath.Join(ws, e.Name()))
-		}
-	}
 	pages := render.VisualPages(arc.Messages)
 	totalPages := len(pages)
+	written := make(map[string]bool, 2*totalPages)
+	offset := 0
 	for page, msgs := range pages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := "messages.html"
 		if page > 0 {
 			name = fmt.Sprintf("messages%d.html", page+1)
 		}
 		content := render.RenderPage(arc.Chat, msgs, page+1, totalPages)
-		if err := os.WriteFile(filepath.Join(ws, name), []byte(content), 0644); err != nil {
+		if err := platform.AtomicWriteFile(filepath.Join(ws, name), []byte(content), 0644); err != nil {
 			return err
 		}
 		// Keep the same page boundaries as the default inferred view, so
 		// search IDs and global date links resolve to the same page number.
 		// Only the true Telegram grouped_id is allowed in the strict view.
-		allowed := make(map[string]bool)
+		// VisualPages groups consecutive messages without reordering them.
+		start := offset
 		for _, visual := range msgs {
-			for _, id := range visual.SourceIDs {
-				allowed[id] = true
-			}
+			offset += len(visual.SourceIDs)
 		}
-		raw := make([]Message, 0, len(allowed))
-		for _, msg := range arc.Messages {
-			if allowed[msg.ID] {
-				raw = append(raw, msg)
-			}
-		}
-		strict := render.GroupStrictAlbums(raw)
+		strict := render.GroupStrictAlbums(arc.Messages[start:offset])
 		strictHTML := render.RenderPage(arc.Chat, strict, page+1, totalPages)
 		// The strict pages are siblings of default pages; preserve all asset
 		// relative paths and rewrite only HTML page navigation links.
-		strictHTML = regexp.MustCompile(`href="messages(\d*)\.html`).ReplaceAllString(strictHTML, `href="strict-messages${1}.html`)
+		strictHTML = messagePageLink.ReplaceAllString(strictHTML, `href="strict-messages${1}.html`)
 		strictName := "strict-" + name
-		if err := os.WriteFile(filepath.Join(ws, strictName), []byte(strictHTML), 0644); err != nil {
+		if err := platform.AtomicWriteFile(filepath.Join(ws, strictName), []byte(strictHTML), 0644); err != nil {
 			return err
+		}
+		written[name], written[strictName] = true, true
+	}
+	// Only retire obsolete generated pages once both views have been written.
+	entries, err := os.ReadDir(ws)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := strings.ToLower(entry.Name())
+		if !entry.IsDir() && !written[name] && generatedPageName.MatchString(name) {
+			if err := os.Remove(filepath.Join(ws, entry.Name())); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -184,7 +201,7 @@ func (a *App) writeSearchIndex(slug string, arc *Archive) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(a.dataDir(slug), "search-index.js"), out, 0644)
+	return platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "search-index.js"), out, 0644)
 }
 
 // SearchIndexScript is shared by the offline builder and the web deployment.
@@ -230,7 +247,7 @@ func (a *App) writeDateIndex(slug string, arc *Archive) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(a.dataDir(slug), "date-index.js"), out, 0644)
+	return platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "date-index.js"), out, 0644)
 }
 
 // DateIndexScript preserves the same page and anchor semantics on both sites.
@@ -293,7 +310,7 @@ func (a *App) writeMediaIndex(slug string, arc *Archive) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(a.dataDir(slug), "media-index.js"), out, 0644)
+	return platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "media-index.js"), out, 0644)
 }
 
 // MediaIndexScript exports a compact flat media list (with message timestamp,

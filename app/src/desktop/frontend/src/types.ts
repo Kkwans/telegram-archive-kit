@@ -308,6 +308,8 @@ export interface TaskBatchItem {
 export interface TaskInfo {
   id: string;
   kind: string;
+  webWarning?: string;
+  libraryKey?: string;
   planId?: string;
   planRunId?: string;
   title: string;

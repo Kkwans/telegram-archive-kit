@@ -5027,7 +5027,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         document.body
       )}
 
-      {bulkTarget && <OnlineUpdateDialog target={bulkTarget} onClose={() => setBulkTarget(null)} onStarted={() => setBulkTarget(null)} toast={toast} />}
+      {bulkTarget && <OnlineUpdateDialog target={bulkTarget} onClose={() => setBulkTarget(null)} onStarted={openTask} toast={toast} />}
 
       {officialLoading && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeOfficial(); }}>

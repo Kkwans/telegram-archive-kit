@@ -981,6 +981,10 @@ func (f *Facade) SetDownloadConfig(dto DownloadConfigDTO) (string, error) {
 	}
 	dto.ReconnectTimeout = strings.TrimSpace(dto.ReconnectTimeout)
 	f.mu.Lock()
+	if f.op != nil && (f.op.slug == "" || f.op.task == nil || f.op.task.snapshot().Phase == "building") {
+		f.mu.Unlock()
+		return "", errors.New("当前任务不能重新配置下载，请等待收尾完成")
+	}
 	s := f.a.Settings
 	if s.Concurrent == dto.Concurrent && s.Threads == dto.Threads &&
 		s.StallTimeoutSeconds == dto.StallTimeoutSeconds && s.StalledFileRetries == dto.StalledFileRetries &&

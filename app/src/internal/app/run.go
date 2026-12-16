@@ -977,6 +977,9 @@ func (a *App) actionOneClick(selected *WorkspaceMeta) {
 		case "partial":
 			allowPartial = true
 		default:
+			if _, err := a.buildWorkspaceInteractive(selected.Slug, selected.Chat.Name); err != nil {
+				showErrorAndWait(err)
+			}
 			return
 		}
 		break
@@ -1039,7 +1042,7 @@ func (a *App) syncFailureMenu(slug string, syncErr error) string {
 		}
 		items = append(items,
 			menuItem{Key: "partial", Icon: "△", Label: "生成当前可用网页", Desc: "允许浏览文字和已下载媒体；缺失媒体会明确标注"},
-			menuItem{Key: "back", Icon: "←", Label: "返回主菜单", Desc: "稍后可再次一键完成"},
+			menuItem{Key: "back", Icon: "←", Label: "更新网页并返回主菜单", Desc: "收录已下载媒体，稍后可继续同步"},
 		)
 		c := runMenu("同步暂停", meta.Chat.Name, status, items, true)
 		if c == "log" {

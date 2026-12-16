@@ -71,6 +71,8 @@ type TaskDTO struct {
 	Kind                string             `json:"kind"`
 	PlanID              string             `json:"planId,omitempty"`
 	PlanRunID           string             `json:"planRunId,omitempty"`
+	WebWarning          string             `json:"webWarning,omitempty"`
+	LibraryKey          string             `json:"libraryKey,omitempty"`
 	Title               string             `json:"title"`
 	Chat                string             `json:"chat,omitempty"`
 	ChatID              string             `json:"chatId,omitempty"`
@@ -376,6 +378,10 @@ func (t *backgroundTask) fileProgress(done, total int) {
 
 func (t *backgroundTask) setPhase(phase string, preparePercent int, detail string) {
 	t.mu.Lock()
+	if phase == "building" {
+		t.dto.SpeedNow, t.dto.ETAMs = 0, 0
+		t.active = nil
+	}
 	if phase != "" {
 		t.dto.Phase = phase
 	}
@@ -452,8 +458,7 @@ func (t *backgroundTask) update(percent int, detail string) {
 	t.mu.Unlock()
 }
 
-// updateDownload stores summary stats and samples the curve at most every
-// 1.5 seconds, keeping the persisted history compact.
+// Sample every two seconds and at phase transitions.
 func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -747,6 +752,7 @@ func (t *backgroundTask) resume() bool {
 	}
 	t.dto.State = "running"
 	t.dto.Error = ""
+	t.dto.WebWarning = ""
 	t.dto.FinishedAt = 0
 	t.dto.NextRetryAt = 0
 	t.dto.ETAMs = 0
@@ -794,6 +800,9 @@ func (f *Facade) createTask(kind, title, chat string) *backgroundTask {
 
 func (f *Facade) createTaskRecord(dto TaskDTO) *backgroundTask {
 	f.taskMu.Lock()
+	if f.a != nil && f.a.Settings.LibraryRoot != "" {
+		dto.LibraryKey = libraryFingerprint(f.a.Settings.LibraryRoot)
+	}
 	f.taskSeq++
 	id := fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), f.taskSeq)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -924,7 +933,8 @@ func (f *Facade) pausedTaskForSlug(slug string) *backgroundTask {
 	defer f.taskMu.Unlock()
 	for _, task := range f.tasks {
 		dto := task.snapshot()
-		if dto.State == "paused" && dto.Kind == "sync" && dto.Slug == slug {
+		if dto.State == "paused" && dto.Kind == "sync" && dto.Slug == slug &&
+			(dto.LibraryKey == "" || dto.LibraryKey == libraryFingerprint(f.a.Settings.LibraryRoot)) {
 			return task
 		}
 	}
@@ -940,7 +950,12 @@ func (f *Facade) startTask(kind, title string, fn func(t *backgroundTask) error)
 				f.saveTasks()
 			}
 		}()
-		task.finish(fn(task))
+		err := fn(task)
+		if kind == "sync-all" && (errors.Is(err, errUserAbort) || task.context().Err() != nil) {
+			task.stop()
+		} else {
+			task.finish(err)
+		}
 		f.saveTasks()
 	}()
 	return task.snapshot().ID
@@ -1462,9 +1477,10 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 		}
 		d := t.detail()
 		f.taskMu.Unlock()
+		sameLibrary := d.LibraryKey == "" || d.LibraryKey == f.LibraryKey()
 		if d.Kind == "sync" || d.Kind == "sync-all" {
-			f.displayTask(&d.TaskDTO, true)
-			if len(d.Completed) == 0 && d.State != "running" {
+			f.displayTask(&d.TaskDTO, sameLibrary && d.Slug != "")
+			if sameLibrary && d.Slug != "" && len(d.Completed) == 0 && d.State != "running" {
 				d.Completed = f.recentWorkspaceMedia(d.Slug, 5)
 				d.RecordsComplete = false
 			}
@@ -1475,7 +1491,7 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 		// Task records written by older builds do not carry the type-specific
 		// metadata. Recover it from the workspace on demand so the detail view
 		// still shows chat id, counts and media composition.
-		if d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan" && len(d.Batch) == 0 &&
+		if sameLibrary && d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan" && len(d.Batch) == 0 &&
 			(d.ChatID == "" || d.Messages == 0 || d.Media == 0 || d.Images+d.Videos+d.Audio+d.Files == 0 ||
 				(d.TotalBytes == 0 && (d.Kind == "import-official" || d.Kind == "export"))) {
 			if meta, ok := f.a.workspaceMetaForTask(d.Slug, d.Chat); ok && (d.ChatID == "" || d.ChatID == meta.Chat.ID) {
@@ -1686,11 +1702,12 @@ func (f *Facade) loadTasks() {
 		// resumed. Keep only the newest paused row per chat so the list reflects
 		// one logical download.
 		if dto.State == "paused" && dto.Slug != "" && dto.Kind != "sync-plan" {
-			if seenPaused[dto.Slug] {
+			key := dto.LibraryKey + "\x00" + dto.Slug
+			if seenPaused[key] {
 				changed = true
 				continue
 			}
-			seenPaused[dto.Slug] = true
+			seenPaused[key] = true
 		}
 		if len(detail.Completed) == 0 && dto.Done > 0 {
 			dto.RecordsComplete = false
@@ -1893,9 +1910,15 @@ func (f *Facade) StartExportChat(slug, dstRoot string) (string, error) {
 }
 
 func (f *Facade) StartRefreshWeb(slug string) (string, error) {
+	if !validWorkspaceSlug(slug) {
+		return "", errors.New("无效的聊天标识")
+	}
 	return f.startTask("refresh", "重建网页："+slug, func(t *backgroundTask) error {
 		f.rebuildMu.Lock()
 		defer f.rebuildMu.Unlock()
+		if _, err := checkedWorkspaceDir(f.a.Settings.LibraryRoot, slug); err != nil {
+			return err
+		}
 		name := slug
 		chatID := ""
 		messages, media := 0, 0
@@ -1912,10 +1935,15 @@ func (f *Facade) StartRefreshWeb(slug string) (string, error) {
 		if img, vid, aud, fl := f.a.workspaceReportStats(slug); img+vid+aud+fl > 0 {
 			t.setMediaStats(img, vid, aud, fl)
 		}
-		if _, err := f.a.buildWorkspaceModeWithProgressCtx(t.context(), slug, true, func(p OperationProgress) {
+		arc, err := f.a.buildWorkspaceWithCovers(t.context(), slug, true, true, func(p OperationProgress) {
 			t.update(p.Percent, p.Stage+" · "+p.Detail)
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if missing := arc.Stats.MissingImagePreviews + arc.Stats.MissingVideoPreviews; missing > 0 {
+			t.update(100, fmt.Sprintf("网页已重建，仍有 %d 个封面未生成", missing))
+			return nil
 		}
 		t.update(100, "网页已重建："+name)
 		return nil
@@ -2005,12 +2033,23 @@ func (a *App) rebuildWorkspaceWebAndCovers(ctx context.Context, slug string, pro
 	return a.buildWorkspaceWithCovers(ctx, slug, false, true, progress)
 }
 
-// StartSyncAllMissing runs the one-click sync for every chat that reports
-// missing media, then rebuilds the library page once.
+// Refresh each chat before moving on, including the last interrupted one.
 func (f *Facade) StartSyncAllMissing() (string, error) {
+	f.mu.Lock()
+	if f.op != nil || f.bulkDownloading || f.hasRunningTasks() {
+		f.mu.Unlock()
+		return "", ErrOperationRunning
+	}
+	if f.a.Settings.LibraryRoot == "" || f.remoteSuspended {
+		f.mu.Unlock()
+		return "", ErrLibraryIdentity
+	}
+	a := appAtLibrary(f.a, f.a.Settings.LibraryRoot)
+	library := f.libLock
+	f.mu.Unlock()
 	var targets []WorkspaceMeta
-	for _, m := range f.a.listWorkspaces() {
-		if m.MissingCount > 0 && fileExists(f.a.sourcePath(m.Slug)) {
+	for _, m := range a.listWorkspaces() {
+		if m.MissingCount > 0 && fileExists(a.sourcePath(m.Slug)) {
 			targets = append(targets, m)
 		}
 	}
@@ -2020,8 +2059,11 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 	var planImages, planVideos, planAudio, planFiles int
 	var planBytes int64
 	var planTotal int
-	for _, m := range targets {
-		if plan, _, err := f.a.estimateMissingPlan(m.Slug); err == nil {
+	items := make([]TaskBatchItemDTO, len(targets))
+	for i, m := range targets {
+		items[i] = TaskBatchItemDTO{Slug: m.Slug, Name: m.Chat.Name, Status: "等待下载"}
+		if plan, _, err := a.estimateMissingPlan(m.Slug); err == nil {
+			items[i].TotalMedia, items[i].TotalBytes = plan.Total, plan.KnownBytes
 			planImages += plan.Images
 			planVideos += plan.Videos
 			planAudio += plan.Audio
@@ -2030,53 +2072,81 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 			planTotal += plan.Total
 		}
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.libLock != library || f.remoteSuspended || filepath.Clean(f.a.Settings.LibraryRoot) != a.Settings.LibraryRoot {
+		return "", ErrLibraryIdentity
+	}
+	if f.op != nil || f.bulkDownloading || f.hasRunningTasks() {
+		return "", ErrOperationRunning
+	}
+	f.bulkDownloading = true
 	return f.startTask("sync-all", fmt.Sprintf("批量下载缺失（%d 个聊天）", len(targets)), func(t *backgroundTask) error {
-		items := make([]TaskBatchItemDTO, len(targets))
-		for i, m := range targets {
-			items[i] = TaskBatchItemDTO{Slug: m.Slug, Name: m.Chat.Name, Status: "等待下载"}
-		}
+		defer func() {
+			f.mu.Lock()
+			f.bulkDownloading = false
+			f.mu.Unlock()
+		}()
 		t.setBatch(items)
 		t.setDownloadPlan(planTotal, planBytes, planImages, planVideos, planAudio, planFiles)
 		t.fileProgress(0, len(targets))
 		failures := 0
-		ctx := t.context()
+		ctx, cancel := context.WithCancel(t.context())
+		defer cancel()
+		if f.webLifetime != nil {
+			stop := context.AfterFunc(f.webLifetime, cancel)
+			defer stop()
+		}
 		for i, m := range targets {
 			if ctx.Err() != nil {
 				return errUserAbort
 			}
 			t.setChat(m.Chat.Name)
+			t.setPhase("downloading", 100, m.Chat.Name)
 			t.updateBatchItem(i, BatchItemUpdate{State: "running", Status: "下载中"})
 			t.update(i*100/len(targets), m.Chat.Name)
 			t.fileProgress(i, len(targets))
-			rep := &eventReporter{opID: "sync-all", emit: f.send}
+			before := t.snapshot()
+			item := items[i]
+			rep := &eventReporter{opID: "sync-all", emit: func(_ string, data any) {
+				switch p := data.(type) {
+				case OperationDTO:
+					t.update(-1, p.Stage)
+				case DownloadSnapshot:
+					// Engine snapshots include the chat's previously archived files.
+					// Count only this chat's increment, plus preceding chats.
+					p.Done = before.Done + min(item.TotalMedia, max(0, p.Done-max(0, p.Total-item.TotalMedia)))
+					p.Bytes = before.Bytes + min(item.TotalBytes, max(0, p.Bytes-max(0, p.KnownBytes-item.TotalBytes)))
+					p.Total, p.TotalBytes = planTotal, planBytes
+					t.updateDownload(p)
+				}
+			}}
 			rep.Phase(ctx, "sync", "同步缺失媒体", m.Chat.Name)
-			if err := f.a.smartSyncCtx(ctx, m.Slug, rep); err != nil {
-				t.updateBatchItem(i, BatchItemUpdate{State: "failed", Status: "同步失败", Error: err.Error()})
-				if errors.Is(err, errUserAbort) || errors.Is(err, context.Canceled) {
-					t.updateBatchItem(i, BatchItemUpdate{State: "stopped", Status: "已终止"})
-					return errUserAbort
-				}
-				failures++
-				t.fileProgress(i+1, len(targets))
-				continue
+			syncErr := a.smartSyncCtx(ctx, m.Slug, rep)
+			t.setBatchItemStatus(i, "正在更新网页")
+			_, webErr := f.finalizeDownload(a, m.Slug, t, "")
+			if ctx.Err() != nil || errors.Is(syncErr, errUserAbort) || errors.Is(syncErr, context.Canceled) {
+				t.updateBatchItem(i, BatchItemUpdate{State: "stopped", Status: "已终止", Error: t.snapshot().WebWarning})
+				return errUserAbort
 			}
-			if _, err := f.a.buildWorkspaceModeWithProgressCtx(ctx, m.Slug, true, nil); err != nil {
-				t.updateBatchItem(i, BatchItemUpdate{State: "failed", Status: "网页更新失败", Error: err.Error()})
-				if ctx.Err() != nil {
-					return errUserAbort
+			if err := errors.Join(syncErr, webErr); err != nil {
+				status := "同步失败"
+				if syncErr == nil {
+					status = "网页更新失败"
 				}
+				t.updateBatchItem(i, BatchItemUpdate{State: "failed", Status: status, Error: err.Error()})
 				failures++
 			} else {
-				t.updateBatchItem(i, BatchItemUpdate{State: "done", Status: "已完成"})
+				t.updateBatchItem(i, BatchItemUpdate{State: "done", Status: "已完成", Error: t.snapshot().WebWarning})
+				t.mu.Lock()
+				t.dto.Done, t.dto.Bytes = before.Done+item.TotalMedia, before.Bytes+item.TotalBytes
+				t.mu.Unlock()
 			}
 			t.update((i+1)*100/len(targets), m.Chat.Name)
 			t.fileProgress(i+1, len(targets))
 		}
 		if ctx.Err() != nil {
 			return errUserAbort
-		}
-		if err := f.a.buildLibrary(); err != nil {
-			return err
 		}
 		if failures > 0 {
 			return fmt.Errorf("%d/%d 个聊天同步失败", failures, len(targets))

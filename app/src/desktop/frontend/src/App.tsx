@@ -677,7 +677,7 @@ export default function App() {
     tasks.forEach((t) => {
       const prev = seenTasks.current.get(t.id);
       seenTasks.current.set(t.id, t.state);
-      const justFinished = prev === "running" && t.state !== "running";
+      const justFinished = (prev === "running" || prev === "retrying") && t.state !== "running" && t.state !== "retrying";
       if (justFinished) {
         completed = true;
         const text = t.state === "done"
@@ -689,7 +689,8 @@ export default function App() {
               : t.state === "stopped"
                 ? `任务已终止：${t.title}`
                 : `任务失败：${t.title}${t.error ? " · " + t.error : ""}`;
-        toast(text, t.state === "failed");
+        const warning = t.webWarning && !text.includes(t.webWarning) ? t.webWarning : "";
+        toast(warning ? `${text} · ${warning}` : text, t.state === "failed" ? "error" : warning ? "warning" : "info");
       }
     });
     if (completed) refresh();

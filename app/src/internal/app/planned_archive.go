@@ -170,6 +170,16 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 		return result, committed(result)
 	}
 	task.setSlug(result.Slug)
+	// This defer runs before the done event, including on skip, stop, scan
+	// failure or checkpoint failure. Never advance checkpoints from a rebuild.
+	needsWeb := input.Source != "" || input.Rebuild
+	defer func() {
+		if !needsWeb {
+			return
+		}
+		_, buildErr := f.finalizeDownload(a, result.Slug, task, op.id)
+		err = errors.Join(err, buildErr)
+	}()
 
 	if len(input.MediaKinds) > 0 {
 		task.setPhase("preparing", 68, "正在扫描档案库缺失媒体…")
@@ -182,24 +192,6 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	}
 	if err = committed(result); err != nil {
 		return result, err
-	}
-	build := func(phase string, pct int) error {
-		task.setPhase(phase, pct, "正在更新聊天网页索引…")
-		rep.Phase(ctx, "build", "正在更新网页", name)
-		buildCtx, cancelBuild := context.WithTimeout(ctx, plannedArchiveBuildTimeout)
-		defer cancelBuild()
-		_, e := a.buildWorkspaceModeWithProgressCtx(buildCtx, result.Slug, true, func(p OperationProgress) {
-			f.send("tak:operation", OperationDTO{OpID: op.id, Phase: "build", Stage: p.Stage, Detail: p.Detail, Current: p.Current, Total: p.Total, Unit: p.Unit})
-			if p.Detail != "" {
-				task.setPhase(phase, pct, "正在更新网页 · "+p.Detail)
-			}
-		})
-		return plannedArchiveTimeoutError(e)
-	}
-	if input.Source != "" || input.Rebuild {
-		if err = build("preparing", 80); err != nil {
-			return result, err
-		}
 	}
 	if len(result.Pending) == 0 {
 		task.setPhase("downloading", 100, "准备完成，无新增缺失媒体")
@@ -226,6 +218,7 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if free := platform.FreeSpaceBytes(a.workspaceDir(result.Slug)); free > 0 && mediaPlan.KnownBytes > 0 && uint64(mediaPlan.KnownBytes)+uint64(downloadSpaceReserve) > free {
 		return result, ErrPlanSpace
 	}
+	needsWeb = true
 	dctx, ui, stop := rep.BeginDownload(ctx, downloadMeta{Slug: result.Slug, Chat: name, Pass: 1, PassMax: 1})
 	err = a.downloadMissingWithin(dctx, result.Slug, path, 1, nil, ui, only)
 	stop()
@@ -245,11 +238,10 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if checkpointErr := committed(result); checkpointErr != nil {
 		return result, errors.Join(err, checkpointErr)
 	}
-	buildErr := build("building", 100)
 	if err == nil && len(result.Pending) != 0 {
 		err = &PartialMediaError{Count: len(result.Pending)}
 	}
-	return result, errors.Join(err, buildErr)
+	return result, err
 }
 
 var ErrPlanSpace = errors.New("档案库磁盘空间不足，请释放空间后重试")
