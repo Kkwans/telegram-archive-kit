@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>拾光 · Telegram 媒体库</title>
+  <link rel="icon" href="favicon.ico">
+  <link rel="stylesheet" href="assets/tak-lightbox.css">
+  <link rel="stylesheet" href="assets/gallery.css">
+  <script>try { if (localStorage.getItem('tak-gallery-mode') === 'light') document.documentElement.dataset.mode = 'light' } catch {}</script>
+</head>
+<body>
+  <div id="gallery">
+    <aside id="sidebar" aria-label="聊天列表">
+      <div class="brand">
+        <span class="aperture" data-icon="Aperture" data-size="28"></span>
+        <strong>拾光</strong>
+        <label class="picker" id="edition" hidden>
+          切换版本 <span data-icon="ChevronDown" data-size="14"></span>
+          <select id="themes" aria-label="切换网页版本" title="切换网页版本"></select>
+        </label>
+        <button id="dismiss" class="icon" data-icon="X" title="关闭聊天列表" aria-label="关闭聊天列表"></button>
+      </div>
+      <label class="search">
+        <span data-icon="Search" data-size="16"></span>
+        <input id="chat-query" type="search" placeholder="搜索聊天或 ID" aria-label="搜索聊天或 ID" autocomplete="off">
+      </label>
+      <nav id="chats" aria-label="选择聊天"></nav>
+    </aside>
+    <div id="shade" hidden></div>
+    <main>
+      <header>
+        <div class="titlebar">
+          <button class="icon" id="toggle" aria-controls="sidebar" data-icon="PanelLeft"></button>
+          <h1 id="heading" dir="auto">媒体库</h1>
+          <span id="identity" hidden></span>
+          <label class="search" id="media-search">
+            <span data-icon="Search" data-size="16"></span>
+            <input id="query" type="search" placeholder="搜索文件名或消息 ID" aria-label="搜索文件名或消息 ID" autocomplete="off">
+            <kbd>/</kbd>
+          </label>
+          <button class="icon" id="find" data-icon="Search" title="搜索媒体" aria-label="搜索媒体" aria-controls="media-search" aria-expanded="false"></button>
+          <button class="icon" id="mode"></button>
+        </div>
+        <div class="toolbar">
+          <div id="kinds" role="group" aria-label="媒体类型"></div>
+          <div id="layout">
+            <label class="picker" id="sorting">
+              <span data-icon="ArrowUpDown" data-size="16"></span>
+              <span id="sort-label"></span>
+              <select id="sort" aria-label="媒体排序" title="媒体排序">
+                <option value="newest">最新优先</option>
+                <option value="oldest">最早优先</option>
+                <option value="size-desc">从大到小</option>
+                <option value="size-asc">从小到大</option>
+                <option value="duration-desc">时长降序</option>
+                <option value="duration-asc">时长升序</option>
+                <option value="name-asc">名称升序</option>
+                <option value="name-desc">名称降序</option>
+              </select>
+            </label>
+            <label class="scale" title="调整预览图大小">
+              <span data-icon="LayoutGrid" data-size="15"></span>
+              <input id="size" type="range" min="92" max="320" value="182" aria-label="预览图大小">
+            </label>
+            <button class="icon" id="fit"></button>
+          </div>
+        </div>
+      </header>
+      <div id="viewport" tabindex="-1" aria-label="媒体浏览区">
+        <div id="notice" role="status"></div>
+        <div id="tiles"></div>
+      </div>
+      <div id="player" hidden>
+        <span data-icon="Music"></span>
+        <div id="track" dir="auto"></div>
+        <audio controls preload="none" aria-label="音频播放器"></audio>
+        <a class="icon" id="save" download data-icon="Download" aria-label="下载音频" title="下载音频"></a>
+        <button class="icon" id="stop" data-icon="X" aria-label="停止播放并关闭" title="停止播放并关闭"></button>
+      </div>
+      <footer id="pager" hidden>
+        <span id="count" role="status"></span>
+        <span id="period"></span>
+        <button class="icon" id="top" data-icon="ArrowUp" aria-label="回到顶部" title="回到顶部" hidden></button>
+        <div id="pages" hidden>
+          <button class="icon" id="prev" data-icon="ChevronLeft" aria-label="上一页" title="上一页"></button>
+          <input id="page" type="number" min="1" step="1" inputmode="numeric" aria-label="页码" title="输入页码后按回车跳转">
+          <span id="page-count"></span>
+          <button class="icon" id="next" data-icon="ChevronRight" aria-label="下一页" title="下一页"></button>
+        </div>
+      </footer>
+    </main>
+    <div id="toast" hidden>
+      <span role="status"></span>
+      <button class="icon" data-icon="X" aria-label="关闭提示" title="关闭提示"></button>
+    </div>
+  </div>
+  <noscript>拾光需要启用 JavaScript 才能读取本地档案。</noscript>
+  <script src="library-data.js"></script>
+  <script src="assets/themes.js"></script>
+  <script src="assets/theme-icons.js"></script>
+  <script src="assets/tak-lightbox.js"></script>
+  <script src="assets/gallery.js"></script>
+</body>
+</html>

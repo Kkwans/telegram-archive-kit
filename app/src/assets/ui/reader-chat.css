@@ -1,0 +1,594 @@
+/* Loaded after the bundled chat theme only when reader=1. */
+html.tak-reader {
+  color-scheme: light;
+  --bg-color: #f6f6f2;
+  --bg-gradient: var(--bg-color);
+  --card-bg: #fff;
+  --card-bg-hover: #eef5f1;
+  --text-primary: #1b302f;
+  --text-secondary: #4e615f;
+  --text-muted: #677a77;
+  --primary-color: #087962;
+  --primary-dark: #055e4f;
+  --primary-light: #a3c9bc;
+  --primary-gradient: var(--primary-color);
+  --border-color: #dde4df;
+  --border-color-hover: #cedbd4;
+  --wash: #e4f2eb;
+  --quiet: #f3f6f4;
+  --panel-shadow: 0 14px 50px rgba(23,45,37,.15);
+  --reader-size: 208px;
+  --reader-font: 16px;
+  --reader-fit: cover;
+  --tak-fab: 42px;
+  --tak-fab-edge: 16px;
+  --tak-fab-gap: 8px;
+  --step: calc(var(--tak-fab) + var(--tak-fab-gap));
+  --edge: max(18px, env(safe-area-inset-bottom));
+  --font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg-color);
+  scrollbar-color: var(--border-color-hover) transparent;
+  scrollbar-width: thin;
+}
+html.tak-reader[data-reader-mode="dark"] {
+  color-scheme: dark;
+  --bg-color: #111b1b;
+  --card-bg: #192625;
+  --card-bg-hover: #273a35;
+  --text-primary: #ecf3ef;
+  --text-secondary: #c3d4cd;
+  --text-muted: #9cb2ac;
+  --primary-color: #72dbba;
+  --primary-dark: #a7ecd6;
+  --primary-light: #437264;
+  --border-color: #2c423d;
+  --border-color-hover: #435c54;
+  --quiet: #23322f;
+  --wash: #203f36;
+  --panel-shadow: 0 14px 50px rgba(0,0,0,.3);
+}
+.tak-reader body {
+  font-family: var(--font-family);
+  color: var(--text-primary);
+  background: var(--bg-color);
+  font-variant-numeric: tabular-nums;
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+.tak-reader :is(button, input) { font-family: var(--font-family) }
+.tak-reader ::selection { background: var(--primary-light); color: var(--text-primary) }
+.tak-reader ::-webkit-scrollbar-thumb { background: var(--border-color-hover); border-radius: 6px }
+.tak-reader ::-webkit-scrollbar-track { background: transparent }
+.tak-reader :is(a, button, [role="button"]):focus-visible {
+  outline: 2px solid var(--primary-color) !important;
+  outline-offset: 2px;
+}
+.tak-reader .page-loading-overlay,
+.tak-reader .page_header :is(.bg-dots,.decoration-left,.decoration-right),
+.tak-reader :is(.page_header, .page_header .text, .message.default, .history a)::before,
+.tak-reader :is(.page_header, .page_header .text, .message.default, a)::after { display: none !important }
+html.tak-reader body .page_wrap {
+  opacity: 1;
+  max-width: 972px;
+  padding: 12px 72px 36px !important;
+}
+.tak-reader .page_header {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 24px 0 16px;
+  margin: 0;
+  transform: none;
+}
+.tak-reader .page_header .text {
+  color: var(--text-primary);
+  -webkit-text-fill-color: currentColor;
+  text-shadow: none;
+  background: none;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: 0;
+  line-height: 1.45;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.tak-reader .page_body { padding: 0 }
+.tak-reader .reader-empty { margin: 18vh auto; text-align: center; color: var(--text-muted); font-size: 14px }
+
+/* A dated section, followed by its entries. Preserve the original display
+   values since the merge pass hides individual members of each album. */
+.tak-reader .history > .message.service {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 24px 0 14px;
+  text-align: left;
+  contain-intrinsic-size: auto 26px;
+}
+.tak-reader .history > .message.service:first-child { margin-top: 10px }
+.tak-reader .history > .message.service::before,
+.tak-reader .history .service :is(.date-line-left,.date-line-right) { display: none !important }
+.tak-reader .history > .message.service::after {
+  position: static;
+  flex: 1;
+  width: auto;
+  background: var(--border-color-hover);
+  animation: none !important;
+}
+.tak-reader .history > .message.service .body {
+  flex: none;
+  max-width: 100%;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  border: 0;
+  border-radius: 0;
+  transform: none;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  overflow-wrap: anywhere;
+}
+.tak-reader .message.service time {
+  font-size: 15px;
+  color: var(--text-primary);
+  font-weight: 620;
+  letter-spacing: .015em;
+}
+.tak-reader .message.service time + span { margin-left: 12px; color: var(--text-muted); font-size: 12px }
+.tak-reader .history > .message.default {
+  margin: 0 0 12px;
+  gap: 14px;
+  padding: 20px 24px;
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--card-bg);
+  box-shadow: none;
+  transform: none;
+  animation: none;
+  transition: border-color .18s;
+  will-change: auto;
+  overflow-wrap: anywhere;
+  contain-intrinsic-size: auto 166px;
+}
+.tak-reader .history > .message.default:hover { border-color: var(--border-color-hover) }
+.tak-reader .history > .message.default > .userpic_wrap { flex: 0 0 36px !important }
+.tak-reader .userpic_wrap .userpic {
+  width: 36px !important;
+  height: 36px !important;
+  background: var(--wash);
+  color: var(--primary-color) !important;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.tak-reader .userpic_wrap .userpic :is(.initials, .Initials) { color: inherit !important; text-shadow: none }
+.tak-reader .history .from_name {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 22px;
+  font-weight: 620;
+  color: var(--primary-color);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.tak-reader .history .date {
+  background: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 22px;
+  font-weight: 400;
+  padding: 0;
+  margin: 0 0 0 12px;
+}
+.tak-reader .history .text {
+  margin-top: 6px;
+  font-size: var(--reader-font);
+  line-height: 1.82;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.tak-reader .history .media_wrap:not(:empty) ~ .text { margin-top: 10px }
+.tak-reader .history .text :is(pre,code) {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  color: var(--text-primary);
+  background: var(--quiet);
+  font-size: .9em;
+  border: 0;
+}
+.tak-reader .history .text pre { overflow: auto; padding: 14px; margin: 8px 0; border-radius: 8px }
+.tak-reader .history .text code { padding: 2px 5px }
+.tak-reader .history :is(blockquote,.reply_to,.forwarded) {
+  color: var(--text-secondary);
+  border: 0;
+  border-left: 3px solid var(--primary-light);
+  border-image: none;
+  font-style: normal;
+  padding: 7px 12px;
+  margin: 8px 0 0;
+  background: var(--quiet);
+  border-radius: 0 7px 7px 0;
+}
+.tak-reader .history :is(.reply_to,.forwarded .from_name) { color: var(--text-secondary); font-size: 13px }
+.tak-reader .history :is(.text a:not(.link-preview-content),.reply_to a,.hashtag-link) {
+  color: var(--primary-color);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--primary-light);
+  text-underline-offset: 3px;
+}
+.tak-reader .history :is(.text a:not(.link-preview-content),.reply_to a,.hashtag-link):hover {
+  background: transparent;
+  color: var(--primary-dark);
+  text-decoration-color: currentColor;
+}
+.tak-reader .history .spoiler { cursor: pointer; border-radius: 4px }
+.tak-reader .history .spoiler[aria-expanded="false"] { color: transparent; background: var(--border-color-hover); user-select: none }
+.tak-reader .history .link-preview-card.loaded .link-preview-content {
+  background: var(--quiet) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: 10px;
+  box-shadow: none;
+  transform: none;
+}
+.tak-reader .history .link-preview-info { background: transparent; padding: 12px 16px !important }
+.tak-reader .history .link-preview-title { color: var(--text-primary); font-size: 15px }
+.tak-reader .history :is(.link-preview-description,.link-preview-url,.tak-meta) { color: var(--text-muted); font-size: 12px }
+.tak-reader .history .tak-reactions span { background: var(--quiet); border-color: var(--border-color); color: var(--text-secondary) }
+.tak-reader .history .tak-media-missing { font-size: 13px; border-color: var(--border-color-hover); color: var(--text-secondary); background: var(--quiet) }
+
+/* A fixed basis rather than fractional tracks makes every slider increment
+   visible on individual photos and on albums, including wrapped rows. */
+.tak-reader .history .media_wrap { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; clear: both }
+.tak-reader .history .media_wrap:empty { display: none }
+.tak-reader .history .media_wrap > :is(.photo_wrap,.video_file_wrap) {
+  flex: none;
+  width: min(100%, var(--reader-size));
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  background: var(--quiet);
+  box-shadow: none;
+  transform: none;
+  transition: opacity .18s;
+  container-type: inline-size;
+}
+.tak-reader .history .media_wrap > :is(.photo_wrap,.video_file_wrap):hover { opacity: .9 }
+/* A caption and a single photo share the reading column. The media keeps the
+   exact selected size, and a long passage can continue below the photograph. */
+@media (min-width: 920px) {
+  .tak-reader .history .media_wrap:has(> :is(.photo_wrap,.video_file_wrap):only-child):has(~ .text) {
+    float: right;
+    width: var(--reader-size);
+    margin: 10px 0 4px 22px;
+  }
+  .tak-reader .history .media_wrap:has(> :is(.photo_wrap,.video_file_wrap):only-child):not(:has(~ .text)) {
+    margin-inline: auto;
+    width: min(100%, var(--reader-size));
+  }
+}
+.tak-reader .history .media_wrap img {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: var(--reader-fit) !important;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.tak-reader .history .tak-video-poster { background: var(--quiet) }
+.tak-reader .history .tak-play-overlay span {
+  width: 40px;
+  height: 40px;
+  font-size: 16px;
+  padding-left: 3px;
+  border: 1px solid rgba(255,255,255,.55) !important;
+  box-shadow: none !important;
+  background: rgba(9,27,23,.58) !important;
+}
+.tak-reader .history .tak-video .tak-video-name {
+  padding: 5px 8px;
+  background: rgba(7,18,16,.65) !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+@container (max-width: 150px) {
+  .tak-reader .history .tak-video .tak-video-name { display: none !important }
+  .tak-reader .history .tak-play-overlay span { width: 32px !important; height: 32px !important; font-size: 13px !important }
+}
+.tak-reader .history :is(.tak-file-row,.tak-file-card) {
+  width: fit-content;
+  max-width: min(100%,560px);
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  background: var(--quiet);
+  border-radius: 10px;
+  box-shadow: none;
+  transform: none;
+}
+.tak-reader .history :is(.tak-file-row,.tak-file-card):hover { border-color: var(--primary-light) }
+.tak-reader .history :is(.tak-file-row-icon,.tak-file-icon) {
+  color: var(--primary-color);
+  background: var(--wash);
+  border-radius: 7px;
+  box-shadow: none;
+  max-width: 72px;
+  overflow: hidden;
+}
+.tak-reader .history .tak-file-row-btn { border-radius: 7px; background: #087962; box-shadow: none; font-size: 13px }
+.tak-reader .history :is(.tak-file-row-copy,.tak-file-card) small { color: var(--text-muted); font-size: 12px }
+
+/* Keep the pagers and fixed-position picker portals wired by tak-bridge. */
+html.tak-reader .tak-pagination {
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 auto !important;
+  padding: 12px 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  backdrop-filter: none !important;
+}
+html.tak-reader .tak-pagination-top { border-bottom: 1px solid var(--border-color) !important }
+html.tak-reader .tak-pagination-bottom { border-top: 1px solid var(--border-color) !important }
+.tak-reader .tak-pagination .tak-page-title { color: var(--text-primary) !important; font-weight: 600 !important }
+.tak-reader .tak-pagination :is(.tak-page-count,.tak-page-count-mobile) { color: var(--text-muted) !important; font-size: 12px !important }
+html.tak-reader .tak-pagination :is(.pagination-wrap > *, .tak-page-picker) {
+  min-height: 36px !important;
+  color: var(--text-secondary) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: 8px !important;
+  background: var(--card-bg) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  text-decoration: none !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+html.tak-reader .tak-pagination :is(a.pagination:hover, .tak-page-picker:hover, .tak-page-picker[aria-expanded="true"]) {
+  color: var(--primary-color) !important;
+  border-color: var(--primary-light) !important;
+  background: var(--wash) !important;
+}
+.tak-reader .tak-pagination .tak-page-disabled { opacity: .55 }
+html.tak-reader .tak-pagination .tak-page-picker :is(span,svg) { color: inherit !important; font-size: inherit !important }
+html.tak-reader .tak-page-options.tak-page-portal {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: 12px !important;
+  box-shadow: var(--panel-shadow) !important;
+  scrollbar-color: var(--border-color-hover) transparent;
+}
+.tak-reader .tak-page-options.tak-page-portal a { color: var(--text-secondary) !important; border-radius: 6px !important }
+.tak-reader .tak-page-options.tak-page-portal a:is(:hover,:focus-visible,[aria-selected=true]) {
+  color: var(--primary-color) !important;
+  background: var(--wash) !important;
+  outline-offset: -2px;
+}
+
+/* Shared navigation rail. A fixed slot for each command keeps the rest
+   stationary when a scroll direction is unavailable. */
+html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn) {
+  width: var(--tak-fab) !important;
+  height: var(--tak-fab) !important;
+  min-width: var(--tak-fab) !important;
+  min-height: var(--tak-fab) !important;
+  color: var(--text-secondary) !important;
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: 13px !important;
+  box-shadow: 0 2px 8px rgba(20,45,35,.045) !important;
+  transform: none !important;
+  backdrop-filter: none !important;
+  transition: background-color .18s, border-color .18s, opacity .18s !important;
+}
+html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn):hover,
+html.tak-reader :is(#date-navigation,#category-navigation).active :is(.date-nav-toggle,.category-nav-toggle) {
+  border-color: var(--primary-light) !important;
+  background: var(--wash) !important;
+  color: var(--primary-color) !important;
+}
+.tak-reader :is(.date-nav-toggle,.category-nav-toggle)::before,
+.tak-reader :is(.date-nav-toggle,.category-nav-toggle)::after { content: none !important }
+html.tak-reader body :is(.date-nav-toggle,.category-nav-toggle,.tak-search-trigger,.scroll-buttons .scroll-btn) svg {
+  width: 19px !important;
+  height: 19px !important;
+  flex: none !important;
+  stroke-width: 1.8 !important;
+}
+html.tak-reader body #date-navigation { bottom: var(--edge) !important }
+html.tak-reader body #category-navigation,
+html.tak-reader .tak-embedded.tak-has-mobile-focus #category-navigation { bottom: calc(var(--edge) + var(--step)) !important }
+html.tak-reader body .tak-search-trigger:not(.tak-focus-trigger) { bottom: calc(var(--edge) + 2 * var(--step)) !important }
+html.tak-reader body .scroll-buttons {
+  top: auto !important;
+  bottom: calc(var(--edge) + 3 * var(--step) + 10px) !important;
+  transform: none !important;
+}
+
+/* Search, date and tag panels */
+.tak-reader .tak-search-modal, .tak-reader #category-navigation .category-nav-overlay { background: rgba(10,25,20,.24) }
+html.tak-reader :is(.tak-search-panel,#category-navigation .category-nav-modal,#date-navigation .date-nav-content) {
+  border-radius: 16px !important;
+  border: 1px solid var(--border-color) !important;
+  background: var(--card-bg) !important;
+  backdrop-filter: none !important;
+  box-shadow: var(--panel-shadow) !important;
+}
+.tak-reader .tak-search-panel, .tak-reader #category-navigation .category-nav-modal { max-width: 800px !important }
+.tak-reader .tak-search-head, .tak-reader #date-navigation .date-nav-header,
+.tak-reader #category-navigation :is(.category-modal-header,.category-messages-header,.category-messages-header-bg) {
+  background: var(--card-bg) !important;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary) !important;
+  box-shadow: none;
+  border-radius: 15px 15px 0 0 !important;
+}
+.tak-reader .tak-search-head > svg { stroke: var(--primary-color); filter: none }
+.tak-reader .tak-search-head input { color: var(--text-primary); font-size: 16px !important }
+.tak-reader .tak-search-head input::placeholder { color: var(--text-muted) }
+.tak-reader .tak-search-head button, .tak-reader #category-navigation button {
+  color: var(--text-secondary);
+  border: none;
+  background: var(--quiet);
+  transform: none;
+  border-radius: 9px;
+}
+.tak-reader .tak-search-head button:hover, .tak-reader #category-navigation button:hover {
+  color: var(--primary-color);
+  background: var(--wash);
+}
+.tak-reader .tak-search-empty, .tak-reader #category-navigation .category-empty { color: var(--text-secondary) }
+.tak-reader #category-navigation :is(.category-empty strong,.category-title,.category-modal-title) { color: var(--text-primary) }
+.tak-reader #category-navigation .category-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.tak-reader #category-navigation :is(.category-messages-header-content,.category-item) { min-width: 0 }
+.tak-reader #category-navigation .category-messages-body { background: var(--card-bg) !important }
+.tak-reader #category-navigation .category-item {
+  max-width: 100%;
+  border-radius: 9px;
+  background: var(--quiet);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  box-shadow: none;
+}
+.tak-reader #category-navigation .category-name { color: inherit; word-break: break-word }
+.tak-reader #date-navigation .date-nav-content { width: min(340px, calc(100vw - 28px)); max-height: min(78dvh, 680px) }
+.tak-reader #date-navigation .date-list { max-height: min(calc(78dvh - 66px),614px) }
+.tak-reader #date-navigation .year-header {
+  background: var(--quiet);
+  border: 0;
+  border-radius: 8px;
+  color: var(--text-primary);
+  box-shadow: none;
+  transform: none;
+}
+.tak-reader #date-navigation .year-header::before { content: none }
+.tak-reader #date-navigation :is(.year-title,.year-toggle,.date-item-title) { color: var(--text-primary) }
+.tak-reader #date-navigation .date-item-preview { color: var(--text-secondary) }
+.tak-reader #date-navigation .date-item,
+.tak-reader :is(.tak-search-results,#category-navigation) .category-message-item {
+  padding: 12px;
+  margin-bottom: 4px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.tak-reader #date-navigation .date-item:hover,
+.tak-reader #category-navigation .category-item:hover,
+.tak-reader :is(.tak-search-results,#category-navigation) .category-message-item:is(:hover,:focus-visible,.tak-keyboard-selected) {
+  background: var(--card-bg-hover) !important;
+  box-shadow: none !important;
+  transform: none;
+}
+.tak-reader .tak-search-result .meta { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere }
+.tak-reader :is(.tak-search-results,#category-navigation) .category-message-preview {
+  color: var(--text-primary);
+  transform: none;
+  font-size: 14px;
+}
+.tak-reader :is(.tak-search-results,#category-navigation) .category-message-image {
+  border: 0;
+  border-radius: 8px;
+  background: var(--quiet);
+  box-shadow: none;
+  overflow: hidden;
+  transform: none;
+}
+.tak-reader #date-navigation .date-item-count, .tak-reader #category-navigation :is(.category-count,.highlight-tag) {
+  background: var(--wash);
+  color: var(--primary-color);
+}
+.tak-reader .history .message.service.locating .body, .tak-reader #date-navigation .date-item.locating {
+  animation: reader-pulse 1.35s ease !important;
+}
+.tak-reader .history .message.service.locating :is(time,span) { color: var(--primary-color) }
+@keyframes reader-pulse {
+  25%,75% { background: var(--wash); box-shadow: 0 0 0 4px var(--wash) }
+}
+/* The bundled navigator uses this animation name for its cleanup callback. */
+@keyframes messageLocatingPulse {
+  25%,75% { background: var(--card-bg-hover); border-color: var(--primary-light); box-shadow: inset 3px 0 var(--primary-color) }
+}
+
+/* On phones and short screens the controls move below the text column. */
+@media (max-width: 760px), (max-height: 360px) {
+  html.tak-reader {
+    --tak-fab: 40px;
+    --tak-fab-gap: clamp(5px,1.8vw,12px);
+    --edge: calc(10px + env(safe-area-inset-bottom));
+    --tak-fab-edge: calc((100vw - 4 * var(--step) - var(--tak-fab)) / 2);
+  }
+  html.tak-reader.tak-embed-root {
+    --tak-fab-edge: calc((100vw - 5 * var(--step) - var(--tak-fab)) / 2);
+  }
+  /* Under the five/six actions, above the scrolling text. Native panels and
+     the viewer retain their existing higher stacking levels. */
+  html.tak-reader body::after {
+    content: '';
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 9000;
+    height: calc(var(--edge) + var(--tak-fab) + 10px);
+    background: var(--card-bg);
+    border-top: 1px solid var(--border-color);
+  }
+  html.tak-reader { scroll-padding-bottom: calc(70px + env(safe-area-inset-bottom)) }
+  html.tak-reader body .page_wrap { padding: 4px 12px calc(76px + env(safe-area-inset-bottom)) !important }
+  html.tak-reader body #date-navigation { right: var(--tak-fab-edge) !important }
+  html.tak-reader body #category-navigation,
+  html.tak-reader .tak-embedded.tak-has-mobile-focus #category-navigation {
+    bottom: var(--edge) !important;
+    right: calc(var(--tak-fab-edge) + var(--step)) !important;
+  }
+  html.tak-reader body .tak-search-trigger:not(.tak-focus-trigger) {
+    bottom: var(--edge) !important;
+    right: calc(var(--tak-fab-edge) + 2 * var(--step)) !important;
+  }
+  html.tak-reader body .scroll-buttons {
+    bottom: var(--edge) !important;
+    right: calc(var(--tak-fab-edge) + 3 * var(--step)) !important;
+    width: calc(var(--tak-fab) + var(--step)) !important;
+    height: var(--tak-fab) !important;
+    display: flex !important;
+    flex-direction: row !important;
+  }
+  html.tak-reader body .scroll-buttons .scroll-btn[data-tak-unavailable="true"] {
+    opacity: .38 !important;
+    visibility: visible !important;
+  }
+  html.tak-reader body.tak-embedded .tak-focus-trigger {
+    top: auto !important;
+    right: calc(var(--tak-fab-edge) + 5 * var(--step)) !important;
+    bottom: var(--edge) !important;
+  }
+  .tak-reader #date-navigation .date-nav-content {
+    right: clamp(calc(14px - var(--tak-fab-edge)), calc(100vw - 354px - var(--tak-fab-edge)), 0px) !important;
+  }
+  .tak-reader .history > .message.default { gap: 0; padding: 14px 16px; margin-bottom: 8px; border-radius: 12px }
+  .tak-reader .history > .message.service { margin: 20px 0 12px }
+  .tak-reader .history .media_wrap { gap: 4px; margin-top: 10px }
+  .tak-reader .history .from_name { font-size: 14px }
+  .tak-reader .history .text { line-height: 1.75 }
+  html.tak-reader .tak-pagination :is(.pagination-wrap > *, .tak-page-picker) { font-size: 12px !important }
+  .tak-reader .history :is(.tak-file-row,.tak-file-card) { max-width: 100%; gap: 8px; padding: 8px }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tak-reader :is(.message,.message .body,.tak-search-panel,.date-nav-content,.category-nav-modal,.category-item) {
+    transition: none !important;
+    animation-duration: .01ms !important;
+  }
+  .tak-reader .history .message.message-locating { border-color: var(--primary-light); background: var(--wash) }
+}

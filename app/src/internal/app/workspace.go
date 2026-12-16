@@ -1158,13 +1158,17 @@ func (a *App) syncLibraryUIAssets() error {
 	if strings.TrimSpace(a.Settings.LibraryRoot) == "" {
 		return nil
 	}
-	for _, name := range []string{"index.html", "favicon.svg", "favicon.ico", "app.css", "app.js", "tak-lightbox.css", "tak-lightbox.js", "tak-prelude.js", "tak-bridge.css", "tak-bridge.js"} {
+	for _, name := range []string{
+		"index.html", "favicon.svg", "favicon.ico", "app.css", "app.js", "tak-lightbox.css", "tak-lightbox.js", "tak-prelude.js", "tak-bridge.css", "tak-bridge.js",
+		"themes.js", "theme-icons.js", "reader.css", "reader.js", "reader-chat.css", "reader-chat.js",
+		"gallery.css", "gallery.js", "reader.html", "gallery.html",
+	} {
 		b, err := fs.ReadFile(static.UI, "ui/"+name)
 		if err != nil {
 			return err
 		}
 		dst := filepath.Join(a.Settings.LibraryRoot, name)
-		if name != "index.html" && name != "favicon.svg" && name != "favicon.ico" {
+		if !strings.HasSuffix(name, ".html") && name != "favicon.svg" && name != "favicon.ico" {
 			assets := filepath.Join(a.Settings.LibraryRoot, "assets")
 			if err := os.MkdirAll(assets, 0755); err != nil {
 				return err

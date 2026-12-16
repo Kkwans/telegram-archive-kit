@@ -18,7 +18,7 @@ import (
 // builtinThemeVersion identifies the built-in Beautifier theme edition bundled
 // with this build; it is recorded in each library's SOURCE.txt so diagnostics
 // can spot a stale materialized theme from an older TAK build.
-const builtinThemeVersion = "2"
+const builtinThemeVersion = "3"
 
 func (a *App) beautifierDir() string {
 	return filepath.Join(a.Settings.LibraryRoot, "assets", "beautifier")
@@ -310,7 +310,41 @@ func (a *App) writeMediaIndex(slug string, arc *Archive) error {
 	if err != nil {
 		return err
 	}
-	return platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "media-index.js"), out, 0644)
+	if err := platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "media-index.js"), out, 0644); err != nil {
+		return err
+	}
+	cover, err := ReaderCoverScript(arc)
+	if err != nil {
+		return err
+	}
+	return platform.AtomicWriteFile(filepath.Join(a.dataDir(slug), "reader-cover.js"), cover, 0644)
+}
+
+// ReaderCoverScript avoids loading every chat's full media index on the
+// library screen. The publication server passes an already scoped archive
+// whose media URLs have been replaced by opaque handles.
+func ReaderCoverScript(arc *Archive) ([]byte, error) {
+	var path *string
+	for i := len(arc.Messages) - 1; i >= 0 && path == nil; i-- {
+		for _, item := range arc.Messages[i].Media {
+			if item.Path == "" || (item.Kind != "image" && item.Kind != "video") {
+				continue
+			}
+			preview := item.Thumb
+			if preview == "" && item.Kind == "image" && item.Size > 0 && item.Size <= 2<<20 {
+				preview = item.Path
+			}
+			if preview != "" {
+				path = &preview
+				break
+			}
+		}
+	}
+	b, err := json.Marshal(path)
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]byte("window.__TAK_READER_COVER__ = "), b...), ';', '\n'), nil
 }
 
 // MediaIndexScript exports a compact flat media list (with message timestamp,

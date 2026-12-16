@@ -86,7 +86,7 @@
       clearCtrlTimer();
     });
   }
-  const validURL=s=>{try{const u=new URL(s,location.href);return ['file:','https:','http:','blob:'].includes(u.protocol)?u.href:''}catch{return''}};
+  const validURL=s=>{if(!s)return '';try{const u=new URL(s,location.href);return ['file:','https:','http:','blob:'].includes(u.protocol)?u.href:''}catch{return''}};
   function resetZoom(){state.zoom=1;state.x=0;state.y=0;state.drag=null;state.wasPlaying=null;if(state.box){state.box.style.transform='';state.box.style.transition='';state.box.classList.remove('zoomed')}content.classList.remove('zoomed')}
   function applyZoom(){if(!state.box)return;state.box.style.transform=`translate3d(${state.x}px,${state.y}px,0) scale(${state.zoom})`;state.box.classList.toggle('zoomed',state.zoom>1);content.classList.toggle('zoomed',state.zoom>1)}
   // Zoom is anchored to the pointer so the point under the cursor stays put

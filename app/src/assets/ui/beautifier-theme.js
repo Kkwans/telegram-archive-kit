@@ -2127,13 +2127,15 @@ function createDateNavigation() {
                 ${thumbnailHtml}
                 <div class="date-item-info">
                     <div class="date-item-header">
-                        <span class="date-item-title">${dateInfo.text}</span>
+                        <span class="date-item-title"></span>
                         <span class="date-item-count">${dateInfo.count} 条</span>
                     </div>
-                    ${dateInfo.preview ? `<div class="date-item-preview">${dateInfo.preview}</div>` : ''}
+                    ${dateInfo.preview ? '<div class="date-item-preview"></div>' : ''}
                 </div>
             `;
 
+            dateItem.querySelector('.date-item-title').textContent = dateInfo.text;
+            if (dateInfo.preview) dateItem.querySelector('.date-item-preview').textContent = dateInfo.preview;
             dateItem.addEventListener('click', () => {
                 scrollToDate(dateInfo.element);
                 // 移动端自动关闭
@@ -2696,7 +2698,7 @@ async function initLinkPreviews() {
                 previewCard.innerHTML = `
                     <a href="${url}" target="_blank" class="link-preview-content">
                         <div class="link-preview-info">
-                            <div class="link-preview-title">${linkText}</div>
+                            <div class="link-preview-title"></div>
                             <div class="link-preview-url">${urlObj.hostname}</div>
                         </div>
                     </a>
@@ -2705,10 +2707,13 @@ async function initLinkPreviews() {
                 continue;
             }
 
+            previewCard.querySelector('.link-preview-title').textContent = linkText;
             link.parentNode.insertBefore(previewCard, link.nextSibling);
             link.style.display = 'none';
 
-            fetchOpenGraphData(url, previewCard, link, linkText);
+            if (new URLSearchParams(location.search).get('reader') !== '1') {
+                fetchOpenGraphData(url, previewCard, link, linkText);
+            }
         }
     }
 }
@@ -2754,16 +2759,34 @@ async function fetchOpenGraphData(url, previewCard, linkElement, originalLinkTex
 
             if (!ogTitle) continue;
 
-            previewCard.innerHTML = `
-                <a href="${ogUrl}" target="_blank" class="link-preview-content">
-                    ${ogImage ? `<div class="link-preview-image" style="background-image: url('${ogImage}')"></div>` : ''}
-                    <div class="link-preview-info">
-                        <div class="link-preview-title">${ogTitle}</div>
-                        ${ogDescription ? `<div class="link-preview-description">${ogDescription}</div>` : ''}
-                        <div class="link-preview-url">${new URL(ogUrl).hostname}</div>
-                    </div>
-                </a>
-            `;
+            // Metadata comes from the linked site, never treat it as markup.
+            const target = new URL(ogUrl, url);
+            if (!['http:', 'https:'].includes(target.protocol)) continue;
+            const card = document.createElement('a');
+            card.className = 'link-preview-content';
+            card.target = '_blank';
+            card.rel = 'noopener noreferrer';
+            card.href = target.href;
+            if (ogImage) {
+                const image = new URL(ogImage, url);
+                if (['http:', 'https:'].includes(image.protocol)) {
+                    const preview = document.createElement('div');
+                    preview.className = 'link-preview-image';
+                    preview.style.backgroundImage = 'url("' + image.href + '")';
+                    card.appendChild(preview);
+                }
+            }
+            const info = document.createElement('div');
+            info.className = 'link-preview-info';
+            for (const [kind, value] of [['title', ogTitle], ['description', ogDescription], ['url', target.hostname]]) {
+                if (!value) continue;
+                const line = document.createElement('div');
+                line.className = 'link-preview-' + kind;
+                line.textContent = value;
+                info.appendChild(line);
+            }
+            card.appendChild(info);
+            previewCard.replaceChildren(card);
 
             return;
 

@@ -192,7 +192,8 @@ func RenderPage(chat Chat, msgs []Message, page, totalPages int) string {
 		b.WriteString(RenderPager(page, totalPages, len(msgs), "bottom", PageMediaCounts(msgs)...))
 	}
 
-	b.WriteString(`</div></div></div><script src="data/search-index.js"></script><script src="data/date-index.js"></script><script src="../../assets/tak-prelude.js"></script><script src="../../assets/beautifier/script.js"></script><script src="../../assets/tak-bridge.js"></script></body></html>`)
+	// Deployed libraries may still have the pre-reader scripts cached for an hour.
+	b.WriteString(`</div></div></div><script src="data/search-index.js"></script><script src="data/date-index.js"></script><script src="../../assets/tak-prelude.js?themes=1"></script><script src="../../assets/beautifier/script.js?themes=1"></script><script src="../../assets/tak-bridge.js?themes=1"></script></body></html>`)
 	return b.String()
 }
 
