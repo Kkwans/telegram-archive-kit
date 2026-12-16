@@ -361,6 +361,23 @@ func MediaIndexScript(arc *Archive) ([]byte, error) {
 		Thumb    string `json:"thumb,omitempty"`
 		Size     int64  `json:"size,omitempty"`
 		Duration int    `json:"dur,omitempty"`
+		Caption  string `json:"caption"` // An explicit empty string distinguishes this index from older ones.
+		Album    string `json:"album,omitempty"`
+		Author   string `json:"author,omitempty"`
+	}
+	// Only an explicit Telegram album with a single caption can lend it to
+	// another item. Keep original message IDs, even for visually grouped media.
+	captions := make(map[string]*Message)
+	for i := range arc.Messages {
+		m := &arc.Messages[i]
+		if m.Type == "service" || m.GroupedID == "" || m.GroupedID == "0" || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		if _, seen := captions[m.GroupedID]; seen {
+			captions[m.GroupedID] = nil
+		} else {
+			captions[m.GroupedID] = m
+		}
 	}
 	pageOf := render.VisualPageIDs(arc.Messages)
 	rows := make([]webMediaRow, 0, arc.Stats.MediaFiles)
@@ -371,6 +388,18 @@ func MediaIndexScript(arc *Archive) ([]byte, error) {
 		pg := pageOf[m.ID]
 		if pg < 1 {
 			pg = 1
+		}
+		album := m.GroupedID
+		if album == "0" {
+			album = ""
+		}
+		caption := m.Text
+		if strings.TrimSpace(caption) == "" {
+			caption = ""
+			if source := captions[album]; source != nil && source.From == m.From && source.FromID == m.FromID &&
+				(source.TS == 0 || m.TS == 0 || render.Abs64(source.TS-m.TS) <= 600) {
+				caption = source.Text
+			}
 		}
 		for _, item := range m.Media {
 			if item.Path == "" {
@@ -392,6 +421,9 @@ func MediaIndexScript(arc *Archive) ([]byte, error) {
 				Thumb:    item.Thumb,
 				Size:     item.Size,
 				Duration: item.Duration,
+				Caption:  caption,
+				Album:    album,
+				Author:   m.From,
 			})
 		}
 	}

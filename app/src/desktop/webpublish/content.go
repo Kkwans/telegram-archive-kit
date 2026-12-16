@@ -199,11 +199,13 @@ type chatContent struct {
 	dates       []byte
 	mediaIndex  []byte
 	readerCover []byte
+	timeline    []byte
+	timelineErr error
 	files       map[string]fileRef
 	cost        int
 }
 
-func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
+func loadChat(ctx context.Context, library, slug string, withTimeline bool) (*chatContent, error) {
 	root, err := openWorkspace(library, slug)
 	if err != nil {
 		return nil, err
@@ -243,6 +245,13 @@ func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
 		}
 		m.Media = kept
 	}
+	if withTimeline {
+		// An oversized timeline must not take down existing pages or indices.
+		out.timeline, out.timelineErr = timelineScript(ctx, arc.Messages)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	out.pages = render.VisualPages(arc.Messages)
 	byID := make(map[string]model.Message, len(arc.Messages))
 	for _, m := range arc.Messages {
@@ -274,8 +283,48 @@ func loadChat(ctx context.Context, library, slug string) (*chatContent, error) {
 	if out.readerCover, err = app.ReaderCoverScript(arc); err != nil || len(out.readerCover) == 0 {
 		out.readerCover = []byte("window.__TAK_READER_COVER__ = null;\n")
 	}
-	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.mediaIndex) + len(out.readerCover) + len(out.files)*192
+	out.cost = len(data)*4 + len(out.search) + len(out.dates) + len(out.mediaIndex) + len(out.readerCover) + cap(out.timeline) + len(out.files)*192
 	return out, nil
+}
+
+// Project the authorized messages in archive order, before either album merge.
+// Encode one message at a time to avoid retaining a second full message array.
+func timelineScript(ctx context.Context, messages []model.Message) ([]byte, error) {
+	out := []byte("window.__TAK_TIMELINE__ = [")
+	for i := range messages {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		m := &messages[i]
+		// Only fields used for display. In particular, never serialize the
+		// archive's sender IDs, internal source IDs, or expected file sizes.
+		row := model.Message{
+			ID: m.ID, Type: m.Type, Date: m.Date, TS: m.TS, Edited: m.Edited, EditedTS: m.EditedTS,
+			From: m.From, Text: m.Text, Entities: m.Entities, ReplyTo: m.ReplyTo,
+			ForwardedFrom: m.ForwardedFrom, ViaBot: m.ViaBot, GroupedID: m.GroupedID,
+			Views: m.Views, Reactions: m.Reactions, MediaType: m.MediaType, ExpectedMedia: m.ExpectedMedia,
+		}
+		for _, item := range m.Media {
+			// The paths are already opaque handles. A legacy display name can
+			// itself contain a local directory from another operating system.
+			name := item.Name[strings.LastIndexAny(item.Name, `/\`)+1:]
+			row.Media = append(row.Media, model.Media{
+				Path: item.Path, Thumb: item.Thumb, Name: name, Kind: item.Kind, Size: item.Size, Duration: item.Duration,
+			})
+		}
+		b, err := json.Marshal(&row)
+		if err != nil {
+			return nil, err
+		}
+		if i != 0 {
+			out = append(out, ',')
+		}
+		if len(out)+len(b)+3 > maxArchiveBytes {
+			return nil, errors.New("消息时间线超出网页服务读取上限")
+		}
+		out = append(out, b...)
+	}
+	return append(out, ']', ';', '\n'), nil
 }
 
 func openWorkspace(library, slug string) (*os.Root, error) {
@@ -381,5 +430,8 @@ func safeEntity(e *model.Entity) {
 			}
 		}
 		e.Type, e.Href = "plain", ""
+	default:
+		// Formatting and emoji entities never need an archive-local URL.
+		e.Href = ""
 	}
 }

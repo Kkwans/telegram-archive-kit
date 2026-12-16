@@ -177,7 +177,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	page, media := pagePattern.FindStringSubmatch(route), mediaPattern.FindStringSubmatch(route)
 	if page == nil && media == nil {
 		switch route {
-		case "data/search-index.js", "data/date-index.js", "data/media-index.js", "data/reader-cover.js":
+		case "data/search-index.js", "data/date-index.js", "data/media-index.js", "data/reader-cover.js", "data/timeline.js":
 		default:
 			http.NotFound(w, r)
 			return
@@ -193,7 +193,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	defer cancel()
 	r = r.WithContext(ctx)
-	content, err := s.content(ctx, e, slug)
+	content, err := s.content(ctx, e, slug, route == "data/timeline.js")
 	if err != nil {
 		if e.ctx.Err() != nil {
 			http.NotFound(w, r)
@@ -213,14 +213,20 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		serveBytes(w, r, "date-index.js", content.dates)
 	case route == "data/media-index.js":
 		serveBytes(w, r, "media-index.js", content.mediaIndex)
-	case route == "data/reader-cover.js":
+	case route == "data/reader-cover.js" || route == "data/timeline.js":
 		// A slow library read may outlive a theme change while the chat
 		// itself remains available to other pages.
 		if s.publishedEntry(slug, route) != e {
 			http.NotFound(w, r)
 			return
 		}
-		serveBytes(w, r, "reader-cover.js", content.readerCover)
+		if route == "data/reader-cover.js" {
+			serveBytes(w, r, "reader-cover.js", content.readerCover)
+		} else if content.timelineErr != nil || content.timeline == nil {
+			unavailable(w)
+		} else {
+			serveBytes(w, r, "timeline.js", content.timeline)
+		}
 	case media != nil:
 		if file, ok := content.files[media[1]]; ok {
 			w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
@@ -252,7 +258,7 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Site) publishedEntry(slug, route string) *entry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if route == "data/reader-cover.js" && s.themes.files["/reader.html"] == "" {
+	if (route == "data/reader-cover.js" || route == "data/timeline.js") && s.themes.files["/reader.html"] == "" {
 		return nil
 	}
 	return s.entries[slug]
@@ -311,7 +317,7 @@ func unavailable(w http.ResponseWriter) {
 	http.Error(w, "档案网页暂不可用，请稍后刷新", http.StatusServiceUnavailable)
 }
 
-func (s *Site) content(ctx context.Context, e *entry, slug string) (*chatContent, error) {
+func (s *Site) content(ctx context.Context, e *entry, slug string, wantTimeline bool) (*chatContent, error) {
 	for {
 		s.mu.Lock()
 		if e.ctx.Err() != nil || s.closed {
@@ -319,6 +325,11 @@ func (s *Site) content(ctx context.Context, e *entry, slug string) (*chatContent
 			return nil, context.Canceled
 		}
 		version, previous := s.version, e.content
+		// Enabling the reader can reuse a chat that was loaded for another
+		// theme. Its old pages are still usable, but it has no timeline yet.
+		if wantTimeline && previous != nil && previous.timeline == nil && previous.timelineErr == nil {
+			previous = nil
+		}
 		e.touched = time.Now()
 		if previous != nil && (e.loaded == version || e.job != nil || (e.failed == version && time.Now().Before(e.retry))) {
 			s.mu.Unlock()
@@ -340,21 +351,22 @@ func (s *Site) content(ctx context.Context, e *entry, slug string) (*chatContent
 		}
 		job := make(chan struct{})
 		e.job = job
+		withTimeline := wantTimeline || s.themes.files["/reader.html"] != ""
 		s.mu.Unlock()
 		if previous != nil {
-			go s.load(e.ctx, e, slug, version, job)
+			go s.load(e.ctx, e, slug, version, job, withTimeline)
 			return previous, nil
 		}
-		return s.load(ctx, e, slug, version, job)
+		return s.load(ctx, e, slug, version, job, withTimeline)
 	}
 }
 
-func (s *Site) load(ctx context.Context, e *entry, slug string, version [32]byte, job chan struct{}) (*chatContent, error) {
+func (s *Site) load(ctx context.Context, e *entry, slug string, version [32]byte, job chan struct{}, withTimeline bool) (*chatContent, error) {
 	var data *chatContent
 	var err error
 	select {
 	case s.loads <- struct{}{}:
-		data, err = loadChat(ctx, s.library, slug)
+		data, err = loadChat(ctx, s.library, slug, withTimeline)
 		<-s.loads
 	case <-ctx.Done():
 		err = ctx.Err()
