@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { Window } from "happy-dom";
+import { createServer } from "vite";
+import reactPlugin from "@vitejs/plugin-react";
+
+const dom = new Window({ url: "http://localhost/" });
+Object.assign(globalThis, {
+  window: dom,
+  document: dom.document,
+  HTMLElement: dom.HTMLElement,
+  Node: dom.Node,
+  Event: dom.Event,
+  MouseEvent: dom.MouseEvent,
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.navigator });
+
+let server;
+let React;
+let createRoot;
+let TaskDetailView;
+
+before(async () => {
+  React = await import("react");
+  ({ createRoot } = await import("react-dom/client"));
+  server = await createServer({
+    configFile: false,
+    plugins: [reactPlugin()],
+    server: { middlewareMode: true, hmr: false },
+    appType: "custom",
+    logLevel: "silent",
+  });
+  ({ TaskDetailView } = await server.ssrLoadModule("/src/TaskCenter.tsx"));
+});
+
+after(async () => {
+  await server?.close();
+  await dom.happyDOM.close();
+});
+
+test("task rows preserve small-file feedback and classify unrounded speeds at all boundaries", async () => {
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ok:true,result:{}}) });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const mb = 1024 * 1024;
+  const file = {id:"7",name:"sample.jpg",kind:"image",speed:0,transferred:0,expected:mb,percent:0,elapsedMs:0};
+  const task = {id:"task",kind:"sync",state:"running",phase:"downloading",startedAt:Date.now(),percent:0,active:[file]};
+  const render = (task) => React.act(async () => {
+    root.render(React.createElement(TaskDetailView, {task, sameLibrary:true, taskIds:new Set(), toast:()=>{}}));
+  });
+  try {
+    await render(task);
+    const row = document.querySelector(".transfer-row");
+    assert.match(row.textContent,/接收中/);
+    assert.equal(row.querySelector('[role="progressbar"]').hasAttribute("aria-valuenow"),false);
+    assert.equal(row.querySelector(".speed-reading").textContent,"测速中");
+    const completed = [20,10,3,1,0.99].map((speed,i)=>({...file,id:String(i+7),transferred:mb,percent:100,speed:speed*mb,elapsedMs:50+i,done:true}));
+    await render({...task,active:[],completed});
+    assert.equal(document.querySelectorAll(".transfer-list:not(.is-recent) .transfer-row").length,0);
+    const rows = [...document.querySelectorAll(".is-recent .transfer-row")];
+    assert.deepEqual(rows.map(r=>r.querySelector(".speed-reading").dataset.tip.split(" · ")[0]),["飞速","很快","较快","普通","较慢"]);
+    assert.match(rows[0].textContent,/100%/);
+    assert.match(rows[0].textContent,/50 ms/);
+    assert.equal(document.querySelectorAll(".task-facts-copy").length,1);
+  } finally {
+    await React.act(async()=>root.unmount());
+    globalThis.fetch = oldFetch;
+  }
+});
