@@ -34,7 +34,7 @@
   window.createTimeline=function(host,options){
     const timeline=window.TAKTimeline;
     let messages=[],starts=[],ids=new Map(),owner=null,token=0,low=0,high=0,request=0;
-    let pending='',timer,marked=null;
+    let pending='',timer,marked=null,reading=null;
     const blockFor=new Map();
     function visible(){
       const top=host.getBoundingClientRect().top+24;
@@ -46,9 +46,30 @@
       }
       return null;
     }
+    function capture(el){
+      if(!el||!host.clientHeight)return;
+      reading={el,scroll:host.scrollTop,top:el.getBoundingClientRect().top-host.getBoundingClientRect().top};
+    }
+    function currentMessage(){
+      // A centered jump can leave the end of yesterday's conversation visible above it.
+      if(reading?.el.isConnected&&Math.abs(host.scrollTop-reading.scroll)<1)return reading.el;
+      return visible();
+    }
     function remember(){
-      const el=visible();
-      if(el&&owner)options.onPosition(owner,el.dataset.msg);
+      const el=currentMessage();
+      if(el&&owner){capture(el);options.onPosition(owner,el.dataset.msg)}
+    }
+    if(typeof ResizeObserver==='function'){
+      let width=host.clientWidth;
+      new ResizeObserver(()=>{
+        if(!host.clientWidth||host.clientWidth===width)return;
+        width=host.clientWidth;
+        if(!reading?.el.isConnected)return;
+        const rect=reading.el.getBoundingClientRect();
+        const offset=Math.max(1-rect.height,Math.min(reading.top,host.clientHeight*.7));
+        host.scrollTop+=rect.top-host.getBoundingClientRect().top-offset;
+        capture(reading.el);
+      }).observe(host);
     }
     function make(start){
       const block=document.createElement('div');
@@ -60,9 +81,16 @@
       return block;
     }
     function retain(change){
-      const el=visible(),before=el?.getBoundingClientRect().top;
+      const el=currentMessage();
+      // A media-query change may already have reflowed the column before
+      // its change event fires. Prefer the last measured reading offset.
+      const offset=el&&el===reading?.el?reading.top:
+        el?.getBoundingClientRect().top-host.getBoundingClientRect().top;
       change();
-      if(el?.isConnected)host.scrollTop+=el.getBoundingClientRect().top-before;
+      if(el?.isConnected){
+        host.scrollTop+=el.getBoundingClientRect().top-host.getBoundingClientRect().top-offset;
+        capture(el);
+      }
     }
     function extend(){
       request=0;
@@ -106,11 +134,12 @@
         marked?.classList.remove('located');marked=node;
         node.classList.remove('located');void node.offsetWidth;node.classList.add('located');
       }
+      capture(node);
       options.onPosition(owner,id,true);
     }
     function regroup(){
       if(!messages.length)return;
-      const id=visible()?.dataset.msg||messages[0].id;
+      const id=currentMessage()?.dataset.msg||messages[0].id;
       draw(blockFor.get(String(id))||0);
       jump(id,false);
     }
@@ -118,6 +147,7 @@
       const id=++token;
       clearTimeout(timer);
       pending=target;owner=c;messages=[];ids.clear();starts=[];blockFor.clear();
+      marked=null;reading=null;
       timeline.dispose(host);host.innerHTML='<div class="loading">正在打开时间线…</div>';
       try{
         const rows=await fetchRows(c);
@@ -143,7 +173,7 @@
         host.querySelector('button').onclick=()=>load(c,target);
       }
     }
-    return {load,jump,regroup,retain,remember,messages:()=>messages,
+    return {load,jump,regroup,retain,remember,messages:()=>messages,currentID:()=>currentMessage()?.dataset.msg,
       updateFavorites(){if(owner&&messages.length)timeline.updateFavorites(host,owner)}
     };
   };

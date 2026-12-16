@@ -12,7 +12,7 @@ var webThemes = map[string]struct {
 	assets []string
 }{
 	"classic": {page: "index.html"},
-	"reader":  {page: "reader.html", assets: []string{"reader.css", "reader.js", "reader-chat.css", "reader-chat.js", "reader-flow.js"}},
+	"reader":  {page: "reader.html", assets: []string{"reader.css", "reader.js", "reader-chat.css", "reader-chat.js", "reader-flow.js", "reader-calendar.js"}},
 	"gallery": {page: "gallery.html", assets: []string{"gallery.css", "gallery.js"}},
 }
 

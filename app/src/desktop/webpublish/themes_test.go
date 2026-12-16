@@ -46,7 +46,7 @@ func TestPublishedThemeRoutes(t *testing.T) {
 	defer site.Close()
 	all := map[string][]string{
 		"classic": {"/index.html"},
-		"reader":  {"/reader.html", "/assets/reader.css", "/assets/reader.js", "/assets/reader-chat.css", "/assets/reader-chat.js", "/assets/reader-flow.js"},
+		"reader":  {"/reader.html", "/assets/reader.css", "/assets/reader.js", "/assets/reader-chat.css", "/assets/reader-chat.js", "/assets/reader-flow.js", "/assets/reader-calendar.js"},
 		"gallery": {"/gallery.html", "/assets/gallery.css", "/assets/gallery.js"},
 	}
 	for _, themes := range [][]string{{"classic"}, {"gallery", "classic", "reader"}, {"reader", "gallery"}, {"reader"}, {"gallery"}} {

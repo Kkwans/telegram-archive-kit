@@ -11,7 +11,7 @@ function runtime(t) {
   t.after(() => window.happyDOM.close());
   const context = { window, document: window.document, localStorage: window.localStorage,
     location: window.location, URL, URLSearchParams, setTimeout, clearTimeout };
-  for (const file of ["theme-icons.js", "media-favorites.js", "media-source.js", "reader-chat.js"]) {
+  for (const file of ["theme-icons.js", "media-favorites.js", "media-source.js", "reader-chat.js", "reader-calendar.js"]) {
     runInNewContext(asset(file), context, { filename: file });
   }
   return window;
@@ -30,6 +30,34 @@ test("the two media-first viewers load independently from the classic viewer", (
     }
     assert.doesNotMatch(html, /assets\/(?:app|tak-bridge|tak-lightbox)\.(?:js|css)|<iframe/);
   }
+});
+
+test("date picker follows the visible message, skips empty months and locates the first message of a day", t => {
+  const w = runtime(t), cal = w.TAKCalendar;
+  const data = cal.calendarData([
+    {id:"15", date:"2024-02-29T09:10:30", media:[{kind:"image"}]},
+    {id:"16", date:"2024-02-29T10:25:44", media:[{kind:"video"}]},
+    {id:"17", date:"2025-03-02T12:00:00"},
+    {id:"18", date:"bad date"},
+  ], "16");
+  assert.equal(data.active,"2024-02-29");
+  assert.equal(data.days.get(data.active).count,2);
+  assert.equal(data.days.get(data.active).video,1);
+  assert.equal(data.days.get(data.active).image,1);
+  const panel=w.document.createElement("dialog");
+  panel.innerHTML='<div class="cal"></div>';
+  w.document.body.append(panel);
+  let target;
+  cal.mount(panel,data,()=>"",id=>target=id);
+  assert.equal(panel.querySelector("input"), null);
+  assert.equal(panel.querySelector("[aria-current=date]").dataset.day,"2024-02-29");
+  assert.equal(panel.querySelector('[data-day="2024-02-28"]').disabled,true);
+  panel.querySelector('[data-step="1"]').click();
+  assert.ok(panel.querySelector('[data-day="2025-03-02"]'));
+  assert.equal(panel.querySelector('[data-step="1"]').disabled,true);
+  panel.querySelector('[data-step="-1"]').click();
+  panel.querySelector('[data-day="2024-02-29"]').click();
+  assert.equal(target,"15");
 });
 
 test("all merge modes preserve text, album targets, captions, repeats and reply navigation", t => {

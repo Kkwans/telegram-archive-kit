@@ -472,37 +472,34 @@
     openCinema(pictures,next?pictures.indexOf(result[+next.dataset.id]):0,true);
   };
 
-  function searchMessages(term='',dates=false){
+  function locateDate(){
+    const data=window.TAKCalendar.calendarData(flow.messages(),flow.currentID()||anchor);
+    openPanel('按日期定位','<div class="cal"></div>','date-panel');
+    window.TAKCalendar.mount(popup,data,row=>rowUrl(current,row),id=>flow.jump(id));
+  }
+  function searchMessages(term=''){
     const rows=flow.messages();
-    openPanel(dates?'按日期定位':'查找消息',`<label class="look">${icon(dates?'CalendarDays':'Search')}
-      <input type="${dates?'date':'search'}" aria-label="${dates?'查找日期':'查找消息'}" placeholder="${dates?'选择日期':'搜索文字、发送者、文件名或消息 ID'}" autocomplete="off" value="${esc(term)}"></label>
+    openPanel('查找消息',`<label class="look">${icon('Search')}
+      <input type="search" aria-label="查找消息" placeholder="搜索文字、发送者、文件名或消息 ID" autocomplete="off" value="${esc(term)}"></label>
       <div id="result-info"></div><div id="hits" class="choices"></div>`,'search-panel');
     const input=$('input',popup),list=$('#hits');
-    const map=new Map();
-    if(dates)for(const m of rows){
-      const key=day(m.ts);if(!key)continue;
-      if(!map.has(key))map.set(key,{id:m.id,size:0});
-      const date=map.get(key);date.size++;
-      if(!date.preview)date.preview=m.media?.find(visual);
-    }
     let matches=[],active=-1;
     function paint(){
       const max=matches.length,part=matches.slice(list.children.length,list.children.length+60);
       list.insertAdjacentHTML('beforeend',part.map(m=>{
-        const preview=dates?m.preview:m.media?.find(visual);
+        const preview=m.media?.find(visual);
         const url=preview&&rowUrl(current,preview);
         const summary=m.entities?.some(x=>x.type==='spoiler')?'剧透内容':m.text||m.media?.map(x=>x.name).join('、')||'媒体消息';
         return `<button data-match="${esc(m.id)}">
         ${url?`<img loading="lazy" alt="" src="${esc(url)}">`:''}
-        <b>${esc(dates?m.label:(m.from||name(current)))}</b><small>${dates?count(m.size)+' 条消息':esc(day(m.ts)+' · #'+m.id)}</small>
-        ${dates?'':`<span>${esc(summary.slice(0,230))}</span>`}</button>`;
+        <b>${esc(m.from||name(current))}</b><small>${esc(day(m.ts)+' · #'+m.id)}</small>
+        <span>${esc(summary.slice(0,230))}</span></button>`;
       }).join(''));
-      $('#result-info').textContent=max?count(max)+(dates?' 天':' 条消息'):'没有匹配的结果';
+      $('#result-info').textContent=max?count(max)+' 条消息':'没有匹配的结果';
     }
     function search(){
       const q=input.value.trim().toLowerCase();
-      matches=dates?[...map].filter(([d])=>!q||d===q).map(([label,m])=>({...m,label})):
-        rows.filter(m=>!q||[m.text,m.from,m.id,...(m.media||[]).map(r=>r.name)].some(v=>String(v||'').toLowerCase().includes(q)));
+      matches=rows.filter(m=>!q||[m.text,m.from,m.id,...(m.media||[]).map(r=>r.name)].some(v=>String(v||'').toLowerCase().includes(q)));
       active=-1;list.replaceChildren();paint();list.scrollTop=0;
     }
     list.onclick=e=>{const b=e.target.closest('[data-match]');if(b){popup.close();flow.jump(b.dataset.match)}};
@@ -512,14 +509,14 @@
       // Closing the dialog returns focus to the opener. Do not let the
       // same Enter also activate that button and immediately reopen it.
       if(e.key==='Enter'){e.preventDefault();list.children[Math.max(0,active)]?.click();return}
-      if(!dates&&['ArrowUp','ArrowDown'].includes(e.key)){
+      if(['ArrowUp','ArrowDown'].includes(e.key)){
         e.preventDefault();list.children[active]?.classList.remove('active');
         active=limit(active+(e.key==='ArrowDown'?1:-1),0,matches.length-1,0);
         if(active>=list.children.length)paint();
         const el=list.children[active];el?.classList.add('active');el?.scrollIntoView({block:'nearest'});
       }
     };
-    search();input.focus();if(!dates)input.select();
+    search();input.focus();input.select();
   }
   const flow=window.createTimeline(stream,{
     getMode:()=>mode,settings,notify,onTag:text=>searchMessages(text),
@@ -570,12 +567,17 @@
     openPanel('筛选和排序',`<div class="option-body">
       ${place==='recent'?'':`<label class="field">排序<select id="sort">${Object.entries(ordering).map(([id,t])=>`<option value="${id}">${t}</option>`).join('')}</select></label>`}
       <label class="field">只看有说明的媒体<input id="with-notes" type="checkbox"></label>
-      <label class="field">开始日期<input type="date" id="since"></label>
-      <label class="field">结束日期<input type="date" id="until"></label>
+      ${[['since','开始日期'],['until','结束日期']].map(([id,title])=>`<label class="field">${title}
+        <span class="date-control"><input type="date" id="${id}" aria-label="${title}">
+        <span aria-hidden="true">不限</span>${icon('CalendarDays',17)}</span></label>`).join('')}
       <small role="alert"></small></div>
       <footer><button class="secondary" id="reset">重置</button><button class="primary" id="done">应用</button></footer>`);
     if($('#sort'))$('#sort').value=sort;
     $('#with-notes').checked=onlyNotes;$('#since').value=since;$('#until').value=until;
+    for(const field of $$('.date-control input',popup)){
+      const sync=()=>field.parentElement.classList.toggle('empty-date',!field.value);
+      field.oninput=sync;sync();
+    }
     $('#done').onclick=()=>{
       const a=$('#since').value,b=$('#until').value;
       if(a&&b&&a>b){$('[role=alert]',popup).textContent='结束日期不能早于开始日期';return}
@@ -706,7 +708,7 @@
   $('#options').onclick=more;
   $('#scope').onclick=sourcePanel;
   $('#find-msg').onclick=()=>searchMessages();
-  $('#details').onclick=info;$('#dates').onclick=()=>searchMessages('',true);
+  $('#details').onclick=info;$('#dates').onclick=locateDate;
   $('#appearance').onclick=$('#display').onclick=displayOptions;$('#merge').onclick=mergeOptions;
   $('#filters').onclick=filters;
   $('#focus').onclick=()=>focus(true);$('#unfocus').onclick=()=>focus(false);
