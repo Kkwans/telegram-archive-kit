@@ -1374,7 +1374,7 @@ export default function App() {
                 focusTaskId={taskFocus}
                 onFocusHandled={() => setTaskFocus("")}
                 onRefresh={refresh}
-                onClear={() => setTasks((list) => list.filter((t) => t.state === "running"))}
+                onClear={() => setTasks((list) => list.filter((t) => t.state === "running" || t.state === "retrying"))}
                 onDelete={(ids) => setTasks((list) => list.filter((t) => !ids.includes(t.id)))}
                 toast={toast}
               />

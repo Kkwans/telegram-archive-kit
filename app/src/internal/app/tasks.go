@@ -915,6 +915,8 @@ func (f *Facade) UpdatePlanTaskOutcome(planID, runID, taskID, state string, retr
 		target.setRetrying(retryCount, maxRetries, nextMs, detail)
 	case "failed":
 		target.setFinalPlanOutcome("failed", message, retryCount, maxRetries)
+	case "stopped":
+		target.setFinalPlanOutcome("stopped", message, retryCount, maxRetries)
 	case "skipped":
 		msg := strings.TrimSpace(message)
 		if msg == "" {
@@ -1594,7 +1596,7 @@ func (f *Facade) ClearFinishedTasks() {
 	f.taskMu.Lock()
 	kept := f.tasks[:0]
 	for _, t := range f.tasks {
-		if state := t.snapshot().State; state == "running" || state == "paused" {
+		if state := t.snapshot().State; state == "running" || state == "paused" || state == "retrying" {
 			kept = append(kept, t)
 		}
 	}
@@ -1603,13 +1605,13 @@ func (f *Facade) ClearFinishedTasks() {
 	f.saveTasks()
 }
 
-// ClearAllTasks removes all task records except currently running work. Archive
+// ClearAllTasks preserves running work and scheduled retries. Archive
 // files and workspace data are untouched.
 func (f *Facade) ClearAllTasks() {
 	f.taskMu.Lock()
 	kept := f.tasks[:0]
 	for _, t := range f.tasks {
-		if t.snapshot().State == "running" {
+		if state := t.snapshot().State; state == "running" || state == "retrying" {
 			kept = append(kept, t)
 		}
 	}
@@ -1629,9 +1631,9 @@ func (f *Facade) DeleteTask(id string) error {
 	for _, t := range f.tasks {
 		dto := t.snapshot()
 		if dto.ID == id {
-			if dto.State == "running" {
+			if dto.State == "running" || dto.State == "retrying" {
 				f.taskMu.Unlock()
-				return errors.New("进行中的任务不能删除记录，请先暂停或结束任务")
+				return errors.New("进行中或等待重试的任务不能删除记录，请先暂停或结束任务")
 			}
 			removed = true
 			continue

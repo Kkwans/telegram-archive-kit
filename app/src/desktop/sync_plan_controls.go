@@ -391,6 +391,8 @@ func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Ti
 		}
 		if checkpoint, ok := p.Work[target.Peer]; ok && checkpoint.Stage != "" {
 			entry.updateCheckpoint(checkpoint)
+			// Reuse staged work, never a detail link from a different run.
+			entry.TaskID = ""
 		}
 		run.Targets = append(run.Targets, entry)
 	}
@@ -400,9 +402,17 @@ func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Ti
 func (s *SyncPlanService) control(method, id string) error {
 	s.mu.Lock()
 	var discard syncPlanRecord
+	var stoppedRun *syncRunRecord
 	defer func() {
 		s.mu.Unlock()
 		s.discardReplacedWork(discard, syncPlanRecord{})
+		if stoppedRun != nil && s.hooks.TaskOutcome != nil {
+			for _, target := range stoppedRun.Targets {
+				if target.State == "stopped" && target.TaskID != "" {
+					s.hooks.TaskOutcome(stoppedRun.PlanID, stoppedRun.ID, target.TaskID, "stopped", target.RetryCount, 0, time.Time{}, "执行已停止")
+				}
+			}
+		}
 	}()
 	if s.closing {
 		return errors.New("客户端正在退出")
@@ -509,6 +519,9 @@ func (s *SyncPlanService) control(method, id string) error {
 			cancel = s.active.cancel
 		} else {
 			finishSyncRun(run, "stopped", "执行已停止", now)
+			// commitLocked may compact the run slice before callbacks execute.
+			snapshot := *run
+			stoppedRun = &snapshot
 		}
 	case "syncPlanDelete":
 		if pending >= 0 {
@@ -524,6 +537,7 @@ func (s *SyncPlanService) control(method, id string) error {
 		return nil
 	}
 	if err := s.commitLocked(state); err != nil {
+		stoppedRun = nil
 		return err
 	}
 	if pause != nil {

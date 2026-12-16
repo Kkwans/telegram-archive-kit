@@ -327,7 +327,7 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 	entry := &run.Targets[index]
 	stopped := run.State == "stopping"
 	pausing := run.State == "pausing"
-	skipping := entry.State == "skipping"
+	skipping := entry.State == "skipping" && !stopped
 	// A failed or interrupted transfer can already have committed its workspace.
 	if result.Slug != "" {
 		entry.Slug = result.Slug
@@ -380,6 +380,12 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 		switch {
 		case stopped || (!s.closing && errors.Is(runErr, context.Canceled)):
 			finishSyncRun(run, "stopped", "执行已停止", now)
+			if s.hooks.TaskOutcome != nil && entry.TaskID != "" {
+				pID, rID, taskID, rc := plan.ID, run.ID, entry.TaskID, entry.RetryCount
+				outcomeFn = func() {
+					s.hooks.TaskOutcome(pID, rID, taskID, "stopped", rc, 0, time.Time{}, "执行已停止")
+				}
+			}
 		case runErr == nil:
 			advanceSyncRunTarget(run, now)
 		case s.closing:

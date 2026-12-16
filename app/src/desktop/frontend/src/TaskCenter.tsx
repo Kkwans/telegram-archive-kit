@@ -1740,7 +1740,7 @@ export function TasksPage({
       .then(() => {
         onClear();
         setClearConfirm(false);
-        toast("已删除全部任务记录，下载文件未受影响");
+        toast("已清理任务记录，进行中和等待重试的任务已保留");
       })
       .catch((e: Error) => toast(e.message, true));
   };
@@ -2158,7 +2158,7 @@ export function TasksPage({
       <ConfirmDialog
         open={clearConfirm}
         title="删除全部任务记录？"
-        message="将删除全部已完成、失败、暂停和已终止的任务记录，进行中的任务会保留。只删除记录，不会删除任何已下载文件或档案库内容。"
+        message="将删除已完成、部分完成、失败、暂停和已终止的任务记录，保留进行中和等待重试的任务。已下载文件和档案库内容不受影响。"
         confirmLabel="全部删除"
         danger
         onConfirm={clearAll}
