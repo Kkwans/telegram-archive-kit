@@ -8,7 +8,7 @@
 - [使用指南](USAGE.md) — 安装、登录、导入、ChatExport 继承、多磁盘管理、下载参数
 - [故障排查](TROUBLESHOOTING.md) — 下载 0 B/s、登录失败、缩略图、网页缓存等
 
-## 3.0 能力
+## 在线归档与存储
 
 - [在线能力与增量归档](ONLINE_TDL_3.0.md) — tdl 集成、gotd 在线会话、在线归档与合并策略
 - [远程档案库](REMOTE_LIBRARY_3.0.md) — SMB / UNC、rclone 挂载、SSHFS、缓存与离线行为

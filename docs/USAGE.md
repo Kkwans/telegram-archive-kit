@@ -1,6 +1,6 @@
 # 使用指南
 
-本文档介绍 Telegram Archive Kit（TAK）的完整使用流程与各功能模块的详细说明。快速上手请先阅读 [README](../README.md#-快速开始)。
+本文档介绍 Telegram Archive Kit（TAK）的完整使用流程与各功能模块的详细说明。快速上手请先阅读 [README](../README.md#快速开始)。
 
 ## 目录
 
@@ -19,11 +19,11 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Kkwans/telegram-archive-kit/releases) 下载 `TelegramArchiveKit_vX.X_windows_amd64.zip`；
+1. 从 [最新正式版](https://github.com/Kkwans/telegram-archive-kit/releases/latest) 下载以 `_windows-x64.zip` 结尾的压缩包；
 2. 解压到任意目录，例如 `C:\Tools\TelegramArchiveKit\`；
 3. 双击 `TelegramArchiveKit.exe` 运行。
 
-程序目录和数据目录（档案库）是**分开的**：程序目录可以随时删除替换，档案库才是你的数据。
+升级前先确认档案库位置。使用便携模式时，档案库可能就在程序目录中，请先备份并保留数据目录。
 
 ## 首次启动与登录
 

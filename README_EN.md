@@ -2,346 +2,111 @@
 
 # Telegram Archive Kit
 
-**Turn your Telegram chats into a fully offline, searchable, long-lived local web archive.**
+**Keep your Telegram chats, photos, videos and files in a library you can search offline.**
 
-Windows desktop client + console edition. Powered by [tdl](https://github.com/iyear/tdl) as the download engine and compatible with Telegram Desktop exports,
-it connects media download → incremental archiving → static web generation → everyday browsing. All chats and media stay on your own disk.
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-5.0.0-2f6bff.svg)](CHANGELOG.md)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#-requirements)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Release](https://img.shields.io/github/v/release/Kkwans/telegram-archive-kit?color=green)](https://github.com/Kkwans/telegram-archive-kit/releases)
-
-[简体中文](README.md) · English · [Latest release](https://github.com/Kkwans/telegram-archive-kit/releases/latest) · [Changelog](CHANGELOG.md)
+[Download for Windows x64](https://github.com/Kkwans/telegram-archive-kit/releases/latest) · [Quick start](#quick-start) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md) · [简体中文](README.md)
 
 </div>
 
----
+Telegram Archive Kit (TAK) archives chats from your Telegram account and imports existing Telegram Desktop exports. Save a conversation once, then fetch new messages or fill in missing media as needed. Open `index.html` in the library folder to browse the archive without a connection.
 
-## Contents
+![Home screen with chat and message counts, storage, media types and recent activity](docs/images/desktop-home.jpg)
 
-- [What is this?](#what-is-this)
-- [3.0 highlights](#-30-highlights)
-- [Features](#-features)
-- [Requirements](#-requirements)
-- [Download & install](#-download--install)
-- [First run](#-first-run)
-- [Online chat & incremental archiving](#-online-chat--incremental-archiving)
-- [Download preview](#-download-preview)
-- [How it works](#-how-it-works)
-- [Archive library layout](#-archive-library-layout)
-- [Building from source](#-building-from-source)
-- [Documentation](#-documentation)
-- [Data, privacy & security](#-data-privacy--security)
-- [FAQ](#-faq)
-- [Contributing](#-contributing)
-- [License](#-license)
-- [Acknowledgements](#-acknowledgements)
+> Screenshots use sample data. Archive only content you have permission to keep. Protect your library and login sessions.
 
-## What is this?
+## Quick start
 
-**Telegram Archive Kit (TAK)** is a Windows desktop archiving client (with a console edition for troubleshooting and server scenarios). It solves a specific problem:
+1. Under **Assets** on the [latest release](https://github.com/Kkwans/telegram-archive-kit/releases/latest), download the file ending in `_windows-x64.zip`. Extract the entire archive and run `TelegramArchiveKit.exe`. The ZIP also includes `TelegramArchiveKit-Console.exe`.
+2. Choose a folder for your library, preferably separate from the program files. To reuse an existing library, select the folder containing `library.json`.
+3. Pick the starting point that matches your data. Try a small chat first and check the result before starting a batch.
 
-- Telegram Desktop's built-in export gives you a `result.json` and a folder of HTML pages, but it **can't batch-download missing media, can't update incrementally, and gets painfully slow with chats tens of gigabytes large**;
-- [tdl](https://github.com/iyear/tdl) is a powerful downloader, but it **only downloads — it doesn't organize or present anything**.
+| What you have | Where to start in the Chinese interface | Next step |
+| --- | --- | --- |
+| A Telegram account | Sign in under **账号管理** using a QR code or verification code | Select chats, groups or channels under **在线聊天** and confirm the preview |
+| A Telegram Desktop JSON export | Home → **导入 result.json** | Select the machine-readable export and download any missing media you need |
+| An official export with `messages.html` and media folders | **档案管理 → 导入官方 ChatExport** | Select one export folder or the parent of several, then choose how to store the files |
+| An existing TAK library | Switch libraries in **档案管理** | Browse local chats or use **更新全部聊天** on the home screen to fetch updates |
 
-TAK bridges the two: you supply the `result.json` exported from Telegram Desktop, and TAK takes care of login, downloading missing media, maintaining a portable **Archive Library**, and generating an offline static website (**Prism Archive**) built on the beautification scheme of [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) — multi-chat dashboard, full-text search, cross-page date navigation, media lightbox, six message-merge modes. Just double-click `index.html`; no server required.
+Follow the task under **任务中心**. Open **聊天详情** to inspect the local chat or **打开档案库网页** to browse it in your browser.
 
-> ⚠️ This tool is intended for **backing up and reading your own chat history**. Please comply with the Telegram Terms of Service and applicable local laws. Do not use it for mass-scraping other people's data.
+**Requirements** — Windows 10 or 11 x64 with Microsoft Edge WebView2 Runtime. Signing in, fetching messages and downloading missing files require network access. You can read the generated pages offline with the desktop app closed.
 
-## ✨ 3.0 highlights
+<details>
+<summary>How do I verify the ZIP?</summary>
 
-- **Online chat**: reuses the local tdl session and reads the full conversation list (type, unread, pinned, last message, real avatars) through gotd, with filters and search.
-- **Incremental online archiving**: fetches only messages newer than the local maximum Message ID; the preview also checks **media actually missing from the archive**, so a stopped download is never mistaken for "up to date" just because `result.json` is current.
-- **Preview before every download**: online update, result.json backfill, sync selected chat, continue download and sync-all-missing all share one statistics dialog with media counts, types, estimated size and free disk space. Insufficient space blocks task creation.
-- **Remote libraries**: SMB / UNC locations, in-app SSH / SFTP connections and rclone mounts, with an offline banner and local thumbnail cache.
-- **Viewer improvements**: single-click image zoom / double-click reset, wheel zoom anchored at the cursor, drag to pan; video supports HTML fullscreen and window-level immersive fullscreen, speed control, picture-in-picture and auto-next.
+Download the matching `.sha256` file. Run this in PowerShell and compare the result with the first field in the checksum file.
 
-## ✨ Features
-
-### 🖥️ Desktop client
-
-- Double-click `TelegramArchiveKit.exe`: light/dark themes, borderless title bar with Win11 Mica, tray residency
-- Home dashboard: media composition, storage usage, top chats, recent chats and tasks
-- Task center: imports, official ChatExport inheritance, exports, rebuilds, library merges, online archiving and media backfill all leave a record
-- Download board: progress ring, real-time / average / peak speed, speed curve, ETA and per-file table
-- In-app QR / phone / 2FA login, Ctrl+K command palette, drag-and-drop import and taskbar progress
-- Online chat page: conversation list, filters, real avatars and incremental archiving
-- Remote libraries: SMB / UNC, SSH / SFTP connections and rclone mounts
-
-### 📥 Smart media download (powered by tdl)
-
-- QR-code / verification-code login; tdl is **installed automatically** from its official GitHub releases (SHA-256 verified) if missing
-- Missing media is computed from **Message IDs + actual file sizes**, so downloads resume incrementally — completed files are never re-downloaded
-- No-progress watchdog: when a download stalls at 0 B/s, stalled files are set aside and the queue continues with the rest (an engineering safety net for [tdl#1071](https://github.com/iyear/tdl/issues/1071))
-- A dedicated retry queue for stubborn files with adjustable transfer strategies; proxy support and configurable concurrency (1–8) × threads (1–16)
-- Live progress: total speed, elapsed time, ETA, active and recently completed transfers
-- **Preview before download**: every download entry shows missing media counts, types and estimated size, and checks free disk space before creating a task
-
-### 🏛️ Inherit official ChatExport
-
-- Already have an older Telegram Desktop HTML export (`messages.html` + `photos/` + `video_files/` + `files/`)? **Inherit it** — existing media is reused by Message ID and only what's missing gets downloaded
-- Three import modes: **Manage** (instant same-disk move), **Reference in place** (zero-copy, ideal for tens-of-GB historical exports), **Copy** (safest)
-
-### 📂 Archive library management
-
-- Multi-chat, multi-library: switch / create / recent libraries, one self-contained workspace per chat (stably identified by Chat ID)
-- **Merge libraries**, **extract or copy chats** into another library, **migrate whole libraries** — cross-disk transfers use `.tak-part` temp files with background low I/O priority: cancellable, resumable, crash-safe
-- Re-importing the same chat merges **incrementally by Message ID**, and every raw import is snapshotted to `source/history/`
-
-### 🌐 Prism Archive offline web
-
-- **Six message-view modes**: Smart Merge (default), Original (Strict), Original (Reconstructed), Same-minute Merge, Same-sender Merge, Media-batch Merge
-- **Full-text search** (`/` or `Ctrl+K`, with media previews), **cross-page date navigation**, message-locate highlighting
-- **Album lightbox**: full-viewport overlay, zoom & pan, keyboard navigation, image/video filters, open original file
-- Lazy-loaded images, video poster frames (FFmpeg auto-installed), explicit "media not yet synced" markers
-- Responsive desktop / mobile layout; pure static files that open over `file://` — copy them to a USB drive or NAS and they just work
-
-### 🔒 Data safety
-
-- Completed media is **never deleted**; 0-byte leftovers are cleaned automatically; deleting a chat requires explicit confirmation
-- Every operation is logged under `Library/.logs/`; each build produces an `archive-report.json` with statistics and a missing-media report
-- The library is self-contained and movable — no absolute-path dependencies
-- Nothing is uploaded: chats, media and indexes stay in your local or remote library
-- The desktop and console editions refuse to write to the same library at the same time (named mutex + session file); set `TAK_ALLOW_CONCURRENT=1` only for troubleshooting
-
-### 🖥️ Friendly UX
-
-- Desktop client with a visual interface, or a Windows terminal TUI for troubleshooting; **drag a `result.json` or a ChatExport folder onto the EXE** to import
-- CLI subcommands are also available: `version` / `selftest` / `build` / `verify`
-
-## 🖥 Requirements
-
-| Item | Requirement |
-|---|---|
-| OS | Windows 10 / 11 (x64) |
-| Runtime dependencies | None (tdl and FFmpeg are auto-installed on demand; manual placement also works) |
-| WebView2 | The desktop client uses the system WebView2 runtime (bundled with Win11; install the Microsoft Edge WebView2 Runtime on Win10 if missing) |
-| Network | Needed for login, online archiving and download; browsing the archive is fully offline |
-| Disk | Depends on your media volume; NTFS recommended |
-
-## ⬇️ Download & install
-
-1. Open [Releases](https://github.com/Kkwans/telegram-archive-kit/releases/latest) and download the Windows x64 ZIP.
-2. Extract it to any folder (do not run it from inside the ZIP).
-3. Double-click `TelegramArchiveKit.exe` for the desktop client, or run `TelegramArchiveKit-Console.exe` for the console edition. Both share the same library.
-4. On first launch, choose the archive library location. **Never delete this directory when upgrading.**
-
-## 🚀 First run
-
-1. **Export from Telegram Desktop**: open the target chat → top-right menu → **Export chat history** → choose *Machine-readable JSON format*. This produces `result.json`.
-2. **Pick a library location**: choose where the archive lives on first launch; later upgrades only need to point at the same directory.
-3. **Log in**: open "Account & Session" and scan the QR code, or use a phone code / 2FA.
-4. **Import**: drag `result.json` or a ChatExport folder into the window, or import it from the Chats page.
-5. **Sync**: click "Sync selected" or "Sync all missing", review the download statistics, then start.
-6. **Browse**: after the build finishes, open the archive home page `index.html`.
-
-> 💡 Already have an official ChatExport HTML export? Run "Inherit official ChatExport" first, then merge the current `result.json` — existing media is reused.
->
-> 💡 Upgrading: extract the new version into a **new folder**, point it at the existing library, and run "Rebuild web pages". No media is re-downloaded.
-
-## Web deployment
-
-Open **Web deployment** in the desktop client, choose specific chats or the entire library, then select a Windows private LAN adapter, Tailscale, or both. Start the deployment and copy an address, open it in a browser, or scan its QR code. Tailscale devices need a tailnet policy that allows them to reach this host.
-
-Devices on the selected trusted network can browse the published archive without a password. Published chats update after an archive build. The entire-library scope also publishes newly built chats. Closing the window keeps the deployment in the tray. The background settings let you keep serving after quitting the client, resume deployment at Windows sign-in, and retry after a worker failure. The restart limit is 1 to 10 attempts, five seconds apart. Stopping the deployment clears the saved intent to resume at sign-in.
-
-## 🌐 Online chat & incremental archiving
-
-3.0 adds an "Online chat" page that reuses the local tdl session (no extra password storage):
-
-- Full conversation list with type, unread, pinned, last message and real avatars
-- Filters for private chats / groups / channels / archived chats, plus search and sorting; an additional ownership filter finds groups and channels currently owned by the account
-- Select multiple visible online chats for one batch archive; organize local chats into custom groups and set display-only names shared by the desktop and web views
-- "Online update" on an archived chat fetches only messages newer than the local maximum Message ID
-- The preview shows new messages, media composition and estimated size
-- **It also checks media actually missing from the archive**: if a previous download was stopped, the dialog reports "messages are up to date, but N local media files are missing" and offers to finish them
-- Free disk space is checked before starting; insufficient space disables the action instead of creating a doomed task
-
-## 📊 Download preview
-
-Since 3.0 every download entry opens the same statistics dialog before writing anything:
-
-| Entry | What is shown | When disk space is insufficient |
-|---|---|---|
-| Online update | New messages + local missing media, media types, estimated size | "Start archiving" is disabled |
-| result.json backfill | Local missing media, types, estimated size | "Start backfill" is disabled |
-| Sync selected / one-click sync | Missing media of the current chat, types, size | "Start sync" is disabled |
-| Sync all missing | Combined media count and size across affected chats | "Start sync" is disabled |
-| Task center "Continue download" | Remaining missing media, types, size | "Start sync" is disabled |
-
-The estimate uses the same known-file-size basis as the downloader (`file_size` in `result.json`) plus a 256 MB reserve. Media with unknown sizes is not included, so actual usage can be slightly higher.
-
-## 🔭 How It Works
-
-```text
-┌──────────────────────── Telegram Archive Kit (Desktop / Console) ────────────────────────┐
-│                                                                                      │
-│  Telegram Desktop export      tdl (download engine, auto-installed)    Archive Library│
-│  ┌────────────────┐          ┌──────────────────────┐          ┌──────────────────┐  │
-│  │  result.json   ├─────────▶│  QR / code login     │─────────▶│ chats/chat__ID   │  │
-│  │  ChatExport/   │ messages │  multi-threaded DL   │  media   │  ├ source/       │  │
-│  └────────────────┘          │  watchdog / resume   │          │  ├ media/ thumbs/│  │
-│                              └──────────────────────┘          │  └ data/ indexes │  │
-│                                                                        │             │
-│  telegram-export-beautifier (theme)     8-step build: scan → thumbs → indexes → HTML│
-│  ┌──────────────────────────────────────────────────────────────▼─────────────┐      │
-│  │        Prism Archive: index.html + messages*.html (pure static, offline)   │      │
-│  │      search · date navigation · lightbox · 6 merge modes · mobile-ready    │      │
-│  └─────────────────────────────────────────────────────────────────────────────┘     │
-└──────────────────────────────────────────────────────────────────────────────────────┘
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath (Read-Host "Path to the ZIP file")
 ```
 
-- **TAK itself**: a single Go binary. The console edition keeps Go 1.23+ and **zero third-party dependencies**; the desktop client is a separate Wails v3 + React 19 module sharing the same archive engine.
-- **tdl**: invoked as an external subprocess at runtime — never bundled or modified; session data lives in `%USERPROFILE%\.tdl`.
-- **Beautifier theme**: TAK bundles the complete [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) theme (upstream commit `608ac73`) — shipped with the binary, fully offline, nothing is fetched at runtime.
-- **Config file**: `%APPDATA%\TelegramArchiveKit\config.json`.
+</details>
 
-## 📁 Archive Library Layout
+## Updating a library
 
-```text
-Telegram Archive Library/           ← data directory; do NOT delete when upgrading
-├── index.html                      ← archive home page (the single entry point)
-├── library.json / library-data.js  ← chat list and statistics
-├── assets/                         ← web assets and the beautifier theme
-├── .logs/                          ← run logs (start here when troubleshooting)
-├── .runtime/                       ← transient files such as download plans
-└── chats/
-    └── chat_<name>__<ChatID>/      ← one workspace per chat
-        ├── workspace.json          ← chat metadata
-        ├── source/
-        │   ├── result.json         ← merged message source data
-        │   └── history/            ← snapshot of every raw import
-        ├── media/                  ← downloaded media files
-        ├── thumbs/                 ← 720px thumbnail cache
-        ├── data/                   ← message data, search index, date index
-        ├── messages.html …         ← paginated web pages (strict-messages* = strict mode)
-        └── archive-report.json     ← build statistics and missing-media report
-```
+- **New messages** — Under **在线聊天**, filter by **本地已有** to find existing archives. Check the chat ID if two chats have the same name. TAK identifies the archive by chat ID and merges messages by message ID within that chat.
+- **Missing files** — A chat can have all its messages and still be missing files. Run a media check from the local chat. TAK compares the message data with files on disk. Downloading a missing file requires access to the original message.
+- **Scheduled sync** — Go to **任务中心 → 同步计划 → 新建计划**. Choose chats, a daily or weekly schedule, and either messages alone or selected media types. For new chats, start with the last 30 days, only new messages, or the entire history. Keep TAK running with the account and library available when the schedule is due.
 
-Full data-safety rules (exact behaviour of merge, extract and delete) are described in [Data & Directory Structure](docs/DATA_FORMAT.md).
+## Tracking downloads
 
-## 🛠 Building from Source
+![Task details showing current speed, data transferred, media types, concurrency and individual files](docs/images/desktop-task-detail.jpg)
 
-Requirements: Go **1.26.4+** (desktop module; console edition needs Go 1.23+), Node.js 20+ / npm, Python 3.
+Preparation shows the current step and, when available, an estimate based on the number of items processed. Download progress is tracked separately. The built-in downloader supports resumable transfers. A tdl compatibility mode is also available.
 
-```bash
+**正在下载** shows file sizes, progress, speed and estimated time remaining. **最近完成** shows the message ID, average speed and duration, including milliseconds for small files. Select **全部记录** to see more. The full speed chart preserves interval averages and peaks for long tasks.
+
+![Active and completed transfers in the dark theme](docs/images/desktop-transfers.jpg)
+
+Task information includes the start time and elapsed time. After completion, it shows the end time and result. Batch tasks link to individual chats.
+
+| Situation | What to do |
+| --- | --- |
+| A transfer paused or lost its connection | Keep the library and partial files in place. Resume from the task when the connection returns. |
+| Some files failed, were skipped, or the task stopped | Let the archive update finish. Review the available files and retry missing ones as needed. |
+| A downloaded file or video cover is missing from the page | Check the task for warnings. Make sure FFmpeg is available for video covers, then select **重建网页** or **档案管理 → 重建全部网页**. |
+| A historical task cannot open its chat | Switch back to the library where the task ran and check whether the chat or child task still exists. |
+
+## Reading and sharing
+
+![Prism Archive showing a sample conversation and photo group](docs/images/web-archive.jpg)
+
+- **On this computer** — Open `index.html` in the library root. Search messages, jump to dates or browse media by type, filename and time. You can return to the original message from the media viewer.
+- **On a phone or tablet** — Choose a LAN interface or Tailscale under **网页部署** and start the read-only service. Open the displayed address on the other device. Keep the host running and limit access to trusted devices.
+- **On a NAS** — Use an SMB / UNC path or a configured remote connection. Reconnect an offline share before updating or rebuilding the archive.
+
+## Optional proxy
+
+If you need a separate connection for TAK, add a profile under **网络代理**, select a node and check the connection. Available strategies include failover, automatic selection and load balancing.
+
+![Proxy panel showing the selected connection, routing strategy and node latency](docs/images/desktop-proxy.jpg)
+
+In the sidebar, select the node name to switch nodes, the transfer rates to see traffic, or the latency reading to measure again without leaving the page. Each region has its own tooltip.
+
+## Backup and upgrades
+
+**Check how you imported your media.** For official exports, **纳管** moves files into the library, **复制** makes a separate copy, and **引用原目录** keeps using the original location. Back up referenced folders separately and keep their paths stable.
+
+- **Back up** the entire library after tasks finish and the app closes. The web pages depend on `chats/`, `assets/` and other files alongside `index.html`.
+- **Upgrade** by extracting the new ZIP into a separate folder and opening your existing library. Check for portable data inside the old program folder before removing it. Rebuild the pages to apply updated web templates.
+- **Migrate** by checking messages and media in the copy before retiring the original. Avoid simultaneous writes from multiple instances.
+
+## Documentation and feedback
+
+[Documentation index](docs/README.md) · [Usage](docs/USAGE.md) · [Data layout](docs/DATA_FORMAT.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Report an issue](https://github.com/Kkwans/telegram-archive-kit/issues)
+
+Detailed guides are maintained in Chinese. Include steps, expected behavior, observed results and relevant redacted logs in reports. Never attach private archives, login sessions, verification codes, subscription URLs or unredacted chats.
+
+### Building from source
+
+Install Git, Python, Go, Node.js and npm on Windows. Check the [core](https://github.com/Kkwans/telegram-archive-kit/blob/main/app/src/go.mod) and [desktop](https://github.com/Kkwans/telegram-archive-kit/blob/main/app/src/desktop/go.mod) modules for Go toolchain requirements.
+
+```powershell
 git clone https://github.com/Kkwans/telegram-archive-kit.git
 cd telegram-archive-kit
-
-# Build both clients: console tests/vet → frontend npm ci + build → two Win64 targets → PE subsystem check
-python scripts/build_windows.py --target all
-
-# Outputs:
-#   TelegramArchiveKit.exe          desktop client (Windows GUI, subsystem 2)
-#   TelegramArchiveKit-Console.exe  console edition (subsystem 3)
-```
-
-Or build separately:
-
-```bash
-# Console edition: still zero-dependency and offline-capable
-cd app/src
-go test ./...
-go vet ./...
-GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../TelegramArchiveKit-Console.exe .
-
-# Desktop client: frontend + Wails
-cd desktop/frontend && npm ci && npm run build && cd ..
-go build -trimpath -tags production -ldflags="-s -w -H windowsgui" -o ../../TelegramArchiveKit.exe .
-
-# Package a zip for local acceptance
 python scripts/build_windows.py --target all --zip
 ```
 
-> The console edition needs a real console for keyboard input — do NOT add `-H=windowsgui` to `-Console.exe`. The desktop client must use `-H windowsgui` with `-tags production`.
+The script runs core tests, Go vet, the frontend build and Windows executable checks. It writes both executables to the repository root and the ZIP and SHA-256 file to `dist/`. Run `go test ./...` in `app/src/desktop` and `npm test` in its `frontend` folder for the additional desktop and UI tests.
 
-## 📚 Documentation
-
-| Document | Contents |
-|---|---|
-| [Documentation index](docs/README.md) | Navigation for all documents (Chinese) |
-| [Usage Guide](docs/USAGE.md) | Install, login, import, ChatExport inheritance, multi-disk management, download settings |
-| [Online capabilities & incremental archiving](docs/ONLINE_TDL_3.0.md) | tdl integration, gotd online sessions, merge strategy |
-| [Remote libraries](docs/REMOTE_LIBRARY_3.0.md) | SMB / UNC, SSH / SFTP, rclone mounts, cache and offline behaviour |
-| [Data & Directory Structure](docs/DATA_FORMAT.md) | Library layout, data-safety rules, config file locations |
-| [Storage & SQLite](docs/STORAGE_SQLITE.md) | Index and storage design |
-| [Troubleshooting](docs/TROUBLESHOOTING.md) | 0 B/s downloads, login issues, thumbnails, web page caching, and more |
-| [Changelog](CHANGELOG.md) | Release notes for every version |
-| [Third-party Components](docs/THIRD_PARTY.md) | Sources and licenses of tdl, beautifier and other dependencies |
-
-> The detailed docs in this repository are currently written in Chinese; English translations are welcome via PR.
-
-## ❓ FAQ
-
-<details>
-<summary><b>Download speed is stuck at 0 B/s</b></summary>
-
-This is a known tdl issue on Windows ([iyear/tdl#1071](https://github.com/iyear/tdl/issues/1071)): a healthy login check does not guarantee the media's data center is currently reachable. TAK sets stalled files aside after 60 seconds without real progress, rebuilds the queue and keeps downloading the rest, with a single diagnostic restart of the engine. If it still fails repeatedly, restore the default 2×4 concurrency, configure a proxy explicitly, and inspect tdl's raw logs under `Library/.logs/`.
-</details>
-
-<details>
-<summary><b>Online update says "up to date" but local media is incomplete</b></summary>
-
-Since 3.0 the preview no longer trusts `result.json` alone: it also checks media actually missing from the archive. If a previous download was stopped, the dialog reports "messages are up to date, but N local media files are missing" and offers to finish them; you can also use "Backfill from result.json" on the chat page.
-</details>
-
-<details>
-<summary><b>Why does every download now open a statistics dialog first?</b></summary>
-
-To avoid creating a task that immediately fails because the disk is full, and to avoid assuming an archive is complete when files are missing, every download entry previews missing media and required space first. The task is created only after confirmation; when space is insufficient the action is disabled.
-</details>
-
-<details>
-<summary><b>Do I need to re-download media after upgrading?</b></summary>
-
-No. Extract the new version into a fresh folder, point it at your existing library, and run "Regenerate web pages only". The library format stays compatible and all media and message data is reused.
-</details>
-
-<details>
-<summary><b>Videos in the web pages have no poster image</b></summary>
-
-Video posters require FFmpeg. TAK downloads and installs it automatically when needed (~109 MB, SHA-256 verified). If your network blocks the download, install FFmpeg yourself, make sure `ffmpeg -version` works, then regenerate the pages. Videos without posters remain playable, and the media itself is never lost.
-</details>
-
-<details>
-<summary><b>Linux / macOS support?</b></summary>
-
-Both the desktop client and the TUI depend on Windows APIs and target Windows 10/11 x64. A few CLI subcommands (`version`, `selftest`, `verify`) run on other platforms, but full functionality is Windows-only.
-</details>
-
-For anything else, see [Troubleshooting](docs/TROUBLESHOOTING.md) or open an [Issue](https://github.com/Kkwans/telegram-archive-kit/issues).
-
-## 🤝 Contributing
-
-Issues and pull requests are welcome!
-
-- When reporting a bug, attach the relevant files from `Library/.logs/` (**redact personal chat content first**);
-- Run `python scripts/build_windows.py` before submitting to make sure tests and the build pass;
-- Please open an Issue to discuss new features before implementing them.
-
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE).
-
-Third-party notes:
-
-- [tdl](https://github.com/iyear/tdl) (AGPL-3.0): installed and invoked at runtime as a **separate external program**; this project neither bundles nor copies its code, so there is no license conflict;
-- [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) (archived, no longer maintained): TAK bundles the complete theme (upstream commit `608ac73`) with the binary — the upstream repo is not a runtime dependency.
-
-See [Third-party Components](docs/THIRD_PARTY.md) for details.
-
-## 🙏 Acknowledgements
-
-- [iyear/tdl](https://github.com/iyear/tdl) — the powerful Telegram downloader behind this project
-- [Kkwans/telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) — the message-page beautification theme
-- [rand0451/Telegram-Chat-Export-Viewer](https://github.com/rand0451/Telegram-Chat-Export-Viewer) and other open-source projects — architecture references
-
----
-
-<div align="center">
-
-If this project helps you, please consider giving it a ⭐
-
-</div>
+Released under the [MIT License](LICENSE). Thanks to [gotd](https://github.com/gotd/td), [tdl](https://github.com/iyear/tdl), [Mihomo](https://github.com/MetaCubeX/mihomo), [Wails](https://wails.io) and [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier). See [third-party components](docs/THIRD_PARTY.md) for credits and license information.

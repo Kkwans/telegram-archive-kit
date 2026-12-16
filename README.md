@@ -2,337 +2,115 @@
 
 # Telegram Archive Kit
 
-**把 Telegram 聊天变成一个完全离线、可检索、可长期保存的本地网页档案库。**
+**把 Telegram 聊天、照片、视频和文件收进自己的档案库，断网后也能搜索和翻阅。**
 
-Windows 桌面客户端 + 终端版。内置多连接分块续传下载引擎与独立网络代理，兼容 [tdl](https://github.com/iyear/tdl) 与 Telegram Desktop 官方导出，
-把「在线拉取 → 分块续传下载 → 增量归档 → 离线网页生成 → 局域网/Tailscale 部署 → 日常浏览」串成一条完整的本地流水线，所有数据始终掌握在你自己的硬盘或 NAS 上。
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#-环境要求)
-[![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
-[![Release](https://img.shields.io/github/v/release/Kkwans/telegram-archive-kit?color=2f6bff)](https://github.com/Kkwans/telegram-archive-kit/releases)
-
-简体中文 · [English](README_EN.md) · [下载最新版本](https://github.com/Kkwans/telegram-archive-kit/releases/latest) · [更新日志](CHANGELOG.md)
+[下载 Windows x64 正式版](https://github.com/Kkwans/telegram-archive-kit/releases/latest) · [快速开始](#快速开始) · [使用指南](docs/USAGE.md) · [更新日志](CHANGELOG.md) · [English](README_EN.md)
 
 </div>
 
----
+Telegram Archive Kit（TAK）可以直接归档在线聊天，也能接着整理 Telegram Desktop 已导出的记录。第一次保存历史消息，之后按需更新新消息、补齐缺失的媒体。打开档案库里的 `index.html`，就能用浏览器离线阅读。
 
-## 目录
+![桌面首页，可查看聊天、消息、媒体构成、磁盘空间与最近任务](docs/images/desktop-home.jpg)
 
-- [这是什么](#这是什么)
-- [界面预览](#-界面预览)
-- [核心功能](#-核心功能)
-- [环境要求](#-环境要求)
-- [快速开始](#-快速开始)
-- [工作原理](#-工作原理)
-- [档案库结构](#-档案库结构)
-- [从源码构建](#-从源码构建)
-- [文档导航](#-文档导航)
-- [数据、隐私与安全](#-数据隐私与安全)
-- [常见问题](#-常见问题)
-- [参与贡献](#-参与贡献)
-- [许可证与致谢](#-许可证与致谢)
+> 截图使用示例数据。请只归档有权保存的内容，并妥善保管聊天记录、媒体和登录会话。
 
----
+## 快速开始
 
-## 这是什么
+1. 在 [最新正式版](https://github.com/Kkwans/telegram-archive-kit/releases/latest) 的 **Assets** 中下载以 `_windows-x64.zip` 结尾的压缩包。完整解压后运行 `TelegramArchiveKit.exe`。压缩包另含终端版 `TelegramArchiveKit-Console.exe`。
+2. 选择**档案库目录**。建议与程序目录分开，预留足够的媒体存储空间。已有档案库时，选包含 `library.json` 的根目录。
+3. 按下面的表格选择入口。首次使用建议先归档一个小聊天，核对消息、媒体和网页后再批量操作。
 
-**Telegram Archive Kit（TAK）** 是一款面向 Windows 的 Telegram 聊天归档与离线浏览客户端（同时提供无依赖终端版 `TelegramArchiveKit-Console.exe`，适合排障与自动化场景）。
+| 你手头有什么 | 从哪里开始 | 下一步 |
+| --- | --- | --- |
+| 可以登录的 Telegram 账号 | **账号管理** → 扫码或验证码登录 | 打开**在线聊天**，选中私聊、群组或频道，核对预览后开始归档 |
+| Telegram Desktop 导出的 `result.json` | 首页 → **导入 result.json** | 选择机器可读的 JSON 文件，导入后按需补齐媒体 |
+| 带有 `messages.html` 和媒体目录的官方导出 | **档案管理** → **导入官方 ChatExport** | 选择一个导出目录，或包含多份导出的父目录，确认媒体存放方式 |
+| 以前用 TAK 保存的档案库 | **档案管理** → 切换到原档案库 | 直接查看本地聊天，或从首页**更新全部聊天** |
 
-它解决两个常见痛点：
+在**任务中心**查看处理结果。完成后点击**聊天详情**查看对应档案，或点**打开档案库网页**进入浏览器。
 
-- Telegram Desktop 自带的导出功能虽然能生成 `result.json` 与 HTML，但**无法增量更新、不能按缺失媒体补齐、遇到几十 GB 的大聊天翻阅卡顿**；
-- 纯下载工具（如 `tdl`）只管把文件拉下来，**缺乏档案库管理、断点分片保护、可视化任务看板与美观的离线浏览体验**。
+**运行环境**　桌面端面向 Windows 10 / 11 x64，需要 Microsoft Edge WebView2 Runtime。登录、更新消息和下载缺失文件时需要联网。查看已生成的本地网页无需登录或启动桌面端。
 
-TAK 将完整流程整合为一套本地桌面工作台：支持直接在线增量拉取、导入 `result.json` 或继承官方 `ChatExport`，通过内置多连接分块续传引擎高效下载缺失媒体，生成纯静态、无需服务端的 **Prism Archive 离线网页**，并可选一键部署到局域网或 Tailscale 设备，让手机、平板与电脑随时畅享归档内容。
+<details>
+<summary>如何校验下载的压缩包？</summary>
 
-> ⚠️ 本工具仅用于**个人聊天记录的备份与查阅**，请遵守 Telegram 服务条款及所在地法律法规，请勿用于批量抓取他人数据。
+从同一发布页下载配套的 `.sha256` 文件。在下载目录打开 PowerShell，选择需要校验的压缩包，比较输出与校验文件首列的 SHA-256 值。
 
----
-
-## 📸 界面预览
-
-### 桌面端总览与本地聊天管理
-无边框 Win11 Mica 材质、深浅主题切换、左侧自定义分组与拖拽排序、全场景原生质感右键菜单与自定义系统托盘浮窗。
-
-![桌面端首页仪表盘](docs/images/desktop-home.png)
-
-### 任务中心与分块续传下载看板
-独立准备阶段与下载阶段双进度环、全周期多状态速度曲线（支持 5 分钟至 2 小时与「完整」全周期视角，语义区分准备中 / 已暂停 / 重连网络 / 等待重试）、实时分片进度与暂停进度保留。
-
-![任务中心下载看板](docs/images/desktop-task-detail.png)
-
-### 内置独立网络代理
-内置隔离的 Mihomo 代理核心，自动探测物理出站网卡，不接管系统代理或外部 TUN，仅服务于 TAK 下载与在线请求；支持订阅导入、节点测速、自定义分组、故障转移 / 自动最优 / 负载均衡与实时流量监控。
-
-![内置独立网络代理](docs/images/desktop-proxy.png)
-
-### Prism Archive 离线网页
-生成的纯静态离线归档网页无需任何服务端，直接双击 `index.html` 或通过「网页部署」分享给局域网 / Tailscale 设备即可浏览；支持智能合并等六种消息模式、全文检索、跨页日期导航与相册灯箱。
-
-![Prism Archive 离线网页](docs/images/web-archive.png)
-
----
-
-## ✨ 核心功能
-
-### 📥 内置分块续传下载引擎（兼容 tdl）
-- **真正的文件级断点续传**：内置基于 `gotd/td` 的多 TCP 连接分块下载引擎，本地持久化分片位图与 `.part` 缓存；大文件在暂停、断网、切换代理节点或重启软件后，直接从精确断点无缝续传，绝不白费流量。
-- **代理切换自动无缝恢复**：下载过程中切换代理节点、策略或重启代理核心时，自动动态获取最新代理端口并秒级重建连接池，无需手动重启任务。
-- **双引擎可选**：默认使用内置分块续传引擎，也可在系统设置中一键切换至外部 `tdl.exe` 兼容模式（`tdl` 缺失时自动从官方 Release 安装并做 SHA-256 校验）。
-- **下载前统计与空间保护**：所有写入磁盘的下载入口（在线更新、一键同步、补全缺失、同步全部缺失）均先统计待补媒体数量、类型构成与预计大小，并核对磁盘剩余空间，空间不足时直接拦截。
-
-### 🌐 在线聊天与增量归档
-- 直接复用本机登录会话读取完整对话列表、类型、未读数、置顶状态、最后消息与真实头像。
-- 支持私聊 / 群组 / 频道 / 归档夹 / 「我拥有的」多维筛选、搜索与 Shift 范围批量选择，统一统计后批量归档。
-- 已归档聊天按最大 Message ID 增量拉取新消息，并同时核对档案库真实缺失媒体；即使此前下载中途停止，也不会误报「已是最新」。
-
-### ⏱️ 后台定时同步计划
-- 在「任务中心 → 同步计划」中为指定聊天配置每日或每周自动同步，可选仅归档消息或同步指定媒体类型，新聊天支持「最近 30 天 / 从现在开始 / 全部历史」首次同步范围。
-- 精细化任务阶段反馈：任务启动后即可进入详情页，实时查看准备阶段进度（解析聊天、拉取新消息、扫描缺失、更新索引）与下载阶段进度；失败项支持按聊天查看具体原因、跳过或重试。
-- 关闭主窗口后驻留系统托盘继续执行，错过轮次在条件恢复后自动补跑；支持随 Windows 开机自启。
-
-### 🛡️ 内置独立网络代理
-- 与外部代理软件和系统 TUN 完全隔离，自动绑定物理网卡直出，仅接管 TAK 内部流量。
-- 支持 Clash/Mihomo 订阅 URL 或本地配置导入、并发测速、地区与倍率标签筛选、自定义策略分组、故障转移 / 自动最优 / 负载均衡策略，以及实时流量监控与历史流量统计。
-
-### 🖥️ 桌面工作台与媒体浏览
-- **本地聊天整理**：自定义分组、自定义显示名称与头像，支持侧边栏聊天组内拖拽排序、跨分组拖拽移动与分组调序（客户端与离线网页共用整理结果）。
-- **全场景原生右键菜单与托盘浮窗**：彻底屏蔽 WebView2 默认网页右键，针对侧边栏聊天/分组、档案管理、在线聊天、任务中心、同步计划、代理节点与媒体画廊提供专属菜单；系统托盘采用软件同款亚克力圆角浮窗，支持实时代理状态与快捷跳转。
-- **内置媒体查看器**：图片单击放大 / 双击还原、滚轮锚点缩放与拖拽平移；视频支持窗口级沉浸全屏、长按倍速、最高 300% 音量增益、画中画与自动连播，快捷键参数全部可调。
-- **日志与缓存维护**：内置空间占用统计与按时间范围手动清理（日志、临时浏览缓存、陈旧分片），并支持后台每小时定时自动清理过期日志（默认保留 72 小时）。
-
-### 📂 多档案库、官方导出继承与远程挂载
-- **继承官方 ChatExport**：支持纳管（同盘秒迁）、引用原目录（零复制）与复制三种模式，按 Message ID 复用已有媒体，缺什么补什么。
-- **跨库迁移与合并**：支持多档案库切换、新建、库间合并与聊天抽取；跨盘拷贝采用 `.tak-part` 临时文件 + 低 I/O 优先级，崩溃安全。
-- **远程档案库与开机自启挂载**：原生支持 SMB / UNC、应用内 SSH / SFTP 与 `rclone` 挂载（含独立「开机自动挂载指定 SSH 盘符」与自动重连校验）。
-
-### 🌍 Prism Archive 离线网页与一键网页部署
-- **纯静态离线浏览**：内置 [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) 完整主题，提供智能合并等六种消息呈现模式、全文搜索、跨页日期导航与相册灯箱，纯 `file://` 打开即可用。
-- **局域网 / Tailscale 网页部署**：在桌面端「网页部署」一键发布单个聊天或整个档案库，支持绑定局域网网卡与 Tailscale，提供访问地址复制与手机扫码打开，可选退出客户端后后台常驻、开机自启与故障自动重启。
-
----
-
-## 🖥 环境要求
-
-| 项目 | 要求 |
-|---|---|
-| 操作系统 | Windows 10 / 11（x64） |
-| 运行时依赖 | 无（tdl、FFmpeg、Mihomo 核心均支持按需自动安装或手动导入） |
-| 运行库 | 桌面端依赖系统 WebView2（Windows 11 自带；Windows 10 如缺失请安装 Microsoft Edge WebView2 Runtime） |
-| 网络 | 登录、在线拉取与媒体下载需要访问 Telegram（可直接使用内置独立网络代理）；离线网页浏览无需联网 |
-| 磁盘 | 视聊天媒体规模而定，建议使用 NTFS 文件系统并预留充足空间 |
-
----
-
-## 🚀 快速开始
-
-1. **下载运行**：从 [Releases](https://github.com/Kkwans/telegram-archive-kit/releases) 下载最新 ZIP 包并解压，双击 `TelegramArchiveKit.exe` 启动桌面客户端（终端版为 `TelegramArchiveKit-Console.exe`，两者共用同一档案库）。
-2. **选择档案库目录**：首次启动选择数据存放位置（默认 `文档\Telegram Archive Library`），也可通过「档案管理 → 网络位置」挂载 NAS / SMB / SSH 远程库。**后续升级版本请保留该目录。**
-3. **配置网络与登录**：如需代理可在「网络代理」导入订阅并开启独立代理；随后在「账号管理」扫码或使用手机号验证码登录 Telegram。
-4. **开始归档**：
-   - 在「在线聊天」直接勾选需要归档的私聊、群组或频道，一键批量归档；
-   - 或直接把 Telegram Desktop 导出的 `result.json` / `ChatExport` 目录拖进窗口导入并补全缺失媒体；
-   - 如需定期自动备份，前往「任务中心 → 同步计划」创建定时任务。
-5. **随时浏览**：在桌面端直接浏览媒体网格与音视频，或点击「打开档案库网页」查看离线 `index.html`，也可通过「网页部署」分享给局域网 / Tailscale 设备。
-
-> 💡 **平滑升级**：解压新版本到新目录并指向原档案库即可直接复用全部历史媒体与消息数据，无需重新下载。
-
----
-
-## 🔭 工作原理
-
-```mermaid
-flowchart LR
-    subgraph SRC["数据来源"]
-        direction TB
-        S1["在线增量拉取<br/>(复用本机 Telegram 会话)"]
-        S2["导入 result.json"]
-        S3["继承官方 ChatExport<br/>(纳管 / 引用 / 复制)"]
-    end
-
-    subgraph ENG["下载与代理引擎"]
-        direction TB
-        E1["内置分块续传引擎<br/>(gotd/td 多连接 · 分片位图)"]
-        E2["独立内置 Mihomo 代理<br/>(不改系统代理 · 节点热切自愈)"]
-        E3["可选 tdl.exe 兼容模式"]
-        E2 -.-> E1
-        E3 -.-> E1
-    end
-
-    subgraph LIB["档案库 Archive Library"]
-        direction TB
-        L1["chats/chat_名_ID/"]
-        L2["source/ · media/ · files/"]
-        L3["thumbs/ · data/"]
-        L1 --- L2 --- L3
-    end
-
-    subgraph WEB["Prism Archive 构建与部署"]
-        direction TB
-        W1["增量扫描 · 缩略图/封面 · 搜索与日期索引"]
-        W2["纯静态离线网页<br/>(index.html + messages*.html)"]
-        W3["一键局域网 / Tailscale 网页部署"]
-        W1 --> W2 --> W3
-    end
-
-    SRC --> ENG --> LIB --> WEB
-
-    style SRC fill:#eff6ff,stroke:#93c5fd,color:#1e3a8a
-    style ENG fill:#f0fdf4,stroke:#86efac,color:#14532d
-    style LIB fill:#faf5ff,stroke:#d8b4fe,color:#4c1d95
-    style WEB fill:#fff7ed,stroke:#fdba74,color:#7c2d12
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath (Read-Host "输入 ZIP 文件路径")
 ```
 
-- **核心技术栈**：后端由 Go 编写（终端版零第三方依赖；桌面端基于 Wails v3 + React 19 + TypeScript），两者共用同一套归档存储引擎。
-- **内置美化主题**：完整集成 [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) 主题资源，随程序离线分发，不依赖任何外部 CDN。
-- **配置文件位置**：`%APPDATA%\TelegramArchiveKit\config.json`；断点续传与本机运行缓存位于 `%LOCALAPPDATA%\TelegramArchiveKit\`。
+</details>
 
----
+## 更新聊天与补齐媒体
 
-## 📁 档案库结构
+**想保存新消息**时，进入**在线聊天**，筛选「本地已有」并选择目标聊天。TAK 按聊天 ID 识别档案，在同一个聊天内按消息 ID 合并记录。遇到同名群组，请核对列表中的 ID。更新前可以查看消息、媒体类型和预计下载量。
 
-```text
-Telegram Archive Library/            ← 档案库根目录（升级软件时请保留）
-├── index.html                       ← 档案库首页入口
-├── library.json / library-data.js   ← 聊天清单、分组与统计数据
-├── chat-groups.json                 ← 自定义分组、排序与展示设置
-├── assets/                          ← 离线网页样式、脚本与主题资源
-├── .logs/                           ← 运行与下载日志（支持自动定时清理）
-├── .runtime/                        ← 下载计划等运行时临时文件
-└── chats/
-    └── chat_聊天名称_日期_ChatID/     ← 每个聊天一个独立工作区
-        ├── workspace.json           ← 聊天元数据
-        ├── source/
-        │   ├── result.json          ← 合并后的消息源数据
-        │   └── history/             ← 每次导入的原始快照
-        ├── media/                   ← 图片 / 视频 / 音频
-        ├── files/                   ← 文档、压缩包等非媒体文件
-        ├── thumbs/                  ← 720px 缩略图与视频封面缓存
-        ├── data/                    ← 分片消息数据、搜索索引与日期索引
-        ├── messages.html …          ← 离线网页分页
-        └── archive-report.json      ← 构建统计与缺失报告
-```
+**消息已是最新，图片或视频仍有缺失**时，可以从本地聊天补齐媒体。程序会根据本地消息记录和磁盘文件核对缺口。可复用的文件会保留，能否重新下载缺失内容取决于当前账号是否仍可访问原消息。
 
-更多数据安全与目录边界说明请参阅 [数据与目录结构](docs/DATA_FORMAT.md)。
+**希望定期更新**时，进入**任务中心 → 同步计划 → 新建计划**，选择聊天、每天或每周的运行时间，以及仅同步消息或同时下载哪些媒体。新聊天可选择最近 30 天、从现在开始或全部历史。到点时请保持程序运行、账号可用、档案库在线。
 
----
+## 看懂下载任务
 
-## 🛠 从源码构建
+![同步任务详情，展示实时速度、下载量、媒体分类、并发参数和文件进度](docs/images/desktop-task-detail.jpg)
 
-```bash
-# 环境要求：Go 1.26+（桌面端模块）、Node.js 20+ / npm（前端）、Python 3（构建脚本）
+- **准备中**会显示当前步骤和处理数量。总量已知时，进度按工作量估算，和后续的文件下载进度分开计算。
+- **正在下载**可查看每个文件的已下载量、总大小、进度、实时速度和预计剩余时间。内置下载器支持分块续传，也可选用 tdl 兼容模式。
+- **最近完成**保留文件大小、消息 ID、平均速度和耗时。不到一秒的传输用毫秒显示。点击**全部记录**查看更多文件。
+- **速度曲线**可切换时间范围。查看「完整」时，长任务的历史数据会按区间汇总，保留均速和峰值。
+- **任务信息**列出开始时间、累计耗时及预计剩余时间，结束后显示结束时间和执行结果。批量任务可从对应聊天行进入详情。
+
+![深色模式下的正在下载和最近完成列表，可对照文件大小、速度与耗时](docs/images/desktop-transfers.jpg)
+
+### 中断后怎么继续
+
+| 遇到的情况 | 建议操作 |
+| --- | --- |
+| 暂停或网络中断 | 保留原档案库和分片缓存，恢复连接后在任务详情继续下载 |
+| 部分文件失败、跳过或任务终止 | 等待网页收尾完成，先查看已落盘的文件，再按需补齐剩余媒体 |
+| 文件已下载，网页仍看不到或缺少视频封面 | 查看任务中的网页生成提示，确认 FFmpeg 可用后点**重建网页**。多个聊天可用**档案管理 → 重建全部网页** |
+| 历史任务无法打开对应聊天 | 确认当前档案库与任务所属档案库一致，检查聊天或子任务记录是否仍在 |
+
+## 离线浏览与跨设备访问
+
+![Prism Archive 离线档案网页示例](docs/images/web-archive.jpg)
+
+- **本机浏览**　双击档案库根目录的 `index.html`。在聊天中搜索消息、按日期定位，或打开媒体库按类型、文件名和时间查找内容，再跳回原消息。
+- **手机和平板**　在**网页部署**中选择局域网网卡或 Tailscale，启动部署后用设备访问页面给出的地址。部署期间保持主机和服务运行。网页提供只读访问，请仅向可信设备开放。
+- **NAS 与网络盘**　可使用 SMB / UNC 网络位置或配置远程连接。网络盘离线时先恢复连接，再更新或重建档案。详见[远程档案库说明](docs/README.md#在线归档与存储)。
+
+## 网络代理
+
+能直接连接 Telegram 时可以跳过这一项。需要独立代理时，在**网络代理**中添加配置，选择节点并测试连接。也可以配置故障转移、自动最优或负载均衡。
+
+![网络代理的当前出口、策略、分组与节点延迟](docs/images/desktop-proxy.jpg)
+
+侧栏底部可直接操作当前连接。点击**节点名称或卡片空白处**打开节点列表，点击**上下行速度**进入流量监控，点击**延迟**在原页面重新测速。悬停时会显示各自的操作提示。
+
+## 备份、迁移与升级
+
+**先确认原始媒体放在哪里。** 导入官方 ChatExport 时，「纳管」会移动文件到档案库，「复制」会保留原件并额外占用空间，「引用原目录」继续依赖原路径。使用引用模式时，请同时备份外部目录，避免随意改名或移动。
+
+- **备份**　等写入任务结束并退出程序，备份整个档案库。`index.html` 是入口，消息、媒体和索引还依赖 `chats/`、`assets/` 等目录。详见[数据与目录结构](docs/DATA_FORMAT.md)。
+- **升级**　将新包解压到单独目录，打开原档案库。使用便携模式时先检查程序目录下是否存放档案。需要应用新版网页样式时执行「重建全部网页」。
+- **迁移**　复制后先抽查几个聊天的消息、图片和视频，再处理旧副本。不要让多个实例同时写入同一档案库。
+
+## 文档与反馈
+
+[完整文档](docs/README.md) · [使用指南](docs/USAGE.md) · [故障排查](docs/TROUBLESHOOTING.md) · [存储与索引](docs/STORAGE_SQLITE.md) · [提交问题](https://github.com/Kkwans/telegram-archive-kit/issues)
+
+反馈时请提供使用入口、操作步骤、预期结果、实际现象及必要的脱敏日志。请勿上传完整档案库、登录会话、验证码、订阅地址或含私人消息的截图。
+
+### 从源码构建
+
+在 Windows 上准备 Git、Python、Go、Node.js 和 npm。Go 的工具链要求见[核心模块](https://github.com/Kkwans/telegram-archive-kit/blob/main/app/src/go.mod)和[桌面模块](https://github.com/Kkwans/telegram-archive-kit/blob/main/app/src/desktop/go.mod)，前端依赖以[锁文件](https://github.com/Kkwans/telegram-archive-kit/blob/main/app/src/desktop/frontend/package-lock.json)为准。
+
+```powershell
 git clone https://github.com/Kkwans/telegram-archive-kit.git
 cd telegram-archive-kit
-
-# 一键测试、前端编译、构建双端 Win64 可执行文件并做 PE 子系统校验
-python scripts/build_windows.py --target all
-
-# 产出：
-#   TelegramArchiveKit.exe          桌面客户端（Windows GUI，子系统 2）
-#   TelegramArchiveKit-Console.exe  终端版（控制台，子系统 3）
-
-# 如需生成带 SHA-256 校验的发布压缩包：
 python scripts/build_windows.py --target all --zip
 ```
 
----
+脚本运行核心测试、Go 静态检查、前端构建和 Windows 可执行文件检查。桌面版与终端版输出到仓库根目录，压缩包和 SHA-256 文件输出到 `dist/`。另可在 `app/src/desktop` 运行 `go test ./...`，在其 `frontend` 目录运行 `npm test`。
 
-## 📚 文档导航
-
-| 文档 | 内容 |
-|---|---|
-| [文档索引](docs/README.md) | 全部文档目录导航 |
-| [使用指南](docs/USAGE.md) | 安装、登录、导入、ChatExport 继承、多磁盘管理与下载参数说明 |
-| [在线能力与增量归档](docs/ONLINE_TDL_3.0.md) | 在线会话复用、增量拉取与合并策略 |
-| [远程档案库](docs/REMOTE_LIBRARY_3.0.md) | SMB / UNC、SSH / SFTP、rclone 挂载与离线缓存说明 |
-| [数据与目录结构](docs/DATA_FORMAT.md) | 档案库布局、数据安全边界与配置文件位置 |
-| [存储与 SQLite](docs/STORAGE_SQLITE.md) | 媒体目录与索引存储设计 |
-| [故障排查](docs/TROUBLESHOOTING.md) | 下载异常、登录失败、缩略图与网页浏览常见问题 |
-| [更新日志](CHANGELOG.md) | 各版本完整变更记录 |
-| [第三方组件与来源](docs/THIRD_PARTY.md) | 第三方依赖来源与开源许可证说明 |
-
----
-
-## 🔐 数据、隐私与安全
-
-- 所有聊天记录、媒体文件与索引均保存在你指定的本地或远程档案库目录，TAK 不会向任何第三方服务器上传聊天内容。
-- Telegram 登录会话仅保存在本机 `%USERPROFILE%\.tdl`，TAK 不额外记录明文密码。
-- 已完成下载的媒体永不误删；0 字节异常残留自动清理；删除归档与分组等操作均需二次确认。
-- 桌面端与终端版之间具备命名互斥锁保护，防止并发写入同一档案库造成数据损坏。
-- 日志文件仅用于排错诊断，不参与前端数据展示，可在「系统设置 → 日志与缓存」随时手动清理或开启定时自动清理。
-
----
-
-## ❓ 常见问题
-
-<details>
-<summary><b>暂停大文件下载或中途切换代理节点会丢失已下载进度吗？</b></summary>
-
-不会。使用默认的「内置分块续传引擎」时，下载器会在本地持续记录分片位图与 `.part` 缓存，暂停或重启后直接从精确断点继续；下载过程中切换代理节点或策略后，连接池会自动重建并恢复传输。
-</details>
-
-<details>
-<summary><b>在线更新提示消息已最新，但本地仍有缺失媒体怎么办？</b></summary>
-
-增量预览会同时核对 `result.json` 与磁盘实际媒体文件。即便消息记录已是最新，若此前下载中途停止导致本地缺失文件，预览弹窗也会准确提示缺失数量，直接点击补全即可。
-</details>
-
-<details>
-<summary><b>日志文件越积越多，清理会影响历史任务或统计吗？</b></summary>
-
-不会。任务记录、速度曲线、聊天统计与同步计划全部独立存储，日志文件仅用于排错查看。你可以在「系统设置 → 日志与缓存」开启定时自动清理（默认保留 72 小时）或按自定义时间范围一键清理。
-</details>
-
-<details>
-<summary><b>升级新版本需要重新下载历史媒体吗？</b></summary>
-
-不需要。将新版本解压到新目录并指向原档案库即可直接复用全部媒体与消息数据；如需更新离线网页模板，执行「重建网页」即可。
-</details>
-
-<details>
-<summary><b>网页里的视频没有封面图？</b></summary>
-
-视频封面需要 FFmpeg 解码。程序会在需要时自动下载安装 FFmpeg（含 SHA-256 校验）；如网络受限，可手动安装并确保 `ffmpeg -version` 可用后重新生成网页。
-</details>
-
-<details>
-<summary><b>支持 Linux / macOS 吗？</b></summary>
-
-目前桌面客户端与控制台 TUI 面向 Windows 10/11 x64 设计。部分 CLI 子命令（`version`、`selftest`、`verify`）可在其他平台运行，完整桌面功能暂仅支持 Windows。
-</details>
-
-更多问题请参阅 [故障排查](docs/TROUBLESHOOTING.md)，或提交 [Issue](https://github.com/Kkwans/telegram-archive-kit/issues)。
-
----
-
-## 🤝 参与贡献
-
-欢迎提交 Issue 与 Pull Request：
-
-- 反馈问题时请附上相关日志（**提交前请务必抹去个人聊天名称与隐私信息**）；
-- 提交代码前请运行 `python scripts/build_windows.py --target all` 确保测试、类型检查与构建全部通过；
-- 新功能建议先通过 Issue 讨论方案。
-
----
-
-## 📄 许可证与致谢
-
-本项目基于 [MIT License](LICENSE) 开源。
-
-- [gotd/td](https://github.com/gotd/td) — 纯 Go Telegram MTProto 客户端库，驱动在线会话与内置分块续传引擎
-- [iyear/tdl](https://github.com/iyear/tdl)（AGPL-3.0）— 强大的 Telegram 下载工具（运行时按需独立调用，不捆绑源码）
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo) — 内置独立网络代理核心（运行时按需安装/调用）
-- [Wails v3](https://wails.io) — 轻量高效的 Go + WebView2 桌面应用框架
-- [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier) — Prism Archive 离线网页美化主题
-
-详见 [第三方组件与来源](docs/THIRD_PARTY.md)。
-
----
-
-<div align="center">
-
-如果这个项目对你有帮助，欢迎点一个 ⭐ Star
-
-</div>
+本项目使用 [MIT 许可证](LICENSE)。感谢 [gotd](https://github.com/gotd/td)、[tdl](https://github.com/iyear/tdl)、[Mihomo](https://github.com/MetaCubeX/mihomo)、[Wails](https://wails.io) 和 [telegram-export-beautifier](https://github.com/Kkwans/telegram-export-beautifier)。依赖和资源的授权说明见[第三方组件](docs/THIRD_PARTY.md)。
