@@ -16,6 +16,38 @@ func TestSmallFileCompletionKeepsReportedMilliseconds(t *testing.T) {
 	}
 }
 
+func TestETAUpdatesBeforeFirstFileCompletes(t *testing.T) {
+	const mb = 1 << 20
+	plan := downloadPlan{Total: 17, KnownCount: 17, KnownBytes: 5734 * mb}
+	for _, tc := range []struct {
+		transferred int64
+		rate        float64
+		elapsed     time.Duration
+		wantMs      int64
+	}{
+		{1842 * mb, 2 * mb, 3 * time.Second, 1946000},
+		{1844 * mb, 2 * mb, 4 * time.Second, 1945000},
+		{1848 * mb, 4 * mb, 5 * time.Second, 971500},
+		{1848 * mb, 0, time.Minute, 0},
+		{5733 * mb, 2 * mb, time.Hour, 500},
+	} {
+		s := newDownloadSnapshot("chat", 1, plan, 0, tc.transferred, tc.rate, tc.elapsed, nil, "正在下载", "", 0, 3, 6)
+		if s.ETAMs != tc.wantMs {
+			t.Errorf("transferred %d at %.0f B/s: ETA %d ms, want %d", tc.transferred, tc.rate, s.ETAMs, tc.wantMs)
+		}
+	}
+	if eta := estimateOverallETA(plan, 17, plan.KnownBytes, mb, time.Minute); eta != 0 {
+		t.Errorf("finished task has ETA %s", eta)
+	}
+	unknown := downloadPlan{Total: 17}
+	if eta := estimateOverallETA(unknown, 0, mb, mb, time.Minute); eta != 0 {
+		t.Errorf("no usable size or completion data: %s", eta)
+	}
+	if eta := estimateOverallETA(unknown, 3, mb, mb, 30*time.Second); eta != 140*time.Second {
+		t.Errorf("item-based fallback: %s", eta)
+	}
+}
+
 func TestDownloadPercentUsesBytes(t *testing.T) {
 	plan := downloadPlan{Total: 4, KnownCount: 4, KnownBytes: 1000}
 	s := newDownloadSnapshot("chat", 1, plan, 1, 250, 10, 20*time.Second, nil, "正在下载", "", 0, 4, 4)

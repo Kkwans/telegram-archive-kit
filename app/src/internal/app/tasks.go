@@ -2113,6 +2113,7 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 	}
 	var planImages, planVideos, planAudio, planFiles int
 	var planBytes int64
+	var knownCount int
 	var planTotal int
 	items := make([]TaskBatchItemDTO, len(targets))
 	for i, m := range targets {
@@ -2124,6 +2125,7 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 			planAudio += plan.Audio
 			planFiles += plan.Files
 			planBytes += plan.KnownBytes
+			knownCount += plan.KnownCount
 			planTotal += plan.Total
 		}
 	}
@@ -2173,6 +2175,10 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 					p.Done = before.Done + min(item.TotalMedia, max(0, p.Done-max(0, p.Total-item.TotalMedia)))
 					p.Bytes = before.Bytes + min(item.TotalBytes, max(0, p.Bytes-max(0, p.KnownBytes-item.TotalBytes)))
 					p.Total, p.TotalBytes = planTotal, planBytes
+					// The child ETA only covers this chat. Use the same batch
+					// denominator as the progress bar for the remaining time.
+					p.ETAMs = estimateOverallETA(downloadPlan{Total: planTotal, KnownCount: knownCount, KnownBytes: planBytes},
+						p.Done, p.Bytes, p.SpeedNow, time.Duration(before.ElapsedMs+p.ElapsedMs)*time.Millisecond).Milliseconds()
 					t.updateDownload(p)
 				}
 			}}

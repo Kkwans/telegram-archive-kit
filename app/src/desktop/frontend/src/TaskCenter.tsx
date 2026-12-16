@@ -100,6 +100,14 @@ function fmtDuration(ms: number): string {
   return `${h} 小时 ${m % 60} 分`;
 }
 
+function remainingTime(ms?: number) {
+  if (!ms || ms <= 0) return "估算中";
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return fmtDuration(ms);
+  const twoDigits = (n: number) => String(n).padStart(2, "0");
+  return `${Math.floor(seconds / 3600)}:${twoDigits(Math.floor(seconds / 60) % 60)}:${twoDigits(seconds % 60)}`;
+}
+
 function taskElapsed(task: Pick<TaskInfo, "elapsedMs" | "finishedAt" | "startedAt">, now?: number): number {
   const measured = Math.max(0, task.elapsedMs || 0);
   if (measured > 0) return measured;
@@ -479,7 +487,7 @@ function TaskFacts({ task, kind, result, planName, batch, toast, speedNow, perce
           {end ? <div><dt>{endLabel}</dt><dd data-tip={dateTimePrecise(end)}>{dateTime(end)}</dd></div> :
             running && <div>
               <dt>{stage ? "当前阶段" : "预计剩余"}</dt>
-              <dd>{stage || (task.etaMs && task.etaMs > 0 ? fmtDuration(task.etaMs) : "估算中")}</dd>
+              <dd>{stage || remainingTime(task.etaMs)}</dd>
             </div>}
         </dl>
         <div className="facts-transfer">
@@ -1347,7 +1355,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           </>}
           <div className="stat">
             <span>{running ? "预计还需" : "任务耗时"}</span>
-            <div><b>{running ? ((task.etaMs ?? 0) > 0 ? duration(task.etaMs ?? 0) : "--") : fmtDuration(elapsed)}</b></div>
+            <div><b>{running ? (building ? "收尾中" : reconnecting ? "重连中" : remainingTime(task.etaMs)) : fmtDuration(elapsed)}</b></div>
           </div>
         </section>
       )}

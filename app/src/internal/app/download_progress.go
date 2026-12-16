@@ -678,24 +678,23 @@ func compactProgressLines(lines []string, limit int) []string {
 }
 
 func estimateOverallETA(plan downloadPlan, done int, bytes int64, speed float64, elapsed time.Duration) time.Duration {
-	if done <= 0 || plan.Total <= done || elapsed < 8*time.Second {
+	if plan.Total <= done {
 		return 0
 	}
-	// file_size coverage is often very high in Telegram JSON. Extrapolate the unknown
-	// tail from the known average, then use smoothed aggregate throughput.
-	if speed > 0 {
+	// In-flight bytes and a measured rate are sufficient even when every
+	// worker is still downloading its first file.
+	if speed > 0 && bytes > 0 {
 		estTotal, _ := estimatedTotalBytes(plan)
-		remaining := float64(estTotal) - float64(bytes)
-		if remaining > 0 {
-			eta := time.Duration(remaining/speed) * time.Second
-			if eta > 0 && eta < 30*24*time.Hour {
-				return eta
+		if remaining := estTotal - bytes; remaining > 0 {
+			seconds := float64(remaining) / speed
+			if seconds > 0 && seconds < (30*24*time.Hour).Seconds() {
+				return max(time.Millisecond, time.Duration(seconds*float64(time.Second)))
 			}
 		}
 	}
 	// Fallback to completed-item cadence. This is less precise for mixed image/video
 	// archives but still more useful than no estimate; UI marks it as approximate.
-	if done >= 3 {
+	if done >= 3 && elapsed >= 8*time.Second {
 		perItem := elapsed / time.Duration(done)
 		eta := perItem * time.Duration(plan.Total-done)
 		if eta > 0 && eta < 30*24*time.Hour {

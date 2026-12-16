@@ -64,6 +64,12 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     assert.match(rows[0].textContent,/50 ms/);
     assert.equal(document.querySelectorAll(".task-facts-copy").length,1);
     assert.match(document.querySelector(".facts-timeline").textContent,/预计剩余估算中/);
+    for (const [etaMs,expected] of [[1946000,"32 分 26 秒"],[1945000,"32 分 25 秒"],[7203000,"2:00:03"]]) {
+      await render({...task,kind:"sync-plan",title:"每日归档",planKnown:true,done:0,total:17,
+        bytes:1842*mb,totalBytes:5734*mb,speedNow:2*mb,etaMs});
+      assert.equal(document.querySelector(".download-stats .stat:last-child b").textContent,expected);
+      assert.equal(document.querySelector(".facts-timeline > div:last-child dd").textContent,expected);
+    }
     await render({...task,state:"failed",active:[],chat:"同名群",chatId:"12345",detail:"连接中断",
       finishedAt:task.startedAt+2000,elapsedMs:2000,total:2,done:1,totalBytes:2*mb,bytes:mb,
       percent:50,avgSpeed:mb,peakSpeed:20*mb});
