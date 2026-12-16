@@ -2946,6 +2946,11 @@ html[data-theme="dark"] .all-update-tr.status-failed { background: rgba(214, 69,
 .batch-th.video svg { color: #7c5cff; }
 .batch-th.audio svg { color: #12a26a; }
 .batch-th.file svg { color: #c98a00; }
+.task-import-chats { max-height: 30vh; overflow-y: auto; }
+.task-import-chats .batch-chat { padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.task-import-chats small { flex: none; color: var(--muted); }
+.task-chat-link { flex: none; margin-left: auto; color: var(--accent); }
+.plan-target-name:has(.task-chat-link) > b { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .batch-chat { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .batch-avatar {
   width: 28px; height: 28px; flex: 0 0 auto; display: grid; place-items: center;

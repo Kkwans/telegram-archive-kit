@@ -1,4 +1,5 @@
-import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { TaskChatButton, TaskChatContext } from "./TaskChatButton";
+import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video } from "lucide-react";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -380,13 +381,15 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
   const errorNotice = (error || data?.error) && <div className="plan-inline-notice" role="alert"><AlertCircle size={15} /><span>{error || data?.error}</span><button type="button" className="btn sm ghost" onClick={() => void read()}><RefreshCw size={12} /> 重新读取</button></div>;
   const deletion = <ConfirmDialog compact open={!!confirmDelete} title={`删除计划「${confirmDelete?.name ?? ""}」？`} message="将停止定时运行。已归档的消息、媒体和任务记录会保留。" confirmLabel="删除计划" danger onCancel={() => setConfirmDelete(null)} onConfirm={() => { const plan = confirmDelete; setConfirmDelete(null); if (plan) void act(plan, "delete"); }} />;
 
+  const openChatDetail = useContext(TaskChatContext);
   if (editor) return <PlanEditor plan={editor === "new" ? undefined : editor} plans={plans} boot={boot} currentLibraryId={data?.currentLibraryId} saving={busy === "save"} onAccount={onAccount} onCancel={closeEditor} onSave={save} />;
   if (location) return <section className="plan-subpage">
     {errorNotice}
-    {selectedPlan ? <PlanDetails plan={selectedPlan} runs={runsByPlan.get(selectedPlan.id) ?? []} tasks={tasks} location={location} busy={!!busy}
+    {selectedPlan ? <TaskChatContext.Provider value={selectedPlan.libraryId === data?.currentLibraryId ? openChatDetail : null}>
+      <PlanDetails plan={selectedPlan} runs={runsByPlan.get(selectedPlan.id) ?? []} tasks={tasks} location={location} busy={!!busy}
       onNavigate={onNavigate} onBack={closePlan} onEdit={() => setEditor(selectedPlan)} onAct={(action) => void act(selectedPlan, action)}
       onSkipTarget={(target) => void skipTarget(selectedPlan, target)}
-      onDelete={() => setConfirmDelete(selectedPlan)} onAccount={onAccount} onLibrary={onLibrary} onRemote={onRemote} onOpenTask={onOpenTask} /> : <>
+      onDelete={() => setConfirmDelete(selectedPlan)} onAccount={onAccount} onLibrary={onLibrary} onRemote={onRemote} onOpenTask={onOpenTask} /></TaskChatContext.Provider> : <>
       <header className="plan-detail-title-line"><button type="button" className="icon-btn plan-page-back" onClick={closePlan} aria-label="返回同步计划" data-tip="返回同步计划"><ArrowLeft size={17} /></button><h1 id="sync-plan-heading" tabIndex={-1}>同步计划</h1></header>
       {data ? <div className="panel task-empty"><p>该同步计划已不存在。</p></div> :
         !error && <div className="panel plan-loading" role="status" aria-label="正在读取同步计划"><div><span className="skeleton-line w-160" /><span className="skeleton-line w-80" /></div></div>}
@@ -637,7 +640,7 @@ function TargetTable({
     <tbody>{targets.map((target) => {
       const task = target.taskId ? tasks.get(target.taskId) : undefined;
       const taskBytes = task?.planBytes || task?.totalBytes || 0;
-      const canOpen = !!target.taskId;
+      const canOpen = !!task;
       const open = () => { if (canOpen && target.taskId) onOpenTask(target.taskId); };
       const counts = [task?.images ?? 0, task?.videos ?? 0, task?.audio ?? 0, task?.files ?? 0];
       const canSkipThis = showActions && isSkippableTargetState(target.state);
@@ -656,11 +659,10 @@ function TargetTable({
               ? "跳过原因"
               : undefined;
       const statusTip = isAbnormalState
-        ? (reasonText || (target.state === "failed" ? "同步执行失败（未记录详细错误，点击可查看任务详情）" : undefined))
+        ? (reasonText || (target.state === "failed" ? "同步执行失败，未记录详细错误" : undefined))
         : undefined;
-      const rowTip = statusTip
-        ? (canOpen ? `${statusTip}\n点击查看该聊天的任务详情` : statusTip)
-        : (canOpen ? "查看该聊天的任务详情" : undefined);
+      const rowTip = [statusTip, canOpen ? "点击查看该聊天的任务详情" :
+        target.taskId ? "任务详情已不可用，仍可查看本轮同步结果" : ""].filter(Boolean).join("\n") || undefined;
       return <tr key={target.peer} className={canOpen ? "plan-target-open" : ""} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
         if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); open();
@@ -691,7 +693,9 @@ function TargetTable({
         ];
         openContextMenu(e, items);
       }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
-        <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b></div></td>
+        <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b>
+          <TaskChatButton compact slug={task?.slug || target.slug} name={target.name} chatId={task?.chatId || target.peer.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />
+        </div></td>
         <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
         <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>
         <td className="num">{taskBytes > 0 ? bytes(taskBytes) : "—"}</td>

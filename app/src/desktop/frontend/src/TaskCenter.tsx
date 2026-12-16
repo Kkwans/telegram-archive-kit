@@ -39,6 +39,7 @@ import { Select } from "./Select";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SyncPlans, type SyncPlanLocation } from "./SyncPlans";
 import type { Bootstrap, TaskDetail, TaskInfo } from "./types";
+import { TaskChatButton } from "./TaskChatButton";
 import { bytes, dateTime, dateTimePrecise, duration, rate, rateParts } from "./format";
 import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
 
@@ -678,8 +679,9 @@ interface DownloadConfigDraft {
   reconnectTimeout: string;
 }
 
-export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask, onOpenPlans, toast, fromPlan = false, backLabel }: {
+export function TaskDetailView({ task, taskIds, onBack, onOpenTask, onOpenBatchChildTask, onOpenPlans, toast, fromPlan = false, backLabel }: {
   task: TaskDetail;
+  taskIds: ReadonlySet<string>;
   onBack: () => void;
   onOpenTask: (taskId: string) => void;
   onOpenBatchChildTask?: (taskId: string) => void;
@@ -948,8 +950,9 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
           <ArrowLeft size={14} /> {backLabel || (fromPlan ? "返回同步计划" : "返回任务中心")}
         </button>
         <div className="actions">
+          {!batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} />}
           {planned && <button className="btn ghost" onClick={() => onOpenPlans(task.planId, task.planRunId)}><CalendarClock size={13} /> 查看同步计划</button>}
-          {!planned && !batchTask && running && !pausing && (
+          {!planned && !batchTask && task.kind !== "sync-all" && running && !pausing && (
             <button className="btn ghost" onClick={openConfig}>
               <SlidersHorizontal size={13} /> 下载配置
             </button>
@@ -992,7 +995,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
               暂停更新
             </button>
           )}
-          {!planned && !batchTask && running && (pausing ? (
+          {!planned && !batchTask && task.kind !== "sync-all" && running && (pausing ? (
             <button className="btn warn" disabled>
               <Loader2 size={13} className="spin" /> 正在暂停…
             </button>
@@ -1096,22 +1099,18 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
         </section>
       )}
 
-      {task.kind === "import-official-batch" && !!task.batch?.length && <section className="panel task-batch-panel">
-        <div className="panel-head">
-          <h3><FolderInput size={14} /> 导入聊天</h3>
-          <span className="meta">{task.batch.length} 个聊天</span>
-        </div>
+      {task.kind === "sync-all" && !!task.batch?.length && <section className="panel task-batch-panel">
+        <div className="panel-head"><h3><Download size={14} /> 下载聊天</h3><span className="meta">{task.batch.length} 个聊天</span></div>
         <table className="table task-files-table task-batch-table">
-          <thead><tr><th className="col-file">聊天</th><th className="col-count center">消息</th><th className="col-count center">媒体</th><th className="col-size">大小</th><th className="col-status center">状态</th></tr></thead>
-          <tbody>{task.batch.map((item, index) => <tr key={`${item.name}-${index}`}>
-            <td className="col-file" data-tip={item.name}>{item.name}</td>
-            <td className="col-count center">{(item.messages ?? 0).toLocaleString()}</td>
-            <td className="col-count center">{(item.media ?? 0).toLocaleString()}</td>
-            <td className="col-size">{item.bytes ? bytes(item.bytes) : "—"}</td>
-            <td className="col-status center">{item.status || "—"}</td>
+          <thead><tr><th>聊天</th><th>状态</th><th className="center">详情</th></tr></thead>
+          <tbody>{task.batch.map((item) => <tr key={item.slug}>
+            <td>{item.name}</td>
+            <td data-tip={item.error}>{stopped && item.state === "running" ? "已终止" : item.status}</td>
+            <td className="center"><TaskChatButton compact slug={item.slug} name={item.name} /></td>
           </tr>)}</tbody>
         </table>
       </section>}
+
 
       {batchTask && !!batchItems.length && <section className="panel task-batch-panel">
         <div className="panel-head">
@@ -1137,7 +1136,8 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
             const percent = item.state === "done" ? 100 : Math.max(0, Math.min(100, item.percent ?? 0));
             const total = item.totalBytes || item.bytes || 0;
             const downloaded = item.downloadedBytes || (item.state === "done" ? total : 0);
-            const open = () => { if (item.taskId) (onOpenBatchChildTask ?? onOpenTask)(item.taskId); };
+            const childId = item.taskId && taskIds.has(item.taskId) ? item.taskId : undefined;
+            const open = () => { if (childId) (onOpenBatchChildTask ?? onOpenTask)(childId); };
             const hue = (index * 47) % 360;
             const displayState = item.state === "running" && (task.state === "paused" || task.state === "stopped") ? task.state : item.state;
             const displayStatus = item.state === "running" && task.state === "paused"
@@ -1148,8 +1148,8 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
             return (
               <tr
                 key={`${item.slug || item.name}-${index}`}
-                className={item.taskId ? "batch-row-open" : ""}
-                tabIndex={item.taskId ? 0 : undefined}
+                className={childId ? "batch-row-open" : ""}
+                tabIndex={childId ? 0 : undefined}
                 onClick={open}
                 onKeyDown={(event) => {
                   if (event.target !== event.currentTarget) return;
@@ -1158,7 +1158,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
                     open();
                   }
                 }}
-                data-tip={item.taskId ? "打开该聊天的下载任务详情" : undefined}
+                data-tip={childId ? "打开该聊天的下载任务详情" : item.taskId ? "子任务详情已不可用" : undefined}
               >
                 <td className="batch-col-chat">
                   <span className="batch-chat">
@@ -1169,6 +1169,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
                       <b data-tip={item.name}>{item.name}</b>
                       {item.onlineName && item.onlineName !== item.name && <small>在线：{item.onlineName}</small>}
                     </span>
+                    <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.peer?.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />
                   </span>
                 </td>
                 <td className="batch-col-new center">{(item.messages ?? 0).toLocaleString()}</td>
@@ -1201,7 +1202,7 @@ export function TaskDetailView({ task, onBack, onOpenTask, onOpenBatchChildTask,
                       ? <small data-tip={item.detail}>{item.detail}</small>
                       : null}
                 </td>
-                <td className="batch-col-open">{item.taskId ? <ChevronRight size={14} /> : null}</td>
+                <td className="batch-col-open">{childId ? <ChevronRight size={14} /> : null}</td>
               </tr>
             );
           })}</tbody>
@@ -1699,6 +1700,12 @@ export function TasksPage({
       if (version === selection.current) show(detail);
     } catch (e) {
       if (version !== selection.current) return;
+      if ((e as Error).message === "任务不存在") {
+        onDelete([taskID]);
+        setSelectionVersion(version);
+        toast("该任务记录已清理，列表已更新");
+        return;
+      }
       if (known) show({ ...known, series: [] });
       toast((e as Error).message, true);
     }
@@ -1812,7 +1819,7 @@ export function TasksPage({
   }, [modalTask?.id, modalTask?.state, selectionVersion]);
 
   if (active) {
-    return <TaskDetailView key={active.id} task={active}
+    return <TaskDetailView key={active.id} task={active} taskIds={new Set(tasks.map((item) => item.id))}
       fromPlan={activeFromPlan}
       backLabel={activeParent ? "返回批量任务" : undefined}
       onBack={() => {
@@ -1918,7 +1925,15 @@ export function TasksPage({
       </div>
     )}
 
+    {modalTask.kind === "import-official-batch" && !!modalTask.batch?.length && <div className="task-import-chats">{modalTask.batch.map((item, index) => (
+      <div className="batch-chat" key={index}>
+        <span className="batch-chat-text"><b>{item.name}</b></span>
+        <small>{item.status}</small>
+        <TaskChatButton compact slug={item.slug} name={item.name} beforeOpen={closeModal} />
+      </div>
+    ))}</div>}
     <div className="modal-actions">
+      <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} beforeOpen={closeModal} />
       <button className="btn ghost" onClick={closeModal}><X size={12} /> 关闭</button>
     </div>
   </>;

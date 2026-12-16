@@ -548,6 +548,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 		task = f.createTask("sync", "下载聊天："+meta.Chat.Name, meta.Chat.Name)
 	}
 	task.setSlug(slug)
+	task.setInfo(meta.Chat.ID, "", "", "", 0, 0)
 	// A task's plan is exactly what its preview dialog showed: the media that
 	// are still missing. It is captured once when the task is created and kept
 	// across pause/resume, so the denominator never drifts while downloading.

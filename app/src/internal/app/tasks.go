@@ -1454,10 +1454,13 @@ func (f *Facade) effectivePlanComposition(slug string, total, images, videos, au
 func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 	f.taskMu.Lock()
 	for _, t := range f.tasks {
-		d := t.detail()
-		if d.ID != id {
+		t.mu.Lock()
+		match := t.dto.ID == id
+		t.mu.Unlock()
+		if !match {
 			continue
 		}
+		d := t.detail()
 		f.taskMu.Unlock()
 		if d.Kind == "sync" || d.Kind == "sync-all" {
 			f.displayTask(&d.TaskDTO, true)
@@ -1472,10 +1475,10 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 		// Task records written by older builds do not carry the type-specific
 		// metadata. Recover it from the workspace on demand so the detail view
 		// still shows chat id, counts and media composition.
-		if d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan" &&
+		if d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan" && len(d.Batch) == 0 &&
 			(d.ChatID == "" || d.Messages == 0 || d.Media == 0 || d.Images+d.Videos+d.Audio+d.Files == 0 ||
 				(d.TotalBytes == 0 && (d.Kind == "import-official" || d.Kind == "export"))) {
-			if meta, ok := f.a.workspaceMetaForTask(d.Slug, d.Chat); ok {
+			if meta, ok := f.a.workspaceMetaForTask(d.Slug, d.Chat); ok && (d.ChatID == "" || d.ChatID == meta.Chat.ID) {
 				if d.Slug == "" {
 					d.Slug = meta.Slug
 				}
@@ -1817,20 +1820,23 @@ func (a *App) workspaceReportStats(slug string) (images, videos, audio, files in
 
 func (a *App) workspaceMetaForTask(slug, chat string) (WorkspaceMeta, bool) {
 	if slug != "" {
-		if meta, err := a.readWorkspaceMeta(slug); err == nil {
-			return meta, true
-		}
+		meta, err := a.readWorkspaceMeta(slug)
+		return meta, err == nil
 	}
 	name := strings.TrimSpace(chat)
 	if name == "" {
 		return WorkspaceMeta{}, false
 	}
+	var match WorkspaceMeta
 	for _, meta := range a.listWorkspaces() {
 		if strings.EqualFold(strings.TrimSpace(meta.Chat.Name), name) {
-			return meta, true
+			if match.Slug != "" {
+				return WorkspaceMeta{}, false
+			}
+			match = meta
 		}
 	}
-	return WorkspaceMeta{}, false
+	return match, match.Slug != ""
 }
 
 // workspaceSize sums the files an export would copy. Directory entries are
@@ -1867,6 +1873,7 @@ func (f *Facade) StartExportChat(slug, dstRoot string) (string, error) {
 			media = meta.MediaCount
 		}
 		t.setChat(name)
+		t.setSlug(slug)
 		t.setTitle("导出聊天：" + name)
 		t.setInfo(chatID, "", f.a.Settings.LibraryRoot, dstRoot, messages, media)
 		if img, vid, aud, fl := f.a.workspaceReportStats(slug); img+vid+aud+fl > 0 {
@@ -1899,6 +1906,7 @@ func (f *Facade) StartRefreshWeb(slug string) (string, error) {
 			media = meta.MediaCount
 		}
 		t.setChat(name)
+		t.setSlug(slug)
 		t.setTitle("重建网页：" + name)
 		t.setInfo(chatID, "", f.a.workspaceDir(slug), "", messages, media)
 		if img, vid, aud, fl := f.a.workspaceReportStats(slug); img+vid+aud+fl > 0 {
@@ -2023,6 +2031,11 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 		}
 	}
 	return f.startTask("sync-all", fmt.Sprintf("批量下载缺失（%d 个聊天）", len(targets)), func(t *backgroundTask) error {
+		items := make([]TaskBatchItemDTO, len(targets))
+		for i, m := range targets {
+			items[i] = TaskBatchItemDTO{Slug: m.Slug, Name: m.Chat.Name, Status: "等待下载"}
+		}
+		t.setBatch(items)
 		t.setDownloadPlan(planTotal, planBytes, planImages, planVideos, planAudio, planFiles)
 		t.fileProgress(0, len(targets))
 		failures := 0
@@ -2032,12 +2045,15 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 				return errUserAbort
 			}
 			t.setChat(m.Chat.Name)
+			t.updateBatchItem(i, BatchItemUpdate{State: "running", Status: "下载中"})
 			t.update(i*100/len(targets), m.Chat.Name)
 			t.fileProgress(i, len(targets))
 			rep := &eventReporter{opID: "sync-all", emit: f.send}
 			rep.Phase(ctx, "sync", "同步缺失媒体", m.Chat.Name)
 			if err := f.a.smartSyncCtx(ctx, m.Slug, rep); err != nil {
+				t.updateBatchItem(i, BatchItemUpdate{State: "failed", Status: "同步失败", Error: err.Error()})
 				if errors.Is(err, errUserAbort) || errors.Is(err, context.Canceled) {
+					t.updateBatchItem(i, BatchItemUpdate{State: "stopped", Status: "已终止"})
 					return errUserAbort
 				}
 				failures++
@@ -2045,10 +2061,13 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 				continue
 			}
 			if _, err := f.a.buildWorkspaceModeWithProgressCtx(ctx, m.Slug, true, nil); err != nil {
+				t.updateBatchItem(i, BatchItemUpdate{State: "failed", Status: "网页更新失败", Error: err.Error()})
 				if ctx.Err() != nil {
 					return errUserAbort
 				}
 				failures++
+			} else {
+				t.updateBatchItem(i, BatchItemUpdate{State: "done", Status: "已完成"})
 			}
 			t.update((i+1)*100/len(targets), m.Chat.Name)
 			t.fileProgress(i+1, len(targets))

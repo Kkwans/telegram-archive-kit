@@ -328,7 +328,14 @@ func (s *SyncPlanService) finish(job syncPlanJob, result SyncPlanTargetResult, r
 	stopped := run.State == "stopping"
 	pausing := run.State == "pausing"
 	skipping := entry.State == "skipping"
-	if runErr == nil && !pausing && !skipping {
+	// A failed or interrupted transfer can already have committed its workspace.
+	if result.Slug != "" {
+		entry.Slug = result.Slug
+	}
+	if result.TaskID != "" {
+		entry.TaskID = result.TaskID
+	}
+	if runErr == nil && !pausing && !skipping && !stopped {
 		at := slices.IndexFunc(plan.Targets, func(t SyncPlanTarget) bool { return t.Peer == job.target.Peer })
 		target := &plan.Targets[at]
 		target.Cursor = max(target.Cursor, result.Cursor)

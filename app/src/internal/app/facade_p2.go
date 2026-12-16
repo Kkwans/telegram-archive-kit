@@ -335,11 +335,11 @@ func (f *Facade) StartImportOfficialBatch(root, mode string) (string, error) {
 			base := i * 100 / len(items)
 			t.setBatchItemStatus(i, "导入中")
 			t.update(base, fmt.Sprintf("正在导入 %d/%d · %s", i+1, len(items), item.Name))
-			_, importErr := f.importOfficial(item.Root, "", mode, func(meta archive.OfficialExportMeta) {
-				t.update(base+3, fmt.Sprintf("%d/%d · %s · %d 条消息 · %d 个媒体", i+1, len(items), meta.Name, meta.MessageCount, meta.MediaFiles))
+			chat, importErr := f.importOfficial(item.Root, "", mode, func(meta archive.OfficialExportMeta) {
+				t.update((i*100+3)/len(items), fmt.Sprintf("%d/%d · %s · %d 条消息 · %d 个媒体", i+1, len(items), meta.Name, meta.MessageCount, meta.MediaFiles))
 			}, func(p OperationProgress) {
 				if p.Percent > 0 {
-					pct := base + min(90, p.Percent*90/100)
+					pct := (i*100 + min(99, p.Percent)) / len(items)
 					t.update(pct, p.Stage)
 				}
 			})
@@ -348,11 +348,11 @@ func (f *Facade) StartImportOfficialBatch(root, mode string) (string, error) {
 					firstErr = importErr
 				}
 				t.setBatchItemStatus(i, "失败")
-				t.update(base+(i+1)*100/len(items), fmt.Sprintf("已跳过失败：%s", item.Name))
+				t.update((i+1)*100/len(items), fmt.Sprintf("已跳过失败：%s", item.Name))
 				continue
 			}
 			imported++
-			t.setBatchItemStatus(i, "已导入")
+			t.updateBatchItem(i, BatchItemUpdate{Slug: chat.Slug, Status: "已导入", State: "done"})
 			t.update((i+1)*100/len(items), fmt.Sprintf("已导入 %d/%d · %s", imported, len(items), item.Name))
 		}
 		if err := f.a.buildLibrary(); err != nil && firstErr == nil {

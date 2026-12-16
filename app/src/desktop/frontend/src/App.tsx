@@ -41,6 +41,7 @@ import { ChatOrganizationDialog } from "./ChatOrganizationDialog";
 import { ChatAvatar, useLocalChatAvatars } from "./ChatAvatar";
 import { Account, ChatDetailModal, Chats, Diagnostics, Home, Library, SettingsPage, type PageCtx } from "./pages";
 import { TasksPage } from "./TaskCenter";
+import { TaskChatContext } from "./TaskChatButton";
 import type { SyncPlanLocation } from "./SyncPlans";
 import { OnlineChatsPage } from "./OnlineChats";
 import { Select } from "./Select";
@@ -351,6 +352,7 @@ export default function App() {
       activeLibraryKey.current = key;
       setBoot(next);
       if (!sameLibrary) {
+        setSidebarDetailSlug("");
         setChats([]);
         setChatGroups([]);
         setOrganizerOpen(false);
@@ -1347,6 +1349,15 @@ export default function App() {
               tabRequest={proxyTabRequest} onTabRequestHandled={consumeProxyTabRequest} />}
             {page === "account" && <Account ctx={ctx} />}
             {page === "tasks" && (
+              <TaskChatContext.Provider value={(slug, id) => {
+                const chat = chats.find((row) => row.slug === slug);
+                if (!chat || (id && chat.id && chat.id !== id)) {
+                  toast("当前档案库中找不到对应聊天，正在刷新列表，请稍后重试。", true);
+                  refresh();
+                  return;
+                }
+                setSidebarDetailSlug(chat.slug);
+              }}>
               <TasksPage
                 tasks={tasks}
                 boot={boot}
@@ -1366,6 +1377,7 @@ export default function App() {
                 onDelete={(ids) => setTasks((list) => list.filter((t) => !ids.includes(t.id)))}
                 toast={toast}
               />
+              </TaskChatContext.Provider>
             )}
             {page === "settings" && <SettingsPage ctx={ctx} />}
             {page === "diagnostics" && <Diagnostics ctx={ctx} />}
