@@ -115,21 +115,8 @@
     if (text) toastTimer = setTimeout(() => notify(''), 2400);
   }
 
-  // A pair of low-resolution light maps cross-fade without retaining full-size
-  // originals. Drawing a local video frame also works with opaque file: origins
-  // because no pixel data is read back or exported.
   function illuminate(source) {
-    const canvas = $('.cn-light canvas:not(.lit)');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    canvas.width = 112;
-    canvas.height = 80;
-    try {
-      ctx.filter = 'blur(7px) saturate(1.5)';
-      ctx.drawImage(source, -12, -12, 136, 104);
-    } catch { return }
-    $('.cn-light .lit')?.classList.remove('lit');
-    canvas.classList.add('lit');
+    window.TAKMediaLight?.paint($('.cn-light'), source);
   }
   function fillThumbnail(media, width, height) {
     const tile = $('.cn-rail [aria-current="true"]');

@@ -1162,6 +1162,7 @@ func (a *App) syncLibraryUIAssets() error {
 		"index.html", "favicon.svg", "favicon.ico", "app.css", "app.js", "tak-lightbox.css", "tak-lightbox.js", "tak-prelude.js", "tak-bridge.css", "tak-bridge.js",
 		"themes.js", "theme-icons.js", "reader.css", "reader.js", "reader-chat.css", "reader-chat.js",
 		"media-source.js", "media-favorites.js", "cinema.css", "cinema.js", "reader-flow.js",
+		"media-light.js", "media-light.css",
 		"gallery.css", "gallery.js", "reader.html", "gallery.html",
 	} {
 		b, err := fs.ReadFile(static.UI, "ui/"+name)

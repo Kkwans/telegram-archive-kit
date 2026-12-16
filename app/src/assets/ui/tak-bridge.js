@@ -1,6 +1,14 @@
 (()=>{'use strict';
 const qs=(s,r=document)=>r.querySelector(s),qsa=(s,r=document)=>[...r.querySelectorAll(s)];
 const params=new URLSearchParams(location.search);
+// Previously generated standalone pages also use this bridge. The embedded
+// chat delegates the viewer and its backdrop to the parent library.
+if(params.get('embed')!=='1'&&document.currentScript?.src){
+ const style=document.createElement('link'),script=document.createElement('script');
+ style.rel='stylesheet';style.href=new URL('media-light.css',document.currentScript.src).href;
+ script.src=new URL('media-light.js',document.currentScript.src).href;
+ document.head.append(style,script);
+}
 if(params.get('embed')==='1')document.addEventListener('DOMContentLoaded',()=>document.body.classList.add('tak-embedded'));
 let rows=window.__TAK_SEARCH__||[],sel=0,filtered=[],keyboardSelection=false;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

@@ -18,6 +18,7 @@ Telegram Archive Library/            ← 数据目录，可整体备份/迁移
 │   ├── tak-bridge.css/.js           ← 聊天页搜索/日期/定位桥接层
 │   ├── tak-lightbox.css/.js         ← 经典版灯箱
 │   ├── cinema.css/.js               ← 映序和拾光的媒体查看器
+│   ├── media-light.js/.css          ← 灯箱背景取色与经典版背景样式
 │   ├── media-favorites.js           ← 读取和保存当前浏览器的收藏
 │   ├── media-source.js              ← 加载媒体索引和旧版说明
 │   ├── tak-prelude.js               ← 六种消息合并模式

@@ -136,6 +136,7 @@ func (s *Site) Close() {
 
 // Shared by multiple entry pages or by standalone message links.
 var assetRoutes = map[string]string{
+	"/assets/media-light.js": "media-light.js", "/assets/media-light.css": "media-light.css",
 	"/favicon.svg": "favicon.svg", "/favicon.ico": "favicon.ico", "/assets/theme-icons.js": "theme-icons.js",
 	"/assets/app.css": "app.css", "/assets/app.js": "app.js", "/assets/tak-lightbox.css": "tak-lightbox.css",
 	"/assets/tak-lightbox.js": "tak-lightbox.js", "/assets/tak-prelude.js": "tak-prelude.js",

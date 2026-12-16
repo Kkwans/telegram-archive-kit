@@ -78,7 +78,7 @@ func TestPublishedThemeRoutes(t *testing.T) {
 		for _, path := range []string{"/assets/cinema.js", "/assets/cinema.css", "/assets/media-source.js", "/assets/media-favorites.js"} {
 			get(t, site, path, modern, "")
 		}
-		for _, path := range []string{"/assets/app.js", "/assets/app.css", "/assets/theme-icons.js", "/assets/tak-bridge.js"} {
+		for _, path := range []string{"/assets/app.js", "/assets/app.css", "/assets/theme-icons.js", "/assets/tak-bridge.js", "/assets/media-light.js", "/assets/media-light.css"} {
 			get(t, site, path, 200, "")
 		}
 	}

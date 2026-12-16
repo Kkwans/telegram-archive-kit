@@ -20,10 +20,12 @@ function runtime(t) {
 test("the two media-first viewers load independently from the classic viewer", () => {
   const classic = asset("index.html");
   assert.match(classic, /assets\/tak-lightbox\.js/);
+  assert.match(classic, /assets\/media-light\.js/);
+  assert.match(classic, /assets\/media-light\.css/);
   assert.doesNotMatch(classic, /cinema\.js/);
   for (const name of ["reader.html", "gallery.html"]) {
     const html = asset(name);
-    for (const script of ["cinema.js", "media-favorites.js", "media-source.js"]) {
+    for (const script of ["cinema.js", "media-light.js", "media-favorites.js", "media-source.js"]) {
       assert.ok(html.includes("assets/" + script));
     }
     assert.doesNotMatch(html, /assets\/(?:app|tak-bridge|tak-lightbox)\.(?:js|css)|<iframe/);

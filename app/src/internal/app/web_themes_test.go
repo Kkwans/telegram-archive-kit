@@ -33,6 +33,7 @@ func TestSyncLibraryUIAssetsPreservesLibrary(t *testing.T) {
 		"assets/reader.css", "assets/reader.js", "assets/reader-chat.css", "assets/reader-chat.js",
 		"assets/gallery.css", "assets/gallery.js",
 		"assets/media-source.js", "assets/media-favorites.js", "assets/reader-flow.js", "assets/cinema.css", "assets/cinema.js",
+		"assets/media-light.js", "assets/media-light.css",
 	} {
 		want, err := fs.ReadFile(static.UI, "ui/"+filepath.Base(path))
 		if err != nil {
