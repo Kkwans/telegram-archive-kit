@@ -556,7 +556,7 @@ func (t *backgroundTask) updateDownload(s DownloadSnapshot) {
 	t.dto.Threads = s.Threads
 	// Keep preserved paused active rows visible across initial "正在连接 / 准备下载"
 	// frames until live download workers publish fresh active rows (or finish).
-	if len(s.Active) > 0 || s.State == "已完成" || len(t.active) == 0 {
+	if len(s.Active) > 0 || s.State == "已完成" || s.State == "正在下载" || len(t.active) == 0 {
 		t.active = append([]TaskProgress(nil), s.Active...)
 	}
 	// Each attempt has its own capture, including retries in the same pass.

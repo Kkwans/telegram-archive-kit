@@ -108,6 +108,7 @@ var dlMsgRe = regexp.MustCompile(`\):(\d+)\s+->`)
 var dlSpeedRe = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)/s`)
 var dlPercentRe = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)%`)
 var dlTransferredRe = regexp.MustCompile(`(?i)\[([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)\s+in `)
+var dlElapsedRe = regexp.MustCompile(`(?i)\bin\s+([0-9.µμhms]+)\b`)
 var dlETARe = regexp.MustCompile(`(?i)~ETA:\s*([^;\]]+)`)
 
 type progressCapture struct {
@@ -223,8 +224,14 @@ func (c *progressCapture) updateTask(clean string, keep bool) {
 		delete(c.transferred, id)
 		delete(c.percents, id)
 		elapsed := time.Since(c.taskStart[id])
-		if elapsed < time.Second {
-			elapsed = time.Second
+		if elapsed < time.Millisecond {
+			// A lone completion line doesn't provide a usable start time.
+			elapsed = 0
+		}
+		if match := dlElapsedRe.FindStringSubmatch(clean); len(match) == 2 {
+			if measured, err := time.ParseDuration(match[1]); err == nil && measured > 0 {
+				elapsed = max(time.Millisecond, measured)
+			}
 		}
 		c.completed = append(c.completed, taskView{ID: id, Done: true, Elapsed: formatDuration(elapsed), Name: "", Transferred: humanBytes(c.doneBytes[id]), Percent: "完成"})
 		c.completedElapsed[id] = elapsed
@@ -489,9 +496,14 @@ func (c *progressCapture) taskProgress(plan downloadPlan, now time.Time) (active
 		if kind == "" {
 			kind = archive.MediaKind(name)
 		}
+		elapsed := c.completedElapsed[v.ID]
+		var avg float64
+		if elapsed > 0 && c.doneBytes[v.ID] > 0 {
+			avg = float64(c.doneBytes[v.ID]) / elapsed.Seconds()
+		}
 		completed = append(completed, TaskProgress{
 			ID: v.ID, Name: name, Kind: kind, Done: true, Percent: 100,
-			Expected: plan.IDs[v.ID], Transferred: c.doneBytes[v.ID], ElapsedMs: c.completedElapsed[v.ID].Milliseconds(),
+			Expected: plan.IDs[v.ID], Transferred: c.doneBytes[v.ID], ElapsedMs: elapsed.Milliseconds(), Speed: avg,
 		})
 	}
 	return

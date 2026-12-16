@@ -76,6 +76,7 @@ type eventReporter struct {
 	lastTick  time.Time
 	lastSent  time.Time
 	lastState string
+	lastDone  int
 	peak      float64
 }
 
@@ -99,6 +100,7 @@ func (r *eventReporter) BeginDownload(parent context.Context, meta downloadMeta)
 	r.baseBytes = 0
 	r.active = 0
 	r.lastTick = time.Time{}
+	r.lastDone = -1
 	r.peak = 0
 	r.mu.Unlock()
 	return ctx, r, cancel
@@ -136,9 +138,11 @@ func (r *eventReporter) Render(s DownloadSnapshot) {
 	s.UpdatedAt = now.UnixMilli()
 	stateChanged := s.State != r.lastState
 	r.lastState = s.State
-	throttled := now.Sub(r.lastSent) < 220*time.Millisecond && !stateChanged
+	newCompletions := len(s.Completed) > 0 && r.lastDone != s.Done
+	throttled := now.Sub(r.lastSent) < 220*time.Millisecond && !stateChanged && !newCompletions
 	if !throttled {
 		r.lastSent = now
+		r.lastDone = s.Done
 	}
 	r.mu.Unlock()
 

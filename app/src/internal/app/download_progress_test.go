@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+func TestSmallFileCompletionKeepsReportedMilliseconds(t *testing.T) {
+	c := newProgressCapture(nil)
+	_, _ = c.Write([]byte("Chat(1):7 -> photo.jpg done! [128 KB in 125ms]\n"))
+	_, completed := c.taskProgress(downloadPlan{}, time.Now())
+	if len(completed) != 1 || completed[0].ElapsedMs != 125 || completed[0].Speed != 1024*1024 {
+		t.Fatalf("completion should use the measured transfer duration: %+v", completed)
+	}
+}
+
 func TestDownloadPercentUsesBytes(t *testing.T) {
 	plan := downloadPlan{Total: 4, KnownCount: 4, KnownBytes: 1000}
 	s := newDownloadSnapshot("chat", 1, plan, 1, 250, 10, 20*time.Second, nil, "正在下载", "", 0, 4, 4)

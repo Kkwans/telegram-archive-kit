@@ -16,8 +16,37 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 
+	takapp "telegramarchivekit/internal/app"
 	"telegramarchivekit/internal/archive"
 )
+
+func TestShortTransfersKeepSubTickSpeedAndAllCompletions(t *testing.T) {
+	var snapshot takapp.NativeDownloadProgress
+	tracker := newNativeProgressTracker(t.TempDir(), 42, nil, func(p takapp.NativeDownloadProgress) { snapshot = p })
+	tracker.StartFile(1, "small.jpg", "image", 65536, 32768)
+	start := time.Now().Add(-50 * time.Millisecond)
+	tracker.active[1].startedAt = start
+	tracker.active[1].samples[0].at = start
+	tracker.AddBytes(1, 32768)
+	tracker.Emit("正在下载", "")
+	if len(snapshot.Active) != 1 || snapshot.Active[0].Speed <= 0 {
+		t.Fatalf("no rate after the only data block: %+v", snapshot.Active)
+	}
+	tracker.FinishFile(1, 65536)
+	for i := 2; i <= 80; i++ {
+		tracker.StartFile(i, "small.jpg", "image", 4096, 0)
+		tracker.AddBytes(i, 4096)
+		tracker.FinishFile(i, 4096)
+	}
+	tracker.Emit("已完成", "")
+	if len(snapshot.Completed) != 80 || len(snapshot.Active) != 0 || snapshot.DoneDelta != 80 {
+		t.Fatalf("burst lost: %d completed, %d active", len(snapshot.Completed), len(snapshot.Active))
+	}
+	first := snapshot.Completed[79]
+	if first.ID != "1" || first.Percent != 100 || first.ElapsedMs <= 0 || first.Speed <= 0 || first.Speed > 32768/0.05 {
+		t.Fatalf("invalid resumed file metrics: %+v", first)
+	}
+}
 
 type stubCloseInvoker struct {
 	label  string

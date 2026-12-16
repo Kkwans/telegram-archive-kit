@@ -497,6 +497,17 @@ func TestConcurrentTaskSavesKeepLatestRawSnapshot(t *testing.T) {
 	}
 }
 
+func TestQuickFileLeavesActiveListBeforeNextTick(t *testing.T) {
+	task := &backgroundTask{dto: TaskDTO{State: "running"}}
+	r := &eventReporter{emit: func(_ string, data any) { task.updateDownload(data.(DownloadSnapshot)) }}
+	r.Render(DownloadSnapshot{State: "正在下载", Active: []TaskProgress{{ID: "7", Name: "photo.jpg"}}})
+	r.Render(DownloadSnapshot{State: "正在下载", Done: 1, Completed: []TaskProgress{{ID: "7", Name: "photo.jpg", Percent: 100, Done: true, Speed: 5000000, ElapsedMs: 42}}})
+	got := task.detail()
+	if len(got.Active) != 0 || len(got.Completed) != 1 || got.Completed[0].Speed != 5000000 {
+		t.Fatalf("stale active or missing completion: %+v", got)
+	}
+}
+
 func TestCompletedRecordsSurviveSamePassAndEmptyFrames(t *testing.T) {
 	task := &backgroundTask{dto: TaskDTO{State: "running"}}
 	task.updateDownload(DownloadSnapshot{Pass: 1, Completed: []TaskProgress{{ID: "1", Name: "one", Done: true}}})

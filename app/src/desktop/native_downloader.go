@@ -724,6 +724,7 @@ type activeFileState struct {
 
 type nativeProgressTracker struct {
 	mu             sync.Mutex
+	emitMu         sync.Mutex
 	report         func(takapp.NativeDownloadProgress)
 	doneFiles      int
 	completedBytes int64
@@ -826,12 +827,9 @@ func (t *nativeProgressTracker) FinishFile(msgID int, finalBytes int64) {
 			Transferred: finalBytes,
 			Expected:    max(finalBytes, st.expected),
 			Speed:       speed,
-			ElapsedMs:   elapsed.Milliseconds(),
+			ElapsedMs:   max(1, elapsed.Milliseconds()),
 			Done:        true,
 		}}, t.completed...)
-		if len(t.completed) > 50 {
-			t.completed = t.completed[:50]
-		}
 	}
 	t.mu.Unlock()
 }
@@ -857,6 +855,8 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 	if t.report == nil {
 		return
 	}
+	t.emitMu.Lock()
+	defer t.emitMu.Unlock()
 	now := time.Now()
 	netNow := t.netBytes.Load()
 
@@ -874,7 +874,7 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 	if len(t.globalSamples) >= 2 {
 		first := t.globalSamples[0]
 		last := t.globalSamples[len(t.globalSamples)-1]
-		if dt := last.at.Sub(first.at).Seconds(); dt >= 0.2 {
+		if dt := last.at.Sub(first.at).Seconds(); dt > 0 && (dt >= 0.2 || t.doneFiles > 0) {
 			speedNow = float64(last.bytes-first.bytes) / dt
 			if speedNow < 0 {
 				speedNow = 0
@@ -916,7 +916,7 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 			// Use real elapsed span up to now so a quiet file decays smoothly
 			// instead of freezing at an old burst value.
 			dt := now.Sub(first.at).Seconds()
-			if dt >= 0.25 && now.Sub(last.at) <= 4500*time.Millisecond {
+			if dt > 0 && now.Sub(last.at) <= 4500*time.Millisecond {
 				fileSpeed = float64(last.bytes-first.bytes) / dt
 				if fileSpeed < 0 {
 					fileSpeed = 0
@@ -946,6 +946,11 @@ func (t *nativeProgressTracker) Emit(state, overrideDetail string) {
 
 	completedCopy := make([]takapp.TaskProgress, len(t.completed))
 	copy(completedCopy, t.completed)
+	// A burst of small files can finish between two ticks. Trim only after
+	// handing the whole burst to the task's persistent completion history.
+	if len(t.completed) > 50 {
+		t.completed = t.completed[:50:50]
+	}
 	doneFiles := t.doneFiles
 	detail := t.detail
 	if detail == "" {
@@ -1247,13 +1252,17 @@ func (d *nativeDownloader) Download(ctx context.Context, req takapp.NativeDownlo
 		wg.Wait()
 		close(tickStop)
 		<-tickDone
-
-		if runCtx.Err() != nil {
-			return context.Canceled
-		}
+		// Flush the last sub-tick completions on every exit path, including
+		// partial failure and cancellation. Don't claim unfinished work succeeded.
 		feedErrMu.Lock()
 		fErr := feedErr
 		feedErrMu.Unlock()
+		if runCtx.Err() != nil || len(failedIDs) > 0 || fErr != nil {
+			tracker.Emit("正在收尾", "正在保留已完成的文件")
+		}
+		if runCtx.Err() != nil {
+			return context.Canceled
+		}
 		if len(failedIDs) > 0 {
 			return &takapp.PartialMediaError{
 				Count: len(failedIDs),
