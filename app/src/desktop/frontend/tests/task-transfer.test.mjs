@@ -60,7 +60,7 @@ test("task rows preserve small-file feedback and classify unrounded speeds at al
     assert.equal(document.querySelectorAll(".transfer-list:not(.is-recent) .transfer-row").length,0);
     const rows = [...document.querySelectorAll(".is-recent .transfer-row")];
     assert.deepEqual(rows.map(r=>r.querySelector(".speed-reading").dataset.tip.split(" · ")[0]),["飞速","很快","较快","普通","较慢"]);
-    assert.match(rows[0].textContent,/100%/);
+    for (const row of rows) assert.equal(row.querySelector(".transfer-name").textContent,file.name);
     assert.match(rows[0].textContent,/50 ms/);
     assert.equal(document.querySelectorAll(".task-facts-copy").length,1);
     assert.match(document.querySelector(".facts-timeline").textContent,/预计剩余估算中/);

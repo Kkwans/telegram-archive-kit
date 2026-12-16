@@ -373,14 +373,12 @@ function TransferRows({files, recent = false, paused = false}: { files: TaskRow[
       const known = file.percent >= 0 && Number.isFinite(file.percent);
       const percent = known ? Math.min(100, Math.floor(file.percent * 10) / 10) : undefined;
       const actual = file.transferred > 0 ? file.transferred : file.expected;
-      const instant = file.elapsedMs > 0 && file.elapsedMs < 1000;
-      const elapsed = instant ? `${file.elapsedMs} ms` : file.elapsedMs > 0 ? fmtDuration(file.elapsedMs) : "未记录";
+      const elapsed = file.elapsedMs > 0 && file.elapsedMs < 1000 ? `${file.elapsedMs} ms` : file.elapsedMs > 0 ? fmtDuration(file.elapsedMs) : "未记录";
       const starting = !recent && !paused && !stalled && !file.transferred && !file.speed && !percent;
       return <div role="row" key={file.id ? `${file.id}-${file.name}` : `${file.name}-${index}`} className={`transfer-row ${stalled ? "is-stalled" : ""}`}>
         <div role="cell" className="transfer-name">
           <span className={`transfer-icon ${kind}`} data-tip={fileKindLabel(file.kind)}><Icon size={17} aria-label={fileKindLabel(file.kind)} /></span>
           <b data-tip={file.name}>{file.name || "未命名文件"}</b>
-          {recent && instant && <span className="transfer-instant" data-tip={`${elapsed} 内下载完成`}><Check size={12} />100%</span>}
         </div>
         <div role="cell" className="transfer-size">
           {recent ? <b>{actual > 0 ? bytes(actual) : "未知"}</b> :
