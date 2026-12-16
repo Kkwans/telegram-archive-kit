@@ -208,7 +208,7 @@ func installLatestMihomoCore(ctx context.Context, rawProxy string) (string, stri
 	if err != nil {
 		return "", "", err
 	}
-	req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+	req.Header.Set("User-Agent", proxyUserAgent)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -257,7 +257,7 @@ func installLatestMihomoCore(ctx context.Context, rawProxy string) (string, stri
 		wantSHA = strings.TrimSpace(assetDigest[7:])
 	} else if sumsURL != "" {
 		if sreq, err := http.NewRequestWithContext(ctx, http.MethodGet, sumsURL, nil); err == nil {
-			sreq.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+			sreq.Header.Set("User-Agent", proxyUserAgent)
 			if sresp, err := client.Do(sreq); err == nil {
 				body, _ := io.ReadAll(io.LimitReader(sresp.Body, 512*1024))
 				sresp.Body.Close()
@@ -284,7 +284,7 @@ func installLatestMihomoCore(ctx context.Context, rawProxy string) (string, stri
 		tmp.Close()
 		return "", "", err
 	}
-	dreq.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+	dreq.Header.Set("User-Agent", proxyUserAgent)
 	dresp, err := client.Do(dreq)
 	if err != nil {
 		tmp.Close()

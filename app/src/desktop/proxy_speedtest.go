@@ -454,7 +454,7 @@ func downloadOneChunk(
 			lastErr = err
 			continue
 		}
-		req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+		req.Header.Set("User-Agent", proxyUserAgent)
 		req.Header.Set("Cache-Control", "no-cache")
 		resp, err := client.Do(req)
 		if err != nil {
@@ -571,7 +571,7 @@ func runUploadPhase(ctx context.Context, client *http.Client, targetBytes int64,
 				}
 				req.ContentLength = want
 				req.Header.Set("Content-Type", "application/octet-stream")
-				req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+				req.Header.Set("User-Agent", proxyUserAgent)
 				resp, err := client.Do(req)
 				if err != nil {
 					if ulCtx.Err() != nil {

@@ -100,6 +100,7 @@ def package_zip(outputs: list[pathlib.Path]) -> pathlib.Path:
         root / "CHANGELOG.md",
         root / "LICENSE",
         *sorted((root / "docs").glob("*.md")),
+        *sorted(p for p in (root / "docs" / "images").glob("*") if p.suffix.lower() in {".png", ".jpg", ".webp"}),
     ]
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for out in outputs:
@@ -108,7 +109,10 @@ def package_zip(outputs: list[pathlib.Path]) -> pathlib.Path:
             if doc.exists():
                 z.write(doc, doc.relative_to(root).as_posix())
     digest = hashlib.sha256(zpath.read_bytes()).hexdigest()
+    checksum = zpath.with_suffix(".zip.sha256")
+    checksum.write_text(f"{digest}  {zpath.name}\n", encoding="ascii")
     print(f"ZIP: {zpath}")
+    print(f"Checksum: {checksum}")
     print(f"SHA-256: {digest}")
     return zpath
 

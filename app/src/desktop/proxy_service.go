@@ -19,8 +19,11 @@ import (
 	"sync"
 	"time"
 
+	"telegramarchivekit/internal/model"
 	"telegramarchivekit/internal/platform"
 )
+
+const proxyUserAgent = "TelegramArchiveKit/" + model.Version
 
 type ProxyProfile struct {
 	ID               string                 `json:"id"`
@@ -1000,7 +1003,7 @@ func (s *ProxyService) CheckEgress(ctx context.Context) ProxyEgressDTO {
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+		req.Header.Set("User-Agent", proxyUserAgent)
 		resp, err := client.Do(req)
 		if err != nil {
 			lastErr = err
@@ -1104,7 +1107,7 @@ func resolveProxyIPv4(ctx context.Context, proxyURL string) string {
 			cancel()
 			continue
 		}
-		req.Header.Set("User-Agent", "TelegramArchiveKit/5.0.0")
+		req.Header.Set("User-Agent", proxyUserAgent)
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()
