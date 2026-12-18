@@ -163,11 +163,11 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	} else {
 		result.Slug, _ = a.planWorkspace(Chat{ID: input.ChatID, Type: input.ChatType})
 	}
+	task.setWorkspace(result.Slug, Chat{ID: input.ChatID, Type: input.ChatType})
 	if result.Slug == "" {
 		task.setPhase("downloading", 100, "准备完成，无新增消息")
 		return result, committed(result)
 	}
-	task.setSlug(result.Slug)
 	// This defer runs before the done event, including on skip, stop, scan
 	// failure or checkpoint failure. Never advance checkpoints from a rebuild.
 	needsWeb := input.Source != "" || input.Rebuild

@@ -347,7 +347,7 @@ func (f *Facade) StartImportOfficialBatch(root, mode string) (string, error) {
 				continue
 			}
 			imported++
-			t.updateBatchItem(i, BatchItemUpdate{Slug: chat.Slug, Status: "已导入", State: "done"})
+			t.updateBatchItem(i, BatchItemUpdate{Slug: chat.Slug, ChatID:chat.ID, ChatType:chat.Type, Status: "已导入", State: "done"})
 			t.update((i+1)*100/len(items), fmt.Sprintf("已导入 %d/%d · %s", imported, len(items), item.Name))
 		}
 		if err := f.a.buildLibrary(); err != nil && firstErr == nil {

@@ -562,7 +562,7 @@ func (f *Facade) StartOneClick(slug string) (string, error) {
 	} else {
 		task = f.createTask("sync", "下载聊天："+meta.Chat.Name, meta.Chat.Name)
 	}
-	task.setSlug(slug)
+	task.setWorkspace(slug,meta.Chat)
 	task.setTransferConfig(f.a.Settings)
 	task.setInfo(meta.Chat.ID, "", "", "", 0, 0)
 	task.setPhase("preparing", 0, "正在核对本地媒体…")

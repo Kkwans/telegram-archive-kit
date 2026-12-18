@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"telegramarchivekit/internal/archive"
+	"telegramarchivekit/internal/platform"
 )
 
 // ErrBatchPartial marks a finished batch with some chats that still have
@@ -23,6 +24,8 @@ var ErrBatchPartial = errors.New("批量更新部分完成")
 // TaskBatchItemDTO is one chat in a multi-chat task.
 type TaskBatchItemDTO struct {
 	Name       string  `json:"name"`
+	ChatID     string  `json:"chatId,omitempty"`
+	ChatType   string  `json:"chatType,omitempty"`
 	OnlineName string  `json:"onlineName,omitempty"`
 	Slug       string  `json:"slug,omitempty"`
 	Peer       string  `json:"peer,omitempty"`
@@ -51,6 +54,8 @@ type TaskBatchItemDTO struct {
 // when Progress is set, so a status-only update cannot erase a running bar.
 type BatchItemUpdate struct {
 	Status     string
+	ChatID     string
+	ChatType   string
 	Slug       string
 	TaskID     string
 	State      string
@@ -77,6 +82,7 @@ type TaskDTO struct {
 	Title               string             `json:"title"`
 	Chat                string             `json:"chat,omitempty"`
 	ChatID              string             `json:"chatId,omitempty"`
+	ChatType            string             `json:"chatType,omitempty"`
 	Slug                string             `json:"slug,omitempty"`
 	Mode                string             `json:"mode,omitempty"`
 	Source              string             `json:"source,omitempty"`
@@ -203,6 +209,14 @@ func (t *backgroundTask) setSlug(slug string) {
 	t.mu.Unlock()
 }
 
+// Publish the workspace and its Telegram identity as one snapshot. A
+// directory can be renamed, while different peer types can share an ID.
+func (t *backgroundTask) setWorkspace(slug string, chat Chat) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.dto.Slug, t.dto.ChatID, t.dto.ChatType = slug, chat.ID, chat.Type
+}
+
 // setInfo fills the type-specific detail fields. Only non-zero values replace
 // existing data so callers can update one aspect at a time.
 func (t *backgroundTask) setInfo(chatID, mode, source, target string, messages, media int) {
@@ -260,6 +274,12 @@ func (t *backgroundTask) updateBatchItem(index int, u BatchItemUpdate) {
 		return
 	}
 	item := &t.dto.Batch[index]
+	if u.ChatID != "" {
+		item.ChatID = u.ChatID
+	}
+	if u.ChatType != "" {
+		item.ChatType = u.ChatType
+	}
 	if u.Slug != "" {
 		item.Slug = u.Slug
 	}
@@ -1581,7 +1601,7 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 		if sameLibrary && d.Kind != "sync" && d.Kind != "sync-all" && d.Kind != "sync-plan" && len(d.Batch) == 0 &&
 			(d.ChatID == "" || d.Messages == 0 || d.Media == 0 || d.Images+d.Videos+d.Audio+d.Files == 0 ||
 				(d.TotalBytes == 0 && (d.Kind == "import-official" || d.Kind == "export"))) {
-			if meta, ok := f.a.workspaceMetaForTask(d.Slug, d.Chat); ok && (d.ChatID == "" || d.ChatID == meta.Chat.ID) {
+			if meta, ok := f.a.workspaceMetaForTask(d.Slug, d.ChatID, d.ChatType); ok && (d.ChatID == "" || d.ChatID == meta.Chat.ID) && CompatibleChatTypes(d.ChatType, meta.Chat.Type) {
 				if d.Slug == "" {
 					d.Slug = meta.Slug
 				}
@@ -1590,6 +1610,9 @@ func (f *Facade) TaskDetail(id string) (TaskDetailDTO, error) {
 				}
 				if d.ChatID == "" {
 					d.ChatID = meta.Chat.ID
+				}
+				if d.ChatType == "" {
+					d.ChatType = meta.Chat.Type
 				}
 				if d.Messages == 0 {
 					d.Messages = meta.MessageCount
@@ -1745,13 +1768,26 @@ func (f *Facade) saveTasks() {
 		return
 	}
 	tasks := f.taskDetails()
-	b, err := json.MarshalIndent(tasks, "", "  ")
-	if err != nil {
+	writeTaskHistory(path, tasks)
+}
+
+// Keep an independent, compact copy of task identities and states. It
+// deliberately omits the large speed samples and per-file history.
+func writeTaskHistory(path string, tasks []TaskDetailDTO) {
+	b, err := json.Marshal(tasks)
+	if err != nil || platform.AtomicWriteFile(path, b, 0600) != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if os.WriteFile(tmp, b, 0644) == nil {
-		_ = os.Rename(tmp, path)
+	summary := make([]TaskDTO, len(tasks))
+	for i := range tasks {
+		summary[i] = tasks[i].TaskDTO
+		summary[i].RecordsComplete = false
+	}
+	if data, err := json.Marshal(summary); err == nil {
+		if err := platform.AtomicWriteFile(path+".bak", data, 0600); err != nil {
+			// A stale backup must not resurrect intentionally cleared records.
+			_ = os.Remove(path + ".bak")
+		}
 	}
 }
 
@@ -1762,8 +1798,12 @@ func (f *Facade) loadTasks() {
 		return
 	}
 	var stored []TaskDetailDTO
-	if json.Unmarshal(b, &stored) != nil {
-		return
+	if json.Unmarshal(b, &stored) != nil || stored == nil {
+		backup, readErr := os.ReadFile(path + ".bak")
+		stored = nil
+		if readErr != nil || json.Unmarshal(backup, &stored) != nil || stored == nil {
+			return
+		}
 	}
 	f.taskMu.Lock()
 	seenPaused := map[string]bool{}
@@ -1829,7 +1869,7 @@ func (f *Facade) StartImportJSON(paths []string) (string, error) {
 				continue
 			}
 			if len(paths) == 1 {
-				t.setSlug(meta.Slug)
+				t.setWorkspace(meta.Slug, meta.Chat)
 				t.setChat(meta.Chat.Name)
 				t.setInfo(meta.Chat.ID, "", "", "", meta.MessageCount, meta.MediaCount)
 			}
@@ -1854,8 +1894,8 @@ func (f *Facade) StartImportOfficial(folder, slug, mode string) (string, error) 
 			t.setChat(name)
 		}
 		if slug != "" {
-			t.setSlug(slug)
 			if meta, err := f.a.readWorkspaceMeta(slug); err == nil {
+				t.setWorkspace(slug, meta.Chat)
 				t.setChat(meta.Chat.Name)
 				t.setInfo(meta.Chat.ID, mode, folder, "", meta.MessageCount, meta.MediaCount)
 			}
@@ -1892,7 +1932,7 @@ func (f *Facade) StartImportOfficial(folder, slug, mode string) (string, error) 
 			return err
 		}
 		t.setChat(chat.Name)
-		t.setSlug(chat.Slug)
+		t.setWorkspace(chat.Slug, Chat{ID: chat.ID, Type: chat.Type})
 		t.setInfo(chat.ID, mode, folder, "", chat.Messages, chat.Media)
 		if img, vid, aud, fl := f.a.workspaceReportStats(chat.Slug); img+vid+aud+fl > 0 {
 			t.setMediaStats(img, vid, aud, fl)
@@ -1922,23 +1962,23 @@ func (a *App) workspaceReportStats(slug string) (images, videos, audio, files in
 	return report.Stats.Images, report.Stats.Videos, report.Stats.Audio, report.Stats.Files
 }
 
-func (a *App) workspaceMetaForTask(slug, chat string) (WorkspaceMeta, bool) {
+func (a *App) workspaceMetaForTask(slug, id, kind string) (WorkspaceMeta, bool) {
 	if slug != "" {
 		meta, err := a.readWorkspaceMeta(slug)
 		return meta, err == nil
 	}
-	name := strings.TrimSpace(chat)
-	if name == "" {
+	if id == "" {
 		return WorkspaceMeta{}, false
 	}
 	var match WorkspaceMeta
 	for _, meta := range a.listWorkspaces() {
-		if strings.EqualFold(strings.TrimSpace(meta.Chat.Name), name) {
-			if match.Slug != "" {
-				return WorkspaceMeta{}, false
-			}
-			match = meta
+		if meta.Chat.ID != id || !CompatibleChatTypes(kind, meta.Chat.Type) {
+			continue
 		}
+		if match.Slug != "" {
+			return WorkspaceMeta{}, false
+		}
+		match = meta
 	}
 	return match, match.Slug != ""
 }
@@ -1968,18 +2008,18 @@ func (a *App) workspaceSize(slug string) int64 {
 func (f *Facade) StartExportChat(slug, dstRoot string) (string, error) {
 	return f.startTask("export", "导出聊天："+slug, func(t *backgroundTask) error {
 		name := slug
-		chatID := ""
+		var target Chat
 		messages, media := 0, 0
 		if meta, err := f.a.readWorkspaceMeta(slug); err == nil {
 			name = meta.Chat.Name
-			chatID = meta.Chat.ID
+			target = meta.Chat
 			messages = meta.MessageCount
 			media = meta.MediaCount
 		}
 		t.setChat(name)
-		t.setSlug(slug)
+		t.setWorkspace(slug, target)
 		t.setTitle("导出聊天：" + name)
-		t.setInfo(chatID, "", f.a.Settings.LibraryRoot, dstRoot, messages, media)
+		t.setInfo(target.ID, "", f.a.Settings.LibraryRoot, dstRoot, messages, media)
 		if img, vid, aud, fl := f.a.workspaceReportStats(slug); img+vid+aud+fl > 0 {
 			t.setMediaStats(img, vid, aud, fl)
 		}
@@ -2007,18 +2047,18 @@ func (f *Facade) StartRefreshWeb(slug string) (string, error) {
 			return err
 		}
 		name := slug
-		chatID := ""
+		var target Chat
 		messages, media := 0, 0
 		if meta, err := f.a.readWorkspaceMeta(slug); err == nil {
 			name = meta.Chat.Name
-			chatID = meta.Chat.ID
+			target = meta.Chat
 			messages = meta.MessageCount
 			media = meta.MediaCount
 		}
 		t.setChat(name)
-		t.setSlug(slug)
+		t.setWorkspace(slug, target)
 		t.setTitle("重建网页：" + name)
-		t.setInfo(chatID, "", f.a.workspaceDir(slug), "", messages, media)
+		t.setInfo(target.ID, "", f.a.workspaceDir(slug), "", messages, media)
 		if img, vid, aud, fl := f.a.workspaceReportStats(slug); img+vid+aud+fl > 0 {
 			t.setMediaStats(img, vid, aud, fl)
 		}
@@ -2149,7 +2189,7 @@ func (f *Facade) StartSyncAllMissing() (string, error) {
 	var planTotal int
 	items := make([]TaskBatchItemDTO, len(targets))
 	for i, m := range targets {
-		items[i] = TaskBatchItemDTO{Slug: m.Slug, Name: m.Chat.Name, Status: "等待下载"}
+		items[i] = TaskBatchItemDTO{Slug: m.Slug, Name: m.Chat.Name, ChatID: m.Chat.ID, ChatType: m.Chat.Type, Status: "等待下载"}
 		if plan, _, err := a.estimateMissingPlan(m.Slug); err == nil {
 			items[i].TotalMedia, items[i].TotalBytes = plan.Total, plan.KnownBytes
 			planImages += plan.Images

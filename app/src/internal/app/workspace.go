@@ -167,12 +167,7 @@ func (a *App) rewriteTaskSlugs(renamed map[string]string) {
 	if !changed {
 		return
 	}
-	if out, err := json.MarshalIndent(tasks, "", "  "); err == nil {
-		tmp := path + ".tmp"
-		if os.WriteFile(tmp, out, 0644) == nil {
-			_ = os.Rename(tmp, path)
-		}
-	}
+	writeTaskHistory(path, tasks)
 }
 
 func (a *App) loadSettings() error {

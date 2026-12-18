@@ -44,6 +44,28 @@ func TestPlannedMessagesOnlyAndScopedMissingMedia(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "chats", result.Slug, "messages.html")); err != nil {
 		t.Fatal(err)
 	}
+	// The complete task, persisted task and current library must agree even
+	// when the task list predates the creation of this workspace.
+	loaded := &Facade{a: f.a}
+	loaded.loadTasks()
+	for _, client := range []*Facade{f, loaded} {
+		tasks := client.Tasks()
+		if len(tasks) != 1 || tasks[0].State != "done" {
+			t.Fatalf("missing completed task: %+v", tasks)
+		}
+		detail, err := client.TaskDetail(tasks[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		library, err := client.LibraryChats()
+		if err != nil || len(library.Chats) != 1 {
+			t.Fatalf("archive missing after web finalization: %v", err)
+		}
+		row := library.Chats[0]
+		if detail.Slug != row.Slug || detail.ChatID != row.ID || detail.ChatType != row.Type || detail.LibraryKey != library.LibraryKey || row.Pages == 0 {
+			t.Fatalf("task no longer points to the published chat: %#v vs %#v", detail.TaskDTO, row)
+		}
+	}
 	count, missing, err := f.a.generateMissingWithin(result.Slug, map[string]bool{"13": true})
 	if err != nil || count != 1 {
 		t.Fatalf("missing media scope = %d, %v", count, err)
