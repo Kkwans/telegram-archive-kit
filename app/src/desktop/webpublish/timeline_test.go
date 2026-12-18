@@ -55,7 +55,7 @@ func TestReaderTimelinePublishesOnlyDisplayFields(t *testing.T) {
 	fixtureFile(t, filepath.Join(ws, "thumbs", "preview.jpg"), []byte("preview"))
 	writeArchive(t, filepath.Join(library, "chats", "hidden"), "隐藏", "private-hidden", nil)
 	fixtureJSON(t, filepath.Join(library, "library.json"), model.LibraryManifest{Chats: []model.LibraryChat{
-		{Slug: "one", ID: "1", Name: "公开", DataScript: "chats/one/data/archive-data.js"},
+		{Slug: "one", ID: "private-chat-id", Name: "公开", DataScript: "chats/one/data/archive-data.js"},
 		{Slug: "hidden", ID: "2", Name: "隐藏", DataScript: "chats/hidden/data/archive-data.js"},
 	}})
 	catalog, err := ReadCatalog(context.Background(), library)
@@ -64,7 +64,7 @@ func TestReaderTimelinePublishesOnlyDisplayFields(t *testing.T) {
 	}
 	site := NewSite(library)
 	defer site.Close()
-	scope := Scope{Chats: []Selection{{"one", "1"}}}
+	scope := Scope{Chats: []Selection{{"one", "private-chat-id"}}}
 	const route = "/chats/one/data/timeline.js"
 	site.Publish(catalog, scope, "classic", "gallery")
 	get(t, site, route, 404, "")

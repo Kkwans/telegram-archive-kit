@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"telegramarchivekit/internal/app"
 )
 
 type Config struct {
@@ -33,8 +35,33 @@ type Config struct {
 
 type savedConfig struct {
 	Config
-	Library string `json:"library"`
-	Resume  bool   `json:"resume"`
+	Library   string `json:"library"`
+	LibraryID string `json:"libraryId,omitempty"`
+	Resume    bool   `json:"resume"`
+}
+
+// Older deployments saved only the path. A managed library may already
+// have a trusted identity in the desktop configuration, even when offline.
+func desktopIdentity(dir, root string) string {
+	if root == "" {
+		return ""
+	}
+	var selected struct {
+		Root string `json:"library_root"`
+		ID   string `json:"expected_library_id"`
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil && json.Unmarshal(data, &selected) == nil && sameRoot(selected.Root, root) {
+		return selected.ID
+	}
+	return ""
+}
+
+func matchesLibrary(root, expected string) bool {
+	if expected == "" {
+		return true
+	}
+	actual, err := app.ReadLibraryID(root)
+	return err == nil && actual == expected
 }
 
 type Adapter struct {
@@ -117,6 +144,9 @@ func NewManager(dir string, current func() string, discover func(context.Context
 	m := &Manager{path: filepath.Join(dir, "web-publication.json"), current: current, discover: discover, startup: startup,
 		ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), listeners: make(map[string]listener)}
 	m.saved = readConfig(m.path)
+	if m.saved.LibraryID == "" && m.saved.Resume {
+		m.saved.LibraryID = desktopIdentity(dir, m.saved.Library)
+	}
 	go m.run()
 	return m
 }
@@ -282,12 +312,25 @@ func (m *Manager) save(cfg Config, start, prepare bool) error {
 	if running && (previous.RestartOnFailure != cfg.RestartOnFailure || previous.RestartLimit != cfg.RestartLimit) {
 		return errors.New("请先停止部署，再修改故障重启设置")
 	}
+	identity := desktopIdentity(filepath.Dir(m.path), root)
+	if running && previous.LibraryID != "" {
+		identity = previous.LibraryID
+	}
+	if identity != "" {
+		if !matchesLibrary(root, identity) {
+			return errors.New("档案库身份不符或暂不可读，请核对挂载后重试")
+		}
+	} else if id, err := app.ReadLibraryID(root); err == nil {
+		identity = id
+	} else if !os.IsNotExist(err) {
+		return errors.New("无法核对档案库身份，请检查目录与读取权限")
+	}
 	if cfg.Auto || cfg.Auto != previous.Auto {
 		if err := m.startup(cfg.Auto); err != nil {
 			return fmt.Errorf("无法更新 Windows 登录启动项：%w", err)
 		}
 	}
-	next := savedConfig{Config: cfg, Library: root, Resume: running || start}
+	next := savedConfig{Config: cfg, Library: root, LibraryID: identity, Resume: running || start}
 	if err := writeConfig(m.path, next); err != nil {
 		if cfg.Auto != previous.Auto {
 			_ = m.startup(previous.Auto)
@@ -296,6 +339,10 @@ func (m *Manager) save(cfg Config, start, prepare bool) error {
 	}
 	m.mu.Lock()
 	m.saved, m.requested = next, next.Resume && !prepare
+	if m.site != nil && m.site.libraryID != identity {
+		m.closeSite()
+		m.endpoints = nil
+	}
 	if m.site != nil {
 		m.published = m.site.Publish(m.catalog, cfg.Scope, cfg.Themes...)
 		if m.published > 0 {
@@ -411,6 +458,10 @@ func (m *Manager) refresh() {
 	m.mu.Lock()
 	m.network = network
 	m.networkReady = true
+	expected := m.saved.LibraryID
+	if !m.requested || !sameRoot(root, m.saved.Library) {
+		expected = ""
+	}
 	if m.requested && m.site != nil && sameRoot(root, m.saved.Library) {
 		m.reconcile()
 	}
@@ -420,6 +471,8 @@ func (m *Manager) refresh() {
 	var err error
 	if root == "" {
 		err = errors.New("未打开档案库")
+	} else if !matchesLibrary(root, expected) {
+		err = app.ErrLibraryIdentity
 	} else {
 		catalog, err = readCatalog(m.ctx, root, previous)
 	}
@@ -429,6 +482,19 @@ func (m *Manager) refresh() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || current != root {
+		return
+	}
+	if m.requested && sameRoot(root, m.saved.Library) && expected != m.saved.LibraryID {
+		m.signal()
+		return
+	}
+	if errors.Is(err, app.ErrLibraryIdentity) {
+		m.closeSite()
+		m.endpoints = nil
+		m.loadedRoot = root
+		m.catalog = Catalog{}
+		m.chatError = "档案库身份不符或暂不可读，已暂停访问，等待原档案库恢复"
+		m.message = m.chatError
 		return
 	}
 	m.chatError = ""
@@ -457,6 +523,7 @@ func (m *Manager) refresh() {
 	m.message = ""
 	if m.site == nil {
 		m.site = NewSite(root)
+		m.site.libraryID = expected
 	}
 	if m.published == 0 || catalog.Version != previous.Version {
 		m.published = m.site.Publish(catalog, m.saved.Scope, m.saved.Themes...)

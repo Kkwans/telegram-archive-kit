@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"telegramarchivekit/assets"
+	"telegramarchivekit/internal/app"
 	"telegramarchivekit/internal/model"
 	"telegramarchivekit/internal/render"
 )
@@ -33,17 +34,18 @@ type Scope struct {
 }
 
 type Site struct {
-	library  string
-	mu       sync.Mutex
-	entries  map[string]*entry
-	index    []byte
-	themes   themeRoutes
-	version  [32]byte
-	cache    int
-	closed   bool
-	loads    chan struct{}
-	media    chan struct{}
-	requests chan struct{}
+	library   string
+	libraryID string
+	mu        sync.Mutex
+	entries   map[string]*entry
+	index     []byte
+	themes    themeRoutes
+	version   [32]byte
+	cache     int
+	closed    bool
+	loads     chan struct{}
+	media     chan struct{}
+	requests  chan struct{}
 }
 
 type entry struct {
@@ -91,7 +93,7 @@ func (s *Site) Publish(catalog Catalog, scope Scope, themes ...string) int {
 			continue
 		}
 		old := s.entries[chat.Slug]
-		if old == nil || old.info.ID != chat.ID {
+		if old == nil || old.info.ID != chat.ID || old.info.info.Type != chat.info.Type {
 			ctx, cancel := context.WithCancel(context.Background())
 			old = &entry{info: chat, ctx: ctx, cancel: cancel}
 		}
@@ -166,6 +168,12 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chatPath, isChat := strings.CutPrefix(r.URL.Path, "/chats/")
+	// A drive can be remapped between catalog refreshes. Never reuse cached
+	// messages or media handles across identities. Static UI files need no I/O.
+	if (isChat || r.URL.Path == "/library-data.js") && !matchesLibrary(s.library, s.libraryID) {
+		unavailable(w)
+		return
+	}
 	if !isChat {
 		s.serveLibrary(w, r)
 		return
@@ -367,7 +375,7 @@ func (s *Site) load(ctx context.Context, e *entry, slug string, version [32]byte
 	var err error
 	select {
 	case s.loads <- struct{}{}:
-		data, err = loadChat(ctx, s.library, slug, withTimeline)
+		data, err = loadChat(ctx, s.library, slug, e.info, withTimeline)
 		<-s.loads
 	case <-ctx.Done():
 		err = ctx.Err()
@@ -380,6 +388,10 @@ func (s *Site) load(ctx context.Context, e *entry, slug string, version [32]byte
 		return nil, context.Canceled
 	}
 	if err != nil {
+		if errors.Is(err, app.ErrLibraryIdentity) && e.content != nil {
+			s.cache -= e.content.cost
+			e.content = nil
+		}
 		if ctx.Err() == nil {
 			e.failed, e.retry = version, time.Now().Add(5*time.Second)
 		}

@@ -205,7 +205,7 @@ type chatContent struct {
 	cost        int
 }
 
-func loadChat(ctx context.Context, library, slug string, withTimeline bool) (*chatContent, error) {
+func loadChat(ctx context.Context, library, slug string, expected Chat, withTimeline bool) (*chatContent, error) {
 	root, err := openWorkspace(library, slug)
 	if err != nil {
 		return nil, err
@@ -218,6 +218,12 @@ func loadChat(ctx context.Context, library, slug string, withTimeline bool) (*ch
 	arc, err := app.DecodePublicationArchive(data)
 	if err != nil {
 		return nil, err
+	}
+	// A workspace can be replaced independently of library.json. Legacy
+	// exports may have no numeric ID, but known identities must agree.
+	if (arc.Chat.ID != "" && expected.ID != "" && arc.Chat.ID != expected.ID) ||
+		!app.CompatibleChatTypes(arc.Chat.Type, expected.info.Type) {
+		return nil, app.ErrLibraryIdentity
 	}
 	ws := filepath.Join(library, "chats", slug)
 	var official []app.PublicationOfficialExport
@@ -236,6 +242,7 @@ func loadChat(ctx context.Context, library, slug string, withTimeline bool) (*ch
 		}
 		kept := m.Media[:0]
 		for _, item := range m.Media {
+			item.Name = item.Name[strings.LastIndexAny(item.Name, `/\`)+1:]
 			item.Path = out.mediaURL(item.Path, item.Name, item.Kind, false, registered)
 			if item.Path == "" {
 				continue
