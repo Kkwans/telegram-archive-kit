@@ -1173,16 +1173,15 @@ export default function App() {
               <>
                 <span className="side-title">本地聊天</span>
                 <span className="spacer" />
-                <span className="side-count">{chats.length}</span>
+                <span className="side-count">{chatsStatus === "ready" || chats.length ? chats.length : "—"}</span>
               </>
             )}
           </div>
           <div className="chat-list">
             {chats.length === 0 && (
               <div className="side-empty">
-                还没有聊天。
-                <br />
-                到「档案管理」导入 result.json。
+                {chatsStatus === "error" ? "档案库暂不可用，请到「档案管理」查看连接。" : chatsStatus === "loading" ? "正在读取聊天…" :
+                  <>还没有聊天。<br />到「档案管理」导入 result.json。</>}
               </div>
             )}
             {sideCollapsed || chatGroups.length === 0 ? chats.map(sidebarChat) : [

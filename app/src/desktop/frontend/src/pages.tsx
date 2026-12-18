@@ -112,6 +112,7 @@ import type {
 } from "./types";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { cropViewerImage, loadBackdropImage, viewerBackdrop } from "./viewerBackdrop";
+import { useLibraryConnection } from "./useLibraryConnection";
 
 export interface PageCtx {
   boot: Bootstrap | null;
@@ -181,6 +182,12 @@ export function Home({ ctx }: { ctx: PageCtx }) {
   const [storage, setStorage] = useState<{ key: string; status: "loading" | "ready" | "error"; diskFree: number; diskTotal: number } | null>(null);
   const [storageRefresh, setStorageRefresh] = useState(0);
   const storageRefreshRequested = useRef(false);
+  useEffect(() => {
+    // A remounted library retains its key. Re-read capacity when it returns.
+    const onConnectionChange = () => setStorageRefresh(n => n + 1);
+    window.addEventListener("tak:remote-library-changed", onConnectionChange);
+    return () => window.removeEventListener("tak:remote-library-changed", onConnectionChange);
+  }, []);
   const [syncSlug, setSyncSlug] = useState(selected);
   const [updateTarget, setUpdateTarget] = useState<OnlineUpdateTarget | null>(null);
   const [allOnlineOpen, setAllOnlineOpen] = useState(false);
@@ -3569,7 +3576,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const detailRequest = useRef<AbortController | null>(null);
   const detailApplySummary = useRef(ctx.applyMediaSummary);
   detailApplySummary.current = ctx.applyMediaSummary;
-  const [remote, setRemote] = useState<RemoteStatus | null>(null);
+  const { remote, retrying, retryConnection, probeConnection } = useLibraryConnection(ctx);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [remoteMode, setRemoteMode] = useState<"saved" | "add">("saved");
   const [remoteSave, setRemoteSave] = useState(false);
@@ -3671,16 +3678,6 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       if (detailRequest.current === controller) detailRequest.current = null;
     };
   }, [detailChat?.slug, detailLibraryKey, boot?.libraryKey, detailReload]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const probe = () => call<RemoteStatus>("remoteStatus")
-      .then((st) => { if (!cancelled) setRemote(st); })
-      .catch(() => undefined);
-    void probe();
-    const timer = window.setInterval(probe, 30000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [boot?.libraryRoot]);
 
   const readRemoteTools = () => {
     setRemoteToolsError("");
@@ -3847,7 +3844,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   };
   const remoteConnected = () => {
     refresh();
-    void call<RemoteStatus>("remoteStatus").then(setRemote).catch(() => undefined);
+    probeConnection();
   };
   const mountRclone = async () => {
     if (!rcloneRemote) {
@@ -3900,8 +3897,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const clearRemoteCache = async () => {
     try {
       const cleared = await call<number>("clearRemoteCache");
-      const next = await call<RemoteStatus>("remoteStatus");
-      setRemote(next);
+      probeConnection();
       toast(cleared > 0 ? `已清理远程缓存 ${bytes(cleared)}` : "远程缓存原本为空");
     } catch (e) {
       toast((e as Error).message, true);
@@ -3944,6 +3940,9 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const pathKindLabel = (kind?: string) =>
     kind === "unc" ? "SMB / UNC" : kind === "mapped" ? "映射网络盘" : kind === "local" ? "本地磁盘" : "未知位置";
   const remoteOffline = !!remote?.remote && !remote.reachable;
+  const libraryFailed = remoteOffline || ctx.chatsStatus === "error";
+  const libraryPending = libraryFailed || ctx.chatsStatus === "loading";
+  const unavailable = libraryFailed ? "暂不可用" : "读取中…";
 
   const rebuildSelected = async () => {
     if (selectedChats.length === 0) return;
@@ -4212,23 +4211,12 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         <div className="remote-offline-banner" role="status">
           <WifiOff size={15} />
           <div>
-            <b>远程档案库暂不可达</b>
-            <span>{remote?.error || "请检查网络、NAS 电源或映射盘状态；本地缓存仍可浏览。"}</span>
+            <b>{retrying ? "正在重新连接档案库" : "远程档案库暂不可用"}</b>
+            <span>{retrying ? "正在检查挂载并核对档案库身份…" : remote.error || "请检查网络和挂载状态。"}</span>
           </div>
-          <button className="btn sm ghost" onClick={() => {
-            call<RemoteStatus>("remoteStatus")
-              .then((next) => {
-                setRemote(next);
-                if (next.reachable) {
-                  refresh();
-                  toast("远程档案库已恢复连接", "success");
-                } else {
-                  toast(next.error || "远程档案库仍不可达", true);
-                }
-              })
-              .catch((e: Error) => toast(e.message, true));
-          }}>
-            重新检测
+          <button className="btn sm ghost" disabled={retrying} onClick={retryConnection} data-tip="使用当前档案库的连接重试，并核对档案库身份">
+            {retrying ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+            {retrying ? "重连中…" : "重新连接"}
           </button>
         </div>
       )}
@@ -4236,19 +4224,19 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       <section className="stat-grid">
         <div className="stat">
           <span>聊天</span>
-          <div><b>{chats.length}</b><em>个</em></div>
+          <div>{libraryPending ? <b>{unavailable}</b> : <><b>{chats.length}</b><em>个</em></>}</div>
         </div>
         <div className="stat">
           <span>消息</span>
-          <div><b>{chats.reduce((n, c) => n + c.messages, 0).toLocaleString()}</b><em>条</em></div>
+          <div>{libraryPending ? <b>{unavailable}</b> : <><b>{chats.reduce((n, c) => n + c.messages, 0).toLocaleString()}</b><em>条</em></>}</div>
         </div>
         <div className="stat">
           <span>媒体</span>
-          <div><b>{chats.reduce((n, c) => n + c.media, 0).toLocaleString()}</b><em>个</em></div>
+          <div>{libraryPending ? <b>{unavailable}</b> : <><b>{chats.reduce((n, c) => n + c.media, 0).toLocaleString()}</b><em>个</em></>}</div>
         </div>
         <div className="stat">
           <span>缺失</span>
-          <div><b className={chats.some((c) => c.missing > 0) ? "warn" : ""}>{chats.reduce((n, c) => n + c.missing, 0)}</b><em>个</em></div>
+          <div>{libraryPending ? <b>{unavailable}</b> : <><b className={chats.some((c) => c.missing > 0) ? "warn" : ""}>{chats.reduce((n, c) => n + c.missing, 0)}</b><em>个</em></>}</div>
         </div>
       </section>
 
@@ -4307,7 +4295,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
           <span className={`select-summary ${sel.size > 0 ? "on" : ""}`}>
             {sel.size > 0
               ? <>已选 <b>{sel.size}</b> / {chats.length} 个聊天</>
-              : <>{chats.length} 个聊天 · 点击行查看聊天详情，勾选后批量操作</>}
+              : libraryPending ? (chats.length ? "上次读取的聊天列表" : unavailable) : <>{chats.length} 个聊天 · 点击行查看聊天详情，勾选后批量操作</>}
           </span>
           <span className="spacer" />
           <button className="btn sm" disabled={busy === "bulk" || sel.size === 0} onClick={rebuildSelected}>
@@ -4328,7 +4316,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         </div>
         {chats.length === 0 ? (
           <div className="state-box">
-            <p>还没有聊天。导入 result.json 后会出现在这里。</p>
+            <p>{libraryFailed ? "档案库暂不可用，恢复连接后会自动加载聊天。" : libraryPending ? "正在读取聊天…" : "还没有聊天。导入 result.json 后会出现在这里。"}</p>
           </div>
         ) : (
           <table className="table chats-table">
@@ -4590,7 +4578,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         <section className="panel library-location-card">
           <div className="panel-head">
             <h3>当前档案库</h3>
-            <span className="meta">{chats.length} 个聊天</span>
+            <span className="meta">{libraryPending ? unavailable : `${chats.length} 个聊天`}</span>
           </div>
           <div className="library-location">
             <div className="library-folder"><Database size={22} /></div>
