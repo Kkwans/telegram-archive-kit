@@ -88,3 +88,37 @@ func TestControllerRejectsThemeChangesOnLegacyWorker(t *testing.T) {
 		t.Fatalf("expected a stop-and-restart message, got %v", err)
 	}
 }
+
+func TestRunningWorkerAllowsOnlySameLibraryRecovery(t *testing.T) {
+	dir, library, other := t.TempDir(), t.TempDir(), t.TempDir()
+	sid, err := processSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe, err := winio.ListenPipe(pipeName(dir), &winio.PipeConfig{SecurityDescriptor: "D:P(A;;GA;;;" + sid + ")"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req controlRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Action != "status" {
+			t.Errorf("unexpected deployment command during reconnect: %s", req.Action)
+		}
+		_ = json.NewEncoder(w).Encode(controlReply{Status: Status{Requested: true, Library: library, Phase: "running"}})
+	})}
+	defer server.Close()
+	go server.Serve(pipe)
+	c := NewController(dir, func() string { return "" })
+	defer c.Close()
+	calls := 0
+	change := func() error { calls++; return nil }
+	if err := c.RestoreCurrentLibrary(library, change); err != nil || calls != 1 {
+		t.Fatalf("reopen blocked: %v", err)
+	}
+	if err := c.RestoreCurrentLibrary(other, change); err == nil || calls != 1 {
+		t.Fatal("reopen was allowed for a different library")
+	}
+	if err := c.SwitchLibrary(change); err == nil || calls != 1 {
+		t.Fatal("ordinary switch was allowed")
+	}
+}

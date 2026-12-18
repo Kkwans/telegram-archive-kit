@@ -1065,6 +1065,67 @@ func (s *remoteConnections) rpc(ctx context.Context, method string, raw json.Raw
 	return nil, errors.New("未知的远程连接操作")
 }
 
+// A status poll is read-only. An explicit retry may join or start the
+// current connection, but must never select another library from history.
+func (s *remoteConnections) libraryStatus(ctx context.Context, retry bool, key string) (takapp.RemoteStatusDTO, error) {
+	f := s.b.facade
+	if retry && f.ManagedRemoteUnavailable() {
+		root, id := f.CurrentLibrarySelection()
+		if key != "" && key != f.LibraryKey() {
+			return takapp.RemoteStatusDTO{}, errors.New("档案库已切换，请刷新后重试")
+		}
+		flight, err := s.retryCurrent(root, id)
+		if err != nil {
+			return takapp.RemoteStatusDTO{}, err
+		}
+		if flight != nil {
+			select {
+			case <-ctx.Done():
+				return takapp.RemoteStatusDTO{}, ctx.Err()
+			case <-flight.done:
+				if flight.err != nil {
+					return takapp.RemoteStatusDTO{}, flight.err
+				}
+			}
+		}
+	}
+	status := f.RemoteStatus()
+	if !status.Reachable && status.Remote {
+		s.mu.Lock()
+		if sameRemoteRoot(status.Root, s.current.root) && !s.current.ready {
+			p := s.progress[s.current.id]
+			switch {
+			case s.loadErr != nil:
+				status.Error = s.loadErr.Error()
+			case p.status == "connecting":
+				status.Error = "正在连接并核对档案库身份…"
+			case p.message != "":
+				status.Error = p.message
+			}
+		}
+		s.mu.Unlock()
+	}
+	return status, nil
+}
+
+func (s *remoteConnections) retryCurrent(root, id string) (*remoteFlight, error) {
+	s.adoptLateMount()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || s.current.id != id || !sameRemoteRoot(root, s.current.root) {
+		return nil, errors.New("档案库已切换，请刷新后重试")
+	}
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	c, ok := s.currentConnectionLocked()
+	if !ok {
+		return nil, errors.New("未找到当前库的已保存连接，请从网络位置重新连接")
+	}
+	_, flight, err := s.reconnectLocked(c)
+	return flight, err
+}
+
 func (s *remoteConnections) reconnect(id string) (remoteConnectionDTO, *remoteFlight, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1072,6 +1133,11 @@ func (s *remoteConnections) reconnect(id string) (remoteConnectionDTO, *remoteFl
 	if !ok {
 		return remoteConnectionDTO{}, nil, errors.New("找不到保存的远程连接，请从原网络位置重新打开")
 	}
+	return s.reconnectLocked(c)
+}
+
+func (s *remoteConnections) reconnectLocked(c savedRemoteConnection) (remoteConnectionDTO, *remoteFlight, error) {
+	id := c.ID
 	if s.current.id == id && s.current.ready && s.entryLocked(c).Active {
 		return s.entryLocked(c), nil, nil
 	}
@@ -1132,7 +1198,10 @@ func (s *remoteConnections) connect(ctx context.Context, c savedRemoteConnection
 	if endpoint.Kind == "ssh" {
 		endpoint.VolumeName = c.Label
 	}
-	if s.b.publication != nil && s.b.publication.Requested() {
+	// A managed library has no writer lock at cold start. Reopening the
+	// selected identity is checked again below against the actual mount path.
+	restoring := previous.id != "" && previous.id == c.ID && !previous.ready && sameRemoteRoot(previous.root, c.Root)
+	if !restoring && s.b.publication != nil && s.b.publication.Requested() {
 		return "", remoteError("busy", "请先停止网页部署，再切换档案库")
 	}
 	root := endpoint.Path
@@ -1200,9 +1269,14 @@ func (s *remoteConnections) connect(ctx context.Context, c savedRemoteConnection
 	}
 	// The Facade checks both the previous selection and the expected identity
 	// again before writing or replacing the current library.
-	err = s.withPublicationSwitch(func() error {
+	restore := func() error {
 		return s.b.facade.RestoreLibrary(ctx, root, c.ID, previous.root, previous.id)
-	})
+	}
+	if restoring && sameRemoteRoot(previous.root, root) && s.b.publication != nil {
+		err = s.b.publication.RestoreCurrentLibrary(root, restore)
+	} else {
+		err = s.withPublicationSwitch(restore)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -1222,18 +1296,61 @@ func (s *remoteConnections) recordFailureLocked(c savedRemoteConnection, err err
 	s.progress[c.ID] = progress
 }
 
-func (s *remoteConnections) poll(lastHealth *time.Time, lastGeneration *uint64) {
-	s.mu.Lock()
+func (s *remoteConnections) currentConnectionLocked() (savedRemoteConnection, bool) {
 	current := s.current
 	_, c, exists := s.recordLocked(current.id)
-	if current.id != "" && !current.ready {
+	// An unsaved SSH mount may outlive the previous desktop process.
+	// A drive letter alone must never override a saved endpoint.
+	if !exists && current.id != "" && !current.ready && s.b != nil {
 		if mount := s.b.remoteMountAt(current.root); mount != nil && mount.endpoint.Kind == "ssh" {
-			if !exists || !mount.endpoint.same(c.remoteEndpoint) {
-				c = savedRemoteConnection{ID: current.id, remoteEndpoint: mount.endpoint}
-			}
-			exists = true
+			return savedRemoteConnection{ID: current.id, Root: current.root, remoteEndpoint: mount.endpoint}, true
 		}
 	}
+	return c, exists
+}
+
+func (s *remoteConnections) adoptLateMount() {
+	if s.b == nil || s.b.facade == nil {
+		return
+	}
+	s.mu.Lock()
+	current := s.current
+	_, saved, exists := s.recordLocked(current.id)
+	check := !s.closed && current.id != "" && !current.ready && s.flight == nil
+	s.mu.Unlock()
+	if !check {
+		return
+	}
+	// The facade may already have resumed a previously held session during
+	// a read. Synchronize it before scheduling another connection attempt.
+	if s.b.facade.ActivePlanLibraryID() == current.id {
+		s.refreshSelection()
+		return
+	}
+	if (exists && saved.Kind != "ssh") || !s.b.adoptSelectedSSHDrive(current.root) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current != current || s.flight != nil {
+		return
+	}
+	mount := s.b.remoteMountAt(current.root)
+	if mount == nil || exists && !mount.endpoint.same(saved.remoteEndpoint) {
+		return
+	}
+	// A new, verified process supersedes an earlier drive-busy error. Do
+	// not retry a known wrong library without a deliberate user action.
+	if s.progress[current.id].status != "identity_mismatch" {
+		delete(s.progress, current.id)
+	}
+}
+
+func (s *remoteConnections) poll(lastHealth *time.Time, lastGeneration *uint64) {
+	s.adoptLateMount()
+	s.mu.Lock()
+	current := s.current
+	c, exists := s.currentConnectionLocked()
 	p := s.progress[current.id]
 	if !s.closed && !current.ready && exists && (c.AutoReconnect || s.b.existingSSHMount(c.remoteEndpoint) != "") && s.flight == nil &&
 		(p.status == "" || !p.next.IsZero() && !time.Now().Before(p.next)) {

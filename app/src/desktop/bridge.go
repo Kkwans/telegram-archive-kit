@@ -429,6 +429,7 @@ type apiParams struct {
 	PageSize            int                      `json:"pageSize"`
 	Version             string                   `json:"version"`
 	Refresh             bool                     `json:"refresh"`
+	Retry               bool                     `json:"retry"`
 	LibraryKey          string                   `json:"libraryKey"`
 	Target              string                   `json:"target"`
 	OlderThanHours      int                      `json:"olderThanHours"`
@@ -681,6 +682,9 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 				}
 			}
 			return b.facade.RemoteStatusFor(p.Root), nil
+		}
+		if b.remoteConnections != nil {
+			return b.remoteConnections.libraryStatus(ctx, p.Retry, p.LibraryKey)
 		}
 		return b.facade.RemoteStatus(), nil
 	case "remoteTools":

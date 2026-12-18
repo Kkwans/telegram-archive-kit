@@ -70,41 +70,74 @@ func (b *Bridge) adoptSSHMounts() {
 		if occupied&(1<<(letter-'A')) == 0 {
 			continue
 		}
-		drive := string(letter)
-		raw, err := os.ReadFile(b.sshMountRecordPath(drive))
-		if err != nil {
-			continue
-		}
-		var record sshMountRecord
-		if json.Unmarshal(raw, &record) != nil || record.Endpoint.Kind != "ssh" || !strings.EqualFold(filepath.VolumeName(record.Root), drive+":") ||
-			!strings.EqualFold(filepath.Base(record.Executable), "rclone.exe") {
-			continue
-		}
-		handle, err := verifiedSSHMountProcess(record)
-		if err != nil || handle == 0 {
-			continue
-		}
-		mount := &rcloneMount{libraryRoot: record.Root,
-			endpoint: record.Endpoint, fullRoot: record.FullRoot, done: make(chan struct{}), processHandle: handle, ready: true,
-			markerDir: ":sftp:" + path.Join(record.Endpoint.Path, ".runtime")}
-		mount.libraryFree, mount.libraryTotal = record.LibraryFree, record.LibraryTotal
-		b.mountMu.Lock()
-		b.mounts[drive] = mount
-		b.mountMu.Unlock()
-		b.registerMountSpace(mount)
-		go b.refreshMountSpace(mount)
-		unmark := platform.MarkManagedRemoteDrive(drive)
-		go func() {
-			_, _ = windows.WaitForSingleObject(handle, windows.INFINITE)
-			b.mountMu.Lock()
-			unmark()
-			delete(b.mounts, drive)
-			close(mount.done)
-			b.mountMu.Unlock()
-			b.clearMountSpace(mount)
-			_ = windows.CloseHandle(handle)
-		}()
+		b.adoptSSHDrive(string(letter))
 	}
+}
+
+// The sign-in process may finish writing its mount record after the UI
+// starts. Claim an existing drive only after verifying its process identity.
+func (b *Bridge) adoptSSHDrive(drive string) bool {
+	b.mountMu.Lock()
+	taken := b.mounts[drive] != nil
+	b.mountMu.Unlock()
+	if taken {
+		return false
+	}
+	raw, err := os.ReadFile(b.sshMountRecordPath(drive))
+	if err != nil {
+		return false
+	}
+	var record sshMountRecord
+	if json.Unmarshal(raw, &record) != nil || record.Endpoint.Kind != "ssh" || !strings.EqualFold(filepath.VolumeName(record.Root), drive+":") ||
+		!strings.EqualFold(filepath.Base(record.Executable), "rclone.exe") {
+		return false
+	}
+	handle, err := verifiedSSHMountProcess(record)
+	if err != nil || handle == 0 {
+		return false
+	}
+	mount := &rcloneMount{libraryRoot: record.Root,
+		endpoint: record.Endpoint, fullRoot: record.FullRoot, done: make(chan struct{}), processHandle: handle, ready: true,
+		markerDir: ":sftp:" + path.Join(record.Endpoint.Path, ".runtime")}
+	mount.libraryFree, mount.libraryTotal = record.LibraryFree, record.LibraryTotal
+	b.mountMu.Lock()
+	if b.mounts[drive] != nil {
+		b.mountMu.Unlock()
+		_ = windows.CloseHandle(handle)
+		return false
+	}
+	b.mounts[drive] = mount
+	b.mountMu.Unlock()
+	b.registerMountSpace(mount)
+	go b.refreshMountSpace(mount)
+	unmark := platform.MarkManagedRemoteDrive(drive)
+	go func() {
+		_, _ = windows.WaitForSingleObject(handle, windows.INFINITE)
+		b.mountMu.Lock()
+		unmark()
+		if b.mounts[drive] == mount {
+			delete(b.mounts, drive)
+		}
+		close(mount.done)
+		b.mountMu.Unlock()
+		b.clearMountSpace(mount)
+		_ = windows.CloseHandle(handle)
+	}()
+	return true
+}
+
+// Only inspect the selected drive, and never treat an arbitrary occupied
+// drive letter as evidence of a successful mount.
+func (b *Bridge) adoptSelectedSSHDrive(root string) bool {
+	volume := strings.ToUpper(filepath.VolumeName(root))
+	if len(volume) != 2 || volume[1] != ':' || volume[0] < 'D' || volume[0] > 'Z' {
+		return false
+	}
+	occupied, err := windows.GetLogicalDrives()
+	if err != nil || occupied&(1<<(volume[0]-'A')) == 0 {
+		return false
+	}
+	return b.adoptSSHDrive(volume[:1])
 }
 
 func verifiedSSHMountProcess(record sshMountRecord) (windows.Handle, error) {

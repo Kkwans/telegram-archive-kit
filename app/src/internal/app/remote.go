@@ -31,15 +31,17 @@ type RemoteStatusDTO struct {
 
 // RemoteStatus checks reachability without writing to the current library.
 func (f *Facade) RemoteStatus() RemoteStatusDTO {
-	root := f.a.Settings.LibraryRoot
-	if strings.TrimSpace(root) == "" {
-		return RemoteStatusDTO{CacheLimitBytes: remoteCacheLimitBytes}
-	}
 	if f.ManagedRemoteUnavailable() {
-		if !f.TryResumeRemoteLibrary() {
-			selected, _ := f.CurrentLibrarySelection()
-			return RemoteStatusDTO{Root: selected, Remote: true, Kind: "mapped", Error: "远程档案库等待重连", CacheLimitBytes: remoteCacheLimitBytes}
-		}
+		f.TryResumeRemoteLibrary()
+	}
+	// Activation can finish during a probe. Read the selection and its
+	// lock together so that success cannot be reported for the old root.
+	f.mu.Lock()
+	root := f.a.Settings.LibraryRoot
+	unavailable := f.managedRemoteUnavailableLocked()
+	f.mu.Unlock()
+	if unavailable {
+		return RemoteStatusDTO{Root: root, Remote: true, Kind: "mapped", Error: "远程档案库等待重连", CacheLimitBytes: remoteCacheLimitBytes}
 	}
 	return f.remoteStatus(root, false)
 }
@@ -53,12 +55,15 @@ func (f *Facade) remoteStatus(root string, testWrite bool) RemoteStatusDTO {
 	if strings.TrimSpace(root) == "" {
 		return RemoteStatusDTO{CacheLimitBytes: remoteCacheLimitBytes}
 	}
+	f.mu.Lock()
+	lastRoot, lastKind := f.a.Settings.LastRemoteRoot, f.a.Settings.LastRemoteKind
+	f.mu.Unlock()
 	remote, kind := platform.NetworkPathKind(root)
-	if !remote && f.a.Settings.LastRemoteRoot != "" && strings.EqualFold(filepath.Clean(root), filepath.Clean(f.a.Settings.LastRemoteRoot)) {
+	if !remote && lastRoot != "" && strings.EqualFold(filepath.Clean(root), filepath.Clean(lastRoot)) {
 		// A mapped drive can vanish from Windows after a network drop. Keep the
 		// library classified as remote so the UI shows the offline banner.
 		remote = true
-		kind = f.a.Settings.LastRemoteKind
+		kind = lastKind
 		if kind == "" {
 			kind = "mapped"
 		}

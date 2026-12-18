@@ -148,6 +148,10 @@ func (f *Facade) ActivePlanLibraryID() string {
 func (f *Facade) ManagedRemoteUnavailable() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.managedRemoteUnavailableLocked()
+}
+
+func (f *Facade) managedRemoteUnavailableLocked() bool {
 	return f.a.Settings.ExpectedLibraryID != "" && (f.libLock == nil || f.remoteSuspended)
 }
 

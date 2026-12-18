@@ -142,10 +142,29 @@ func (c *Controller) Stop() error {
 }
 
 func (c *Controller) SwitchLibrary(change func() error) error {
+	return c.withLibraryChange("", change)
+}
+
+// RestoreCurrentLibrary is only for a caller that verified the selected
+// library's identity and is reopening it at its unchanged path. Serialize
+// with Start/Stop, without interrupting a deployment of that same library.
+func (c *Controller) RestoreCurrentLibrary(root string, change func() error) error {
+	return c.withLibraryChange(root, change)
+}
+
+func (c *Controller) withLibraryChange(restoring string, change func() error) error {
 	c.commands.Lock()
 	defer c.commands.Unlock()
-	if c.Requested() {
-		return errors.New("请先停止网页部署，再切换档案库")
+	if status := c.Status(false); status.Requested {
+		target := status.Library
+		if status.ControlLocked {
+			// While the worker is pending, Status uses the desktop's current
+			// root, which is empty until the first write lock is acquired.
+			target = readConfig(c.idle.path).Library
+		}
+		if !sameRoot(restoring, target) {
+			return errors.New("请先停止网页部署，再切换档案库")
+		}
 	}
 	return c.idle.SwitchLibrary(change)
 }
