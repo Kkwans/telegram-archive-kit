@@ -128,6 +128,7 @@ export interface PageCtx {
   running: boolean;
   history: { now: number; avg: number }[];
   refresh: () => void;
+  refreshSession: () => void;
   openChatOrganizer: () => void;
   applyOnlineSnapshot: (chats: OnlineChat[]) => void;
   onlineAvatarImages: Record<string, string>;
@@ -188,12 +189,11 @@ export function Home({ ctx }: { ctx: PageCtx }) {
     window.addEventListener("tak:remote-library-changed", onConnectionChange);
     return () => window.removeEventListener("tak:remote-library-changed", onConnectionChange);
   }, []);
-  const [syncSlug, setSyncSlug] = useState(selected);
+  const [syncChoice, setSyncChoice] = useState(selected);
+  const syncSlug = chats.find(c => c.slug === syncChoice)?.slug
+    || chats.find(c => c.slug === selected)?.slug || chats[0]?.slug || "";
   const [updateTarget, setUpdateTarget] = useState<OnlineUpdateTarget | null>(null);
   const [allOnlineOpen, setAllOnlineOpen] = useState(false);
-  useEffect(() => {
-    if (!syncSlug && selected) setSyncSlug(selected);
-  }, [selected]);
 
   useEffect(() => {
     const key = boot?.libraryKey;
@@ -204,22 +204,21 @@ export function Home({ ctx }: { ctx: PageCtx }) {
     setStorage({ key, status: "loading", diskFree: 0, diskTotal: 0 });
     const storageReq = call<{ diskFree: number; diskTotal: number }>(refreshing ? "refreshHomeStorage" : "homeStorage", undefined, controller.signal);
     const mediaReq = refreshing
-      ? call("refreshLibraryMediaSummaries", undefined, controller.signal).catch(() => null)
+      ? call("refreshLibraryMediaSummaries", undefined, controller.signal)
       : Promise.resolve(null);
     const minimum = refreshing ? new Promise<void>((resolve) => window.setTimeout(resolve, 450)) : Promise.resolve();
-    Promise.all([storageReq, mediaReq, minimum])
-      .then(([next]) => {
+    Promise.allSettled([storageReq, mediaReq, minimum])
+      .then(([disk, media]) => {
         if (controller.signal.aborted) return;
-        setStorage({ key, status: "ready", ...next });
-        if (refreshing) {
-          refresh();
-          toast("存储容量与媒体体积已刷新", "success");
-        }
-      })
-      .catch((error: Error) => {
-        if (controller.signal.aborted) return;
-        setStorage({ key, status: "error", diskFree: 0, diskTotal: 0 });
-        if (refreshing) toast(`刷新存储容量失败：${error.message}`, true);
+        setStorage(disk.status === "fulfilled" ? { key, status: "ready", ...disk.value }
+          : { key, status: "error", diskFree: 0, diskTotal: 0 });
+        if (!refreshing) return;
+        if (media.status === "fulfilled") refresh();
+        const errors = [];
+        if (disk.status === "rejected") errors.push(`刷新存储容量失败：${disk.reason.message}`);
+        if (media.status === "rejected") errors.push(`刷新媒体体积失败：${media.reason.message}`);
+        if (errors.length) toast(errors.join("；"), true);
+        else toast("存储容量与媒体体积已刷新", "success");
       });
     return () => controller.abort();
   }, [boot?.libraryKey, storageRefresh, refresh, toast]);
@@ -255,7 +254,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
   const recentTasks = tasks.slice(0, 5);
 
   const startSync = () => {
-    const slug = syncSlug || selected;
+    const slug = syncSlug;
     if (!slug) {
       go("chats");
       return;
@@ -279,7 +278,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
     try {
       const paths = await pickFiles("import-json");
       if (!paths.length) return;
-      const { taskId } = await call<{ taskId: string }>("startImportJSON", { paths });
+      const { taskId } = await call<{ taskId: string }>("startImportJSON", { libraryKey: ctx.boot?.libraryKey, paths });
       toast("导入任务已加入任务中心", "success", { label: "查看任务", run: () => openTask(taskId) });
       go("tasks");
     } catch (e) {
@@ -297,7 +296,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           <h1>你的离线档案库，一眼掌握</h1>
           <p className="home-lede">把 Telegram 的聊天、图片和视频整理成离线档案；下载、构建与检索都在这里完成。</p>
           <div className="home-cta">
-            <OfflineViewerButton ctx={ctx} variant="primary" slug={syncSlug || selected || chats[0]?.slug || ""} />
+            <OfflineViewerButton ctx={ctx} variant="primary" slug={syncSlug} />
             <button className="btn ghost" onClick={importJSON}>
               <Download size={14} /> 导入 result.json
             </button>
@@ -318,8 +317,8 @@ export function Home({ ctx }: { ctx: PageCtx }) {
             <label htmlFor="sync-chat">聊天</label>
             <Select
               ariaLabel="选择要同步的聊天"
-              value={syncSlug || chats[0]?.slug || ""}
-              onChange={setSyncSlug}
+              value={syncSlug}
+              onChange={setSyncChoice}
               options={chats.map((c) => ({ value: c.slug, label: chatDisplayName(c) }))}
             />
           </div>
@@ -471,9 +470,9 @@ export function Home({ ctx }: { ctx: PageCtx }) {
             <div className="home-tasks">
               {recentTasks.map((t) => (
                 <div key={t.id} className={`home-task ${t.state}`}>
-                  {t.state === "running" ? <RefreshCw size={13} className="spin" /> : t.state === "done" ? <CheckCircle2 size={13} color="var(--ok)" /> : t.state === "paused" ? <Pause size={13} color="var(--warn)" /> : t.state === "partial" ? <AlertTriangle size={13} color="var(--warn)" /> : t.state === "stopped" ? <Square size={13} color="var(--muted)" /> : <X size={13} color="var(--danger)" />}
+                  {t.state === "running" ? <RefreshCw size={13} className="spin" /> : t.state === "retrying" ? <RefreshCw size={13} color="var(--warn)" /> : t.state === "done" ? <CheckCircle2 size={13} color="var(--ok)" /> : t.state === "paused" ? <Pause size={13} color="var(--warn)" /> : t.state === "partial" ? <AlertTriangle size={13} color="var(--warn)" /> : t.state === "stopped" ? <Square size={13} color="var(--muted)" /> : <X size={13} color="var(--danger)" />}
                   <span>{(() => { const label = t.kind === "sync" ? "下载聊天" : t.kind === "sync-all" ? "批量下载" : t.kind === "online-update-batch" ? (t.mode === "archive" ? "批量在线归档" : "批量在线更新") : t.kind === "refresh" ? "重建网页" : t.title; return t.chat && !label.includes(t.chat) ? `${label} · ${t.chat}` : label; })()}</span>
-                  <em>{t.state === "running" ? (t.kind === "sync-plan" && !t.planKnown ? "准备中" : `${t.percent}%`) : t.state === "done" ? "完成" : t.state === "paused" ? "已暂停" : t.state === "partial" ? "部分完成" : t.state === "stopped" ? "已终止" : "失败"}</em>
+                  <em>{t.state === "running" ? (t.kind === "sync-plan" && !t.planKnown ? "准备中" : `${t.percent}%`) : t.state === "retrying" ? "等待重试" : t.state === "done" ? "完成" : t.state === "paused" ? "已暂停" : t.state === "partial" ? "部分完成" : t.state === "stopped" ? "已终止" : "失败"}</em>
                 </div>
               ))}
             </div>
@@ -482,14 +481,14 @@ export function Home({ ctx }: { ctx: PageCtx }) {
       </div>
 
       {updateTarget && (
-        <OnlineUpdateDialog
+        <OnlineUpdateDialog libraryKey={ctx.boot?.libraryKey}
           target={updateTarget}
           onClose={() => setUpdateTarget(null)}
           onStarted={(taskId) => { setUpdateTarget(null); if (taskId) openTask(taskId); }}
           toast={toast}
         />
       )}
-      {allOnlineOpen && <AllOnlineUpdateDialog chats={chats} onClose={() => setAllOnlineOpen(false)} onStarted={(taskId) => { setAllOnlineOpen(false); if (taskId) openTask(taskId); }} toast={toast} />}
+      {allOnlineOpen && <AllOnlineUpdateDialog libraryKey={ctx.boot?.libraryKey} chats={chats} onClose={() => setAllOnlineOpen(false)} onStarted={(taskId) => { setAllOnlineOpen(false); if (taskId) openTask(taskId); }} toast={toast} />}
     </>
   );
 }
@@ -542,6 +541,10 @@ function MediaTypeGrid({ row }: { row: ChatRow }) {
 }
 
 export function Chats({ ctx }: { ctx: PageCtx }) {
+  return <SelectedChat key={JSON.stringify([ctx.boot?.libraryKey, ctx.selected])} ctx={ctx} />;
+}
+
+function SelectedChat({ ctx }: { ctx: PageCtx }) {
   const { chats, selected, refresh, toast, go, pickFolder, openTask } = ctx;
   const [stats, setStats] = useState<Stats | null>(null);
   const [busy, setBusy] = useState("");
@@ -557,20 +560,24 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
   const selectedChat = chats.find((c) => c.slug === selected) || null;
   const current = selectedChat && !ctx.applyMediaSummary && mediaSummary?.slug === selectedChat.slug && mediaSummary.key === ctx.boot?.libraryKey
     ? rowWithSummary(selectedChat, mediaSummary.summary) : selectedChat;
+  const requests = useRef<AbortController | null>(null);
   useEffect(() => {
-    setStats(null);
-    setBusy("");
-  }, [selected]);
+    const controller = new AbortController();
+    requests.current = controller;
+    return () => controller.abort();
+  }, []);
 
   const verify = async () => {
     if (!current) return;
+    const signal = requests.current?.signal;
     setBusy("verify");
     try {
-      const s = await call<Stats>("verifyChat", { slug: current.slug });
+      const s = await call<Stats>("verifyChat", { libraryKey: ctx.boot?.libraryKey, slug: current.slug }, signal);
+      if (signal?.aborted) return;
       setStats(s);
       toast("完整性核对完成");
     } catch (e) {
-      toast((e as Error).message, true);
+      if (!signal?.aborted) toast((e as Error).message, true);
     } finally {
       setBusy("");
     }
@@ -586,7 +593,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
     setDeleteConfirm(false);
     setBusy("delete");
     try {
-      await call("deleteChat", { slug: current.slug });
+      await call("deleteChat", { slug: current.slug, libraryKey: ctx.boot?.libraryKey });
       toast("已删除本地归档", "success");
       refresh();
     } catch (e) {
@@ -601,7 +608,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
     try {
       const dst = await pickFolder("export-target", "选择目标档案库目录（可新建空目录）");
       if (!dst) return;
-      const { taskId } = await call<{ taskId: string }>("startExportChat", { slug: current.slug, dst });
+      const { taskId } = await call<{ taskId: string }>("startExportChat", { libraryKey: ctx.boot?.libraryKey, slug: current.slug, dst });
       toast("导出任务已加入任务中心", "success", { label: "查看任务", run: () => openTask(taskId) });
     } catch (e) {
       toast((e as Error).message, true);
@@ -612,7 +619,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
     setMatchLoading(true);
     setMatchError("");
     try {
-      const res = await call<OnlineChats>("onlineChats", { timeout: 60 });
+      const res = await call<OnlineChats>("onlineChats", { timeout: 60 }, requests.current?.signal);
       setMatchChats(res.chats);
     } catch (e) {
       setMatchError((e as Error).message);
@@ -627,11 +634,14 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
       toast("请先在账号管理登录 Telegram", true);
       return;
     }
+    const signal = requests.current?.signal;
     setOnlineLoading(true);
     try {
-      const chat = await call<{ peer: string; name: string; type?: string; id?: number; avatar?: string }>("onlineChatForSlug", { slug: current.slug });
+      const chat = await call<{ peer: string; name: string; type?: string; id?: number; avatar?: string }>("onlineChatForSlug", { slug: current.slug }, signal);
+      if (signal?.aborted) return;
       setOnlineTarget({ ...onlineTargetFromChat(chat), slug: current.slug, mode: "online" });
     } catch (e) {
+      if (signal?.aborted) return;
       const message = (e as Error).message;
       toast(message, true);
       if (/没有找到|同名|无法自动确定|无法识别|不在当前/.test(message)) {
@@ -646,7 +656,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
   const rebuild = async () => {
     if (!current) return;
     try {
-      const { taskId } = await call<{ taskId: string }>("startRefreshWeb", { slug: current.slug });
+      const { taskId } = await call<{ taskId: string }>("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: current.slug });
       toast("已加入任务中心：正在补齐视频封面并重建离线网页", "success", { label: "查看任务", run: () => openTask(taskId) });
     } catch (e) {
       toast((e as Error).message, true);
@@ -803,7 +813,7 @@ export function Chats({ ctx }: { ctx: PageCtx }) {
       </section>
 
       {onlineTarget && (
-        <OnlineUpdateDialog
+        <OnlineUpdateDialog libraryKey={ctx.boot?.libraryKey}
           target={onlineTarget}
           onClose={() => setOnlineTarget(null)}
           onStarted={(taskId) => { setOnlineTarget(null); openTask(taskId); }}
@@ -3905,6 +3915,27 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   };
 
   const lastSelSlug = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // Slugs and group IDs have meaning only inside their originating library.
+    lastSelSlug.current = null;
+    setSel(new Set());
+    setExpandedGroups(new Set());
+    setPendingDelete([]);
+    setBulkTarget(null);
+    setOfficial(null);
+    setOfficialLoading(false);
+    setOfficialFolder("");
+    setTarget("");
+    return () => officialRequest.current?.abort();
+  }, [boot?.libraryKey]);
+  useEffect(() => {
+    const available = new Set(chats.map(chat => chat.slug));
+    setSel(previous => {
+      const retained = [...previous].filter(slug => available.has(slug));
+      return retained.length === previous.size ? previous : new Set(retained);
+    });
+  }, [chats]);
+
   const visibleChatSlugs = useMemo(() => {
     if (chatGroups.length === 0) return sortedChats.map((c) => c.slug);
     const knownIds = new Set(chatGroups.map((g) => g.id));
@@ -3948,7 +3979,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     if (selectedChats.length === 0) return;
     setBusy("bulk");
     try {
-      for (const c of selectedChats) await call("startRefreshWeb", { slug: c.slug });
+      for (const c of selectedChats) await call("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: c.slug });
       toast(`已为 ${selectedChats.length} 个聊天加入重建任务`);
       setSel(new Set());
       refresh();
@@ -3966,7 +3997,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     try {
       for (const c of selectedChats) {
         try {
-          const st = await call<Stats>("verifyChat", { slug: c.slug });
+          const st = await call<Stats>("verifyChat", { libraryKey: ctx.boot?.libraryKey, slug: c.slug });
           missing += st.missing;
           ok++;
         } catch {
@@ -3984,7 +4015,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       const dst = await pickFolder("export-target", "选择目标档案库目录（导出选中的聊天）");
       if (!dst) return;
       setBusy("bulk");
-      for (const c of selectedChats) await call("startExportChat", { slug: c.slug, dst });
+      for (const c of selectedChats) await call("startExportChat", { libraryKey: ctx.boot?.libraryKey, slug: c.slug, dst });
       toast(`已为 ${selectedChats.length} 个聊天加入导出任务`);
       setSel(new Set());
     } catch (e) {
@@ -4003,7 +4034,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     setPendingDelete([]);
     setBusy("bulk");
     try {
-      for (const c of targets) await call("deleteChat", { slug: c.slug });
+      for (const c of targets) await call("deleteChat", { slug: c.slug, libraryKey: boot?.libraryKey });
       toast(targets.length === 1 ? "已删除本地归档" : `已删除 ${targets.length} 个本地归档`);
       setSel(new Set());
       if (detailChat && targets.some((c) => c.slug === detailChat.slug)) setDetailChat(null);
@@ -4065,7 +4096,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     try {
       const root = await pickFolder("merge-library", "选择要合并进来的档案库");
       if (!root) return;
-      const { taskId } = await call<{ taskId: string }>("startMergeLibrary", { root });
+      const { taskId } = await call<{ taskId: string }>("startMergeLibrary", { libraryKey: ctx.boot?.libraryKey, root });
       toast("合并任务已加入任务中心", "success", { label: "查看任务", run: () => openTask(taskId) });
       refresh();
     } catch (e) {
@@ -4077,7 +4108,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     try {
       const paths = await pickFiles("import-json");
       if (!paths || paths.length === 0) return;
-      await call("startImportJSON", { paths });
+      await call("startImportJSON", { libraryKey: ctx.boot?.libraryKey, paths });
       toast("导入任务已加入任务中心");
       refresh();
     } catch (e) {
@@ -4127,13 +4158,13 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
     try {
       if (official.batch?.length) {
         const root = official.batchRoot || official.meta.root;
-        const { taskId } = await call<{ taskId: string }>("startImportOfficialBatch", { root, mode });
+        const { taskId } = await call<{ taskId: string }>("startImportOfficialBatch", { libraryKey: ctx.boot?.libraryKey, root, mode });
         toast(`已加入批量导入任务 · ${official.batch.length} 个聊天`, "success", { label: "查看任务", run: () => openTask(taskId) });
         setOfficial(null);
         refresh();
         return;
       }
-      const { taskId } = await call<{ taskId: string }>("startImportOfficial", { folder: official.meta.root, slug: target, mode });
+      const { taskId } = await call<{ taskId: string }>("startImportOfficial", { libraryKey: ctx.boot?.libraryKey, folder: official.meta.root, slug: target, mode });
       toast("官方导入任务已加入任务中心", "success", { label: "查看任务", run: () => openTask(taskId) });
       setOfficial(null);
       refresh();
@@ -4147,7 +4178,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const refreshAll = async () => {
     setBusy("refresh-all");
     try {
-      const { taskId } = await call<{ taskId: string }>("startRefreshAllWeb");
+      const { taskId } = await call<{ taskId: string }>("startRefreshAllWeb", { libraryKey: ctx.boot?.libraryKey });
       toast("重建任务已加入任务中心", "success", { label: "查看任务", run: () => openTask(taskId) });
     } catch (e) {
       toast((e as Error).message, true);
@@ -4176,7 +4207,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
   const removeChat = (chat: ChatRow) => setPendingDelete([chat]);
 
   const verifyChat = (chat: ChatRow) => {
-    call<Stats>("verifyChat", { slug: chat.slug })
+    call<Stats>("verifyChat", { libraryKey: ctx.boot?.libraryKey, slug: chat.slug })
       .then((st) => toast(`「${chat.name}」核对完成：缺失 ${st.missing} 个媒体`))
       .catch((e: Error) => toast(e.message, true));
   };
@@ -4459,7 +4490,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         <button className="row-btn" aria-label={`打开 ${chatDisplayName(c)}`} onClick={() => openChat(c.slug)}>
                           <ArrowUpRight size={13} /> <span>打开</span>
                         </button>
-                        <button className="row-btn" aria-label={`重建 ${chatDisplayName(c)} 的网页`} onClick={() => call("startRefreshWeb", { slug: c.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
+                        <button className="row-btn" aria-label={`重建 ${chatDisplayName(c)} 的网页`} onClick={() => call("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: c.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
                           <RefreshCw size={13} /> <span>重建</span>
                         </button>
                         <button className="row-btn" aria-label={`定位 ${chatDisplayName(c)} 的目录`} onClick={() => call("revealChat", { slug: c.slug }).catch((e: Error) => toast(e.message, true))}>
@@ -4988,7 +5019,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
               <button className="btn ghost" onClick={() => verifyChat(detailChat)}>
                 <ShieldCheck size={12} /> 核对完整性
               </button>
-              <button className="btn ghost" onClick={() => call("startRefreshWeb", { slug: detailChat.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
+              <button className="btn ghost" onClick={() => call("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: detailChat.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
                 <RefreshCw size={12} /> 重建网页
               </button>
               <button className="btn danger" onClick={() => removeChat(detailChat)}>
@@ -5004,7 +5035,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         document.body
       )}
 
-      {bulkTarget && <OnlineUpdateDialog target={bulkTarget} onClose={() => setBulkTarget(null)} onStarted={openTask} toast={toast} />}
+      {bulkTarget && <OnlineUpdateDialog libraryKey={ctx.boot?.libraryKey} target={bulkTarget} onClose={() => setBulkTarget(null)} onStarted={openTask} toast={toast} />}
 
       {officialLoading && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) closeOfficial(); }}>
@@ -5398,7 +5429,7 @@ export function ChatDetailModal({
 
   const verify = async () => {
     try {
-      const r = await call<{ messages: number; mediaTotal: number; mediaMissing: number; issues?: string[] }>("verifyChat", { slug: detailChat.slug });
+      const r = await call<{ messages: number; mediaTotal: number; mediaMissing: number; issues?: string[] }>("verifyChat", { libraryKey: ctx.boot?.libraryKey, slug: detailChat.slug });
       if (r.mediaMissing === 0 && (!r.issues || r.issues.length === 0)) {
         toast(`核对完成：${r.messages.toLocaleString()} 条消息，${r.mediaTotal.toLocaleString()} 个媒体完整`, "success");
       } else {
@@ -5413,7 +5444,7 @@ export function ChatDetailModal({
   const doDelete = async () => {
     setDeleting(true);
     try {
-      await call("deleteChat", { slug: detailChat.slug });
+      await call("deleteChat", { slug: detailChat.slug, libraryKey });
       toast(`已删除「${chatDisplayName(detailChat)}」归档`);
       setDeleteConfirm(false);
       onClose();
@@ -5497,7 +5528,7 @@ export function ChatDetailModal({
             <button className="btn ghost" onClick={() => void verify()}>
               <ShieldCheck size={12} /> 核对完整性
             </button>
-            <button className="btn ghost" onClick={() => call("startRefreshWeb", { slug: detailChat.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
+            <button className="btn ghost" onClick={() => call("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: detailChat.slug }).then(() => toast("重建任务已加入任务中心")).catch((e: Error) => toast(e.message, true))}>
               <RefreshCw size={12} /> 重建网页
             </button>
             <button className="btn danger" onClick={() => setDeleteConfirm(true)}>
@@ -5541,20 +5572,30 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   const [form, setForm] = useState<SettingsForm | null>(null);
   const [original, setOriginal] = useState<SettingsForm | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const loadVersion = useRef(0);
 
   const [maintStats, setMaintStats] = useState<MaintenanceStats | null>(null);
   const [maintLoading, setMaintLoading] = useState(false);
   const [cleanRange, setCleanRange] = useState("72");
   const [cleaningTarget, setCleaningTarget] = useState("");
 
-  const load = () =>
-    call<SettingsForm>("getSettings")
+  const load = () => {
+    const version = ++loadVersion.current;
+    setLoadError("");
+    return call<SettingsForm>("getSettings")
       .then((data) => {
+        if (version !== loadVersion.current) return;
         setForm(data);
         setOriginal(data);
         setPolicyDraft(null);
       })
-      .catch((e: Error) => toast(e.message, true));
+      .catch((e: Error) => {
+        if (version !== loadVersion.current) return;
+        if (form) toast(e.message, true);
+        else setLoadError(e.message || "读取设置失败");
+      });
+  };
 
   const loadMaint = () => {
     setMaintLoading(true);
@@ -5566,6 +5607,7 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
 
   useEffect(() => {
     load();
+    return () => { loadVersion.current++; };
   }, []);
 
   useEffect(() => {
@@ -5590,6 +5632,17 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
     }
   };
 
+  if (!form && loadError) {
+    return <div className="settings-page">
+      <section className="sgroup settings-loading" role="alert">
+        <div className="sgroup-head">
+          <span className="sgroup-icon"><AlertTriangle size={15} /></span>
+          <div className="sgroup-copy"><h3>读取设置失败</h3><p>{loadError}</p></div>
+          <button className="btn ghost" onClick={load}><RotateCcw size={13} /> 重新读取</button>
+        </div>
+      </section>
+    </div>;
+  }
   if (!form) {
     return (
       <div className="settings-page">
@@ -5612,10 +5665,12 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
   const set = <K extends keyof SettingsForm>(key: K, value: SettingsForm[K]) => setForm((f) => (f ? { ...f, [key]: value } : f));
 
   const save = async () => {
+    loadVersion.current++;
     setSaving(true);
     try {
       if (formDirty) {
         const next = await call<SettingsForm>("setSettings", { settings: form });
+        if (original?.tdlNamespace !== next.tdlNamespace) ctx.refreshSession();
         setForm(next);
         setOriginal(next);
         applyPrefs({
@@ -6428,33 +6483,40 @@ export function Account({ ctx }: { ctx: PageCtx }) {
   const [logoutConfirm, setLogoutConfirm] = useState(false);
   const [killConfirm, setKillConfirm] = useState(false);
   const autoChecked = useRef(false);
+  const sessionVersion = useRef(0);
+  const infoVersion = useRef(0);
 
   const loadInfo = () => {
+    const version = ++infoVersion.current;
+    const report = (e: Error) => { if (version === infoVersion.current) toast(e.message, true); };
     call<TdlInfo>("tdlInfo")
-      .then(setInfo)
-      .catch((e: Error) => toast(e.message, true));
+      .then(next => { if (version === infoVersion.current) setInfo(next); })
+      .catch(report);
     return call<AccountInfo>("accountInfo")
-      .then(setAccount)
-      .catch((e: Error) => toast(e.message, true));
+      .then(next => { if (version === infoVersion.current) setAccount(next); })
+      .catch(report);
   };
   useEffect(() => {
+    const version = sessionVersion.current;
     Promise.allSettled([
       loadInfo(),
       call<AccountProfile | null>("accountProfile").then((p) => {
-        if (p && p.userId) {
+        if (version === sessionVersion.current && p?.userId) {
           setProfile(p);
           setProfileSource("cache");
         }
       }),
     ]).finally(() => setReady(true));
+    return () => { sessionVersion.current++; infoVersion.current++; };
   }, []);
   useEffect(() => {
     if (login?.state === "success") {
+      autoChecked.current = true;
+      setProfile(null);
       loadInfo();
-      refresh();
       void checkSession();
     }
-  }, [login?.state]);
+  }, [login?.id, login?.state]);
 
   const active = !!login && (login.state === "starting" || login.state === "waiting");
   const screen = login?.screen ?? [];
@@ -6462,11 +6524,13 @@ export function Account({ ctx }: { ctx: PageCtx }) {
   const tdlMissing = !info?.exe;
 
   const checkSession = async (silent = false) => {
-    if (busy === "check") return;
+    if (busy === "logout") return;
+    const version = ++sessionVersion.current;
     setBusy("check");
     if (!silent) setCheck(null);
     try {
       const st = await call<SessionCheck>("sessionCheck", { timeout: 12 });
+      if (version !== sessionVersion.current) return;
       setCheck(st);
       if (st.profile) {
         setProfile(st.profile);
@@ -6474,19 +6538,19 @@ export function Account({ ctx }: { ctx: PageCtx }) {
       }
       loadInfo();
     } catch (e) {
-      if (!silent) toast((e as Error).message, true);
+      if (version === sessionVersion.current && !silent) toast((e as Error).message, true);
     } finally {
-      setBusy("");
+      if (version === sessionVersion.current) setBusy("");
     }
   };
 
   useEffect(() => {
-    if (autoChecked.current || !account?.hasSessionFile || running) return;
+    if (!ready || autoChecked.current || !account?.hasSessionFile || running || busy) return;
     const age = profile ? Date.now() - profile.checkedAt : Number.POSITIVE_INFINITY;
     if (age < 5 * 60 * 1000) return;
     autoChecked.current = true;
     void checkSession(true);
-  }, [account?.hasSessionFile, profile?.checkedAt, running]);
+  }, [ready, account?.hasSessionFile, profile?.checkedAt, running, busy]);
 
   const startLogin = async (kind: "qr" | "code") => {
     if (running) {
@@ -6558,11 +6622,15 @@ export function Account({ ctx }: { ctx: PageCtx }) {
 
   const logoutConfirmed = async () => {
     setLogoutConfirm(false);
+    sessionVersion.current++;
+    infoVersion.current++;
     setBusy("logout");
     try {
       await call("logoutTdl");
+      ctx.refreshSession();
       setCheck(null);
       setProfile(null);
+      setAccount(current => current && { ...current, hasSessionFile: false });
       setProfileSource("cache");
       await loadInfo();
       toast("已退出当前 Telegram 会话");

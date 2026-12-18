@@ -17,6 +17,7 @@ import {
 import { call } from "./rpc";
 import { avatarBackground } from "./ChatAvatar";
 import { chatDisplayName } from "./chatDisplay";
+import { onlineArchiveMatches } from "./onlineArchiveMatches";
 import { bytes } from "./format";
 import { ConfirmDialog } from "./ConfirmDialog";
 import type { BackfillPreview, BulkPreview, ChatRow, OnlineChat, OnlineChats, OnlineExportPreview, OnlineExportProgress, OnlineExportResult } from "./types";
@@ -152,15 +153,18 @@ function samePreviewProgress(a: OnlineExportProgress | null, b: OnlineExportProg
 
 export function OnlineUpdateDialog({
   target,
+  libraryKey,
   onClose,
   onStarted,
   toast,
 }: {
   target: OnlineUpdateTarget;
+  libraryKey?: string;
   onClose: () => void;
   onStarted: (taskId: string) => void;
   toast: (msg: string, err?: boolean) => void;
 }) {
+  const originKey = useRef(libraryKey).current;
   const [preview, setPreview] = useState<OnlineExportPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
@@ -256,7 +260,7 @@ export function OnlineUpdateDialog({
     loadingRef.current = true;
     try {
       if (target.mode === "bulk") {
-        const res = await call<BulkPreview>("previewSyncAll", {});
+        const res = await call<BulkPreview>("previewSyncAll", { libraryKey: originKey });
         if (id !== seq.current) return;
         const base: OnlineExportPreview = {
           peer: target.peer,
@@ -284,7 +288,7 @@ export function OnlineUpdateDialog({
         return;
       }
       if (target.mode === "backfill" || target.mode === "sync") {
-        const res = await call<BackfillPreview>("previewBackfill", { slug: target.slug || "" });
+        const res = await call<BackfillPreview>("previewBackfill", { libraryKey: originKey, slug: target.slug || "" });
         if (id !== seq.current) return;
         const base: OnlineExportPreview = {
           peer: target.peer,
@@ -313,7 +317,7 @@ export function OnlineUpdateDialog({
         if (res.missing === 0) setUpToDate(true);
         return;
       }
-      const res = await call<OnlineExportPreview>("onlineExportPreview", { peer: activePeer, timeout: 300, slug: target.slug || "" });
+      const res = await call<OnlineExportPreview>("onlineExportPreview", { libraryKey: originKey, peer: activePeer, timeout: 300, slug: target.slug || "" });
       if (id !== seq.current) {
         if (res.token) void call("onlineExportDiscard", { token: res.token }).catch(() => undefined);
         return;
@@ -383,7 +387,7 @@ export function OnlineUpdateDialog({
     setPreviewError("");
     try {
       if (target.mode === "bulk") {
-        const { taskId } = await call<{ taskId: string }>("startSyncAllMissing");
+        const { taskId } = await call<{ taskId: string }>("startSyncAllMissing", { libraryKey: originKey });
         onClose();
         toast("批量同步任务已加入任务中心");
         if (taskId) onStarted(taskId);
@@ -392,13 +396,13 @@ export function OnlineUpdateDialog({
       if (target.mode === "backfill" || target.mode === "sync" || preview.backfillOnly) {
         const slug = preview.localSlug?.trim();
         if (!slug) throw new Error("无法确认对应的本地档案，请关闭窗口后重新统计。");
-        const taskId = await call<string>("startOneClick", { slug });
+        const taskId = await call<string>("startOneClick", { libraryKey: originKey, slug });
         onClose();
         toast("已开始补全缺失媒体");
         if (taskId) onStarted(taskId);
         return;
       }
-      const res = await call<OnlineExportResult>("onlineExport", { peer: preview.peer, timeout: 300, token: preview.token || "", slug: target.slug || "" });
+      const res = await call<OnlineExportResult>("onlineExport", { libraryKey: originKey, peer: preview.peer, timeout: 300, token: preview.token || "", slug: target.slug || "" });
       if (res.upToDate) {
         setUpToDate(true);
         setPreview((current) => current ? { ...current, messages: 0, media: 0, bytes: 0 } : current);
@@ -638,22 +642,8 @@ const allUpdateStatusLabel: Record<AllUpdateStatus, string> = {
   missing: "未自动匹配", failed: "统计失败",
 };
 
-function normalizeMatchName(value: string): string {
-  return value.trim().toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-}
-
-function findOnlinePeer(online: OnlineChat[], chats: ChatRow[], chat: ChatRow): OnlineChat | undefined {
-  const slug = online.find((item) => item.localSlug === chat.slug);
-  if (slug) return slug;
-  const name = normalizeMatchName(chat.name);
-  if (!name) return undefined;
-  // Two local chats with the same title must be matched by hand.
-  if (chats.filter((item) => normalizeMatchName(item.name) === name).length !== 1) return undefined;
-  const matches = online.filter((item) => normalizeMatchName(item.name) === name);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, onClose, onStarted, toast }: {
+export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, onClose, onStarted, toast, libraryKey }: {
+  libraryKey?: string;
   chats: ChatRow[];
   selectedOnline?: OnlineChat[];
   availableOnline?: OnlineChat[];
@@ -661,6 +651,7 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
   onStarted: (taskId: string) => void;
   toast: (message: string, error?: boolean) => void;
 }) {
+  const originKey = useRef(libraryKey).current;
   const onlineMode = selectedOnline !== undefined;
   const [rows, setRows] = useState<AllUpdateRow[]>(() => onlineMode ? (selectedOnline ?? []).map((online) => ({
     chat: { slug: `online:${online.peer}`, name: online.name, messages: 0, media: 0, missing: 0, pages: 0, hasSource: false, official: 0, dir: "", current: false },
@@ -713,12 +704,13 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
         const res = onlineMode ? { chats: availableOnline ?? selectedOnline ?? [] } : await call<OnlineChats>("onlineChats", { timeout: 60 });
         if (!alive.current) return;
         setOnlineChats(res.chats);
+        const matches = onlineArchiveMatches(chats, res.chats);
         const initialRows = rowsRef.current;
         for (let index = 0; index < initialRows.length; index++) {
           if (!alive.current) return;
           const row = initialRows[index];
           const chat = row.chat;
-          const peer = onlineMode ? row.online : findOnlinePeer(res.chats, chats, chat);
+          const peer = onlineMode ? row.online : matches.bySlug.get(chat.slug);
           if (!peer) {
             updateRow(chat.slug, { status: "missing", online: undefined, preview: undefined, error: undefined });
             setScanIndex(index + 1);
@@ -726,24 +718,16 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
           }
           let targetSlug = row.targetSlug || "";
           if (onlineMode) {
-            const exact = chats.find((local) => local.id && local.id === String(peer.id));
-            const name = normalizeMatchName(peer.name);
-            // Only legacy ID-less official exports can cause a title-matching
-            // ambiguity; local archives with a different ID belong to distinct
-            // Telegram chats and can coexist cleanly under their own ID slug.
-            const localIdless = name ? chats.filter((local) => !local.id && normalizeMatchName(local.name) === name) : [];
-            const onlineNames = name ? res.chats.filter((online) => normalizeMatchName(online.name) === name) : [];
-            if (exact) targetSlug = exact.slug;
-            else if (localIdless.length === 1 && onlineNames.length === 1) targetSlug = localIdless[0].slug;
-            else if (localIdless.length > 0) {
-              updateRow(chat.slug, { status: "failed", error: "存在无 ID 的旧版同名本地导出，请在对应本地聊天详情页手动关联后更新" });
+            targetSlug = matches.byPeer.get(peer.peer)?.slug ?? "";
+            if (matches.ambiguous.has(peer.peer)) {
+              updateRow(chat.slug, { status: "failed", error: "无法唯一匹配本地档案，请在对应本地聊天详情页手动关联后更新" });
               setScanIndex(index + 1);
               continue;
             }
           }
           updateRow(chat.slug, { status: "checking", online: peer, targetSlug, preview: undefined, error: undefined });
           try {
-            const preview = await call<OnlineExportPreview>("onlineExportPreview", { peer: peer.peer, timeout: 300, slug: targetSlug });
+            const preview = await call<OnlineExportPreview>("onlineExportPreview", { libraryKey: originKey, peer: peer.peer, timeout: 300, slug: targetSlug });
             if (!alive.current) {
               if (preview.token) void call("onlineExportDiscard", { token: preview.token }).catch(() => undefined);
               return;
@@ -781,7 +765,7 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
     setMatchingSlug(row.chat.slug);
     updateRow(row.chat.slug, { online: peer, status: "checking", preview: undefined, error: undefined });
     try {
-      const preview = await call<OnlineExportPreview>("onlineExportPreview", { peer: peer.peer, timeout: 300, slug: row.chat.slug });
+      const preview = await call<OnlineExportPreview>("onlineExportPreview", { libraryKey: originKey, peer: peer.peer, timeout: 300, slug: row.chat.slug });
       if (!alive.current) {
         if (preview.token) void call("onlineExportDiscard", { token: preview.token }).catch(() => undefined);
         return;
@@ -834,7 +818,7 @@ export function AllOnlineUpdateDialog({ chats, selectedOnline, availableOnline, 
           bytes: preview.bytes,
         };
       });
-      const res = await call<{ taskId: string }>("startOnlineUpdateBatch", { batch: items, mode: onlineMode ? "archive" : "" });
+      const res = await call<{ taskId: string }>("startOnlineUpdateBatch", { libraryKey: originKey, batch: items, mode: onlineMode ? "archive" : "" });
       started.current = true;
       tokenMap.current.clear();
       setStarting(false);

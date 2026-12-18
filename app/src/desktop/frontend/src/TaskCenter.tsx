@@ -1232,7 +1232,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
     if (!task.slug || busyAction) return;
     setBusyAction("resume");
     try {
-      const nextTask = await call<string>("startOneClick", { slug: task.slug });
+      const nextTask = await call<string>("startOneClick", { libraryKey: task.libraryKey, slug: task.slug });
       toast("已继续下载，已完成文件和进度会保留");
       onOpenTask(nextTask || task.id);
     } catch (e) {
@@ -1275,7 +1275,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
     if (!task.slug || busyAction) return;
     setBusyAction("rebuild");
     try {
-      await call("startRefreshWeb", { slug: task.slug });
+      await call("startRefreshWeb", { libraryKey: task.libraryKey, slug: task.slug });
       toast("重建任务已加入任务中心，将补齐封面与网页");
     } catch (e) {
       toast((e as Error).message, true);

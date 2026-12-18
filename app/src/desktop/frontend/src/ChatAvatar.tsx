@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { call } from "./rpc";
 import { chatDisplayName } from "./chatDisplay";
+import { onlineArchiveMatches } from "./onlineArchiveMatches";
 import type { ChatRow, OnlineChat, OnlineChats } from "./types";
 
 export type LocalChatAvatar = { peer: string; name: string; avatar?: string; onlineAvatar?: string; color?: string; fontFamily?: string; fontSize?: number; fontColor?: string; fontWeight?: number };
@@ -89,7 +90,7 @@ export function ChatAvatar({ name, peer, avatar, color, fontFamily, fontSize, fo
       : <span className={avatarClassName} style={style}>{Array.from(name.trim())[0] || "?"}</span>;
 }
 
-export function useLocalChatAvatars(chats: ChatRow[], libraryKey: string, enabled: boolean) {
+export function useLocalChatAvatars(chats: ChatRow[], libraryKey: string, enabled: boolean, sessionVersion: number) {
   const [snapshot, setSnapshot] = useState<OnlineChat[]>([]);
   const [downloaded, setDownloaded] = useState<Record<string, string>>({});
   const downloadedRef = useRef(downloaded);
@@ -106,7 +107,7 @@ export function useLocalChatAvatars(chats: ChatRow[], libraryKey: string, enable
   useEffect(() => {
     const controller = new AbortController();
     const currentGeneration = ++generation.current;
-    const identity = `${libraryKey}|${enabled}`;
+    const identity = `${libraryKey}|${enabled}|${sessionVersion}`;
     if (loadedKey.current !== identity) {
       loadedKey.current = identity;
       attempted.current.clear();
@@ -122,27 +123,13 @@ export function useLocalChatAvatars(chats: ChatRow[], libraryKey: string, enable
       } catch { /* keep cached avatars */ }
     })();
     return () => controller.abort();
-  }, [libraryKey, enabled]);
+  }, [libraryKey, enabled, sessionVersion]);
 
-  const matches = useMemo(() => {
-    const result: Record<string, OnlineChat> = {};
-    const byID = new Map<string, OnlineChat[]>();
-    const bySlug = new Map<string, OnlineChat[]>();
-    for (const online of snapshot) {
-      const id = String(online.id);
-      byID.set(id, [...(byID.get(id) ?? []), online]);
-      if (online.localSlug) bySlug.set(online.localSlug, [...(bySlug.get(online.localSlug) ?? []), online]);
-    }
-    for (const chat of chats) {
-      const candidates = chat.id ? (byID.get(String(chat.id)) ?? []) : (bySlug.get(chat.slug) ?? []);
-      if (candidates.length === 1) result[chat.slug] = candidates[0];
-    }
-    return result;
-  }, [chats, snapshot]);
+  const matches = useMemo(() => onlineArchiveMatches(chats, snapshot).bySlug, [chats, snapshot]);
 
   useEffect(() => {
     const controller = new AbortController();
-    const peers = [...new Set(Object.values(matches).filter((chat) => chat.hasPhoto && !chat.avatar && !downloadedRef.current[chat.peer] && !attempted.current.has(chat.peer)).map((chat) => chat.peer))];
+    const peers = [...new Set([...matches.values()].filter((chat) => chat.hasPhoto && !chat.avatar && !downloadedRef.current[chat.peer] && !attempted.current.has(chat.peer)).map((chat) => chat.peer))];
     void (async () => {
       for (let offset = 0; offset < peers.length && !controller.signal.aborted; offset += 16) {
         const batch = peers.slice(offset, offset + 16);
@@ -161,7 +148,7 @@ export function useLocalChatAvatars(chats: ChatRow[], libraryKey: string, enable
   const avatars = useMemo(() => {
     const result: Record<string, LocalChatAvatar> = {};
     for (const chat of chats) {
-      const matched = matches[chat.slug];
+      const matched = matches.get(chat.slug);
       const onlineAvatar = downloaded[matched?.peer || ""] || matched?.avatar;
       const customAvatar = chat.avatarFile
         ? `/api/chat-avatar?k=${encodeURIComponent(libraryKey)}&slug=${encodeURIComponent(chat.slug)}&f=${encodeURIComponent(chat.avatarFile)}`

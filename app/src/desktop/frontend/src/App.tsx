@@ -151,7 +151,8 @@ export default function App() {
   const [expandedChatGroups, setExpandedChatGroups] = useState<Set<string>>(new Set());
   const [sideDrag, setSideDrag] = useState<{ kind: "chat" | "group"; id: string } | null>(null);
   const [sideDrop, setSideDrop] = useState<{ kind: "chat" | "group"; id: string; pos: "before" | "after" | "into" } | null>(null);
-  const { avatars: localAvatars, downloaded: onlineAvatarImages, applyOnlineSnapshot } = useLocalChatAvatars(chats, boot?.libraryKey ?? "", !!boot?.hasSession);
+  const [sessionVersion, setSessionVersion] = useState(0);
+  const { avatars: localAvatars, downloaded: onlineAvatarImages, applyOnlineSnapshot } = useLocalChatAvatars(chats, boot?.libraryKey ?? "", !!boot?.hasSession, sessionVersion);
   const [chatsStatus, setChatsStatus] = useState<"loading" | "ready" | "error">("loading");
   const chatsRef = useRef<ChatRow[]>([]);
   chatsRef.current = chats;
@@ -353,6 +354,7 @@ export default function App() {
       setBoot(next);
       if (!sameLibrary) {
         setSidebarDetailSlug("");
+        setDownloadTarget(null);
         setChats([]);
         setChatGroups([]);
         setOrganizerOpen(false);
@@ -392,6 +394,16 @@ export default function App() {
       }
     });
   }, []);
+
+  const refreshSession = useCallback(() => {
+    setSessionVersion(version => version + 1);
+    setDownloadTarget(null);
+    refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (login?.state === "success") refreshSession();
+  }, [login?.id, login?.state, refreshSession]);
 
   const applyMediaSummary = useCallback((libraryKey: string, slug: string, summary: MediaSummary) => {
     if (libraryKey !== activeLibraryKey.current) return;
@@ -643,6 +655,7 @@ export default function App() {
       running,
       history,
       refresh,
+      refreshSession,
       openChatOrganizer: () => setOrganizerOpen(true),
       applyOnlineSnapshot,
       onlineAvatarImages,
@@ -661,7 +674,7 @@ export default function App() {
       applyPrefs: setPrefs,
       setToastSeconds,
     }),
-    [boot, chats, chatGroups, chatsStatus, selected, dl, op, done, login, running, history, tasks, prefs, onlineRequest, go, refresh, applyMediaSummary, toast, setToastSeconds, applyOnlineSnapshot, onlineAvatarImages, localAvatars]
+    [boot, chats, chatGroups, chatsStatus, selected, dl, op, done, login, running, history, tasks, prefs, onlineRequest, go, refresh, refreshSession, applyMediaSummary, toast, setToastSeconds, applyOnlineSnapshot, onlineAvatarImages, localAvatars]
   );
 
   useEffect(() => {
@@ -791,8 +804,7 @@ export default function App() {
     if (!pending?.paths?.length) return;
     setDropBusy(true);
     try {
-      await call("importJSON", { paths: pending.paths });
-      await call<Bootstrap>("bootstrap").then(setBoot).catch(() => undefined);
+      await call("importJSON", { libraryKey: boot?.libraryKey, paths: pending.paths });
       refresh();
       toast(`已导入 ${pending.paths.length} 个 result.json`);
       closePending();
@@ -811,13 +823,12 @@ export default function App() {
     try {
       for (const folder of pending.folders) {
         try {
-          await call("importOfficial", { folder, mode: dropMode });
+          await call("importOfficial", { libraryKey: boot?.libraryKey, folder, mode: dropMode });
           ok++;
         } catch (e) {
           toast((e as Error).message, true);
         }
       }
-      await call<Bootstrap>("bootstrap").then(setBoot).catch(() => undefined);
       refresh();
       if (ok > 0) toast(`已导入 ${ok} 个官方导入`);
       closePending();
@@ -1334,10 +1345,10 @@ export default function App() {
 
         <main className="main">
           <div className="scroll" ref={scrollArea}>
-            {page === "home" && <Home ctx={ctx} />}
-            {page === "online" && <OnlineChatsPage ctx={ctx} />}
+            {page === "home" && <Home key={boot?.libraryKey} ctx={ctx} />}
+            {page === "online" && <OnlineChatsPage key={`${boot?.libraryKey}:${sessionVersion}`} ctx={ctx} />}
             {(page === "chats" || (page === "settings" && galleryReturn.current !== null && galleryReturn.current.libraryKey === boot?.libraryKey)) && (
-              <Activity mode={page === "chats" ? "visible" : "hidden"}><Chats ctx={ctx} /></Activity>
+              <Activity mode={page === "chats" ? "visible" : "hidden"}><Chats key={sessionVersion} ctx={ctx} /></Activity>
             )}
             {page === "library" && <Library ctx={ctx} remoteRequest={remoteRequest} onRemoteHandled={() => setRemoteRequest(0)} onRemoteClosed={() => {
               if (planRecovery !== "remote") return;
@@ -1530,7 +1541,7 @@ export default function App() {
       })()}
 
       {downloadTarget && (
-        <OnlineUpdateDialog
+        <OnlineUpdateDialog libraryKey={boot?.libraryKey}
           target={downloadTarget}
           onClose={() => setDownloadTarget(null)}
           onStarted={(taskId) => { setDownloadTarget(null); if (taskId) openTask(taskId); }}

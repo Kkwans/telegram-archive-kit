@@ -495,6 +495,9 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &p)
 	}
+	if needsOpenLibrary(method) && p.LibraryKey != "" && p.LibraryKey != b.facade.LibraryKey() {
+		return nil, errors.New("档案库已切换，请在当前档案库重新操作")
+	}
 	switch method {
 	case "ping":
 		return b.facade.Ping(), nil
@@ -650,6 +653,10 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "importOfficial":
 		return b.facade.ImportOfficial(p.Folder, p.Slug, p.Mode)
 	case "deleteChat":
+		// archiveMu also serializes switches and automatic remote activation.
+		if p.LibraryKey == "" {
+			return nil, errors.New("档案库已切换，请重新确认要删除的聊天")
+		}
 		return nil, b.facade.DeleteChat(p.Slug)
 	case "verifyChat":
 		return b.facade.VerifyChat(p.Slug)

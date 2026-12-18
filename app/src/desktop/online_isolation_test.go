@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	takapp "telegramarchivekit/internal/app"
@@ -62,5 +66,44 @@ func TestAccountChangeDropsPreparedExportsAndStaleResponses(t *testing.T) {
 	b.online.saveCache(ns, old)
 	if b.online.Cached(ns) == nil {
 		t.Fatal("new login cannot update the snapshot")
+	}
+}
+
+func TestDeleteRequestForPreviousLibraryIsRejected(t *testing.T) {
+	b := isolationBridge(t)
+	old := b.facade.LibraryKey()
+	newRoot := t.TempDir()
+	if err := b.facade.SwitchLibrary(newRoot); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(newRoot, "chats", "chat-same")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "workspace.json")
+	if err := os.WriteFile(file, []byte(`{"slug":"chat-same","chat":{"id":"42","name":"same"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"startOneClick", "startRefreshWeb", "startExportChat", "onlineExport", "startSyncAllMissing", "startImportJSON"} {
+		raw, _ := json.Marshal(apiParams{Slug: "chat-same", LibraryKey: old})
+		if _, err := b.dispatch(context.Background(), method, raw); err == nil || err.Error() != "档案库已切换，请在当前档案库重新操作" {
+			t.Fatalf("%s accepted another library or ran before checking it: %v", method, err)
+		}
+	}
+	for _, key := range []string{old, ""} {
+		raw, _ := json.Marshal(apiParams{Slug: "chat-same", LibraryKey: key})
+		if _, err := b.dispatch(context.Background(), "deleteChat", raw); err == nil {
+			t.Fatal("stale deletion succeeded")
+		}
+		if _, err := os.Stat(file); err != nil {
+			t.Fatal("lost the newly selected workspace")
+		}
+	}
+	raw, _ := json.Marshal(apiParams{Slug: "chat-same", LibraryKey: b.facade.LibraryKey()})
+	if _, err := b.dispatch(context.Background(), "deleteChat", raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("valid delete did not remove fixture")
 	}
 }

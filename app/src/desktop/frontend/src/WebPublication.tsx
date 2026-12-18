@@ -474,7 +474,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
   async function rebuildAllWeb() {
     setRebuildingAll(true);
     try {
-      const { taskId } = await call<{ taskId: string }>("startRefreshAllWeb");
+      const { taskId } = await call<{ taskId: string }>("startRefreshAllWeb", { libraryKey: ctx.boot?.libraryKey });
       ctx.toast("已加入重建全部网页任务", "success", { label: "查看任务", run: () => ctx.openTask(taskId) });
     } catch (error) {
       ctx.toast((error as Error).message, "error");
@@ -485,7 +485,7 @@ export function WebPublication({ ctx }: { ctx: PageCtx }) {
 
   async function rebuildSingleChat(chat: Chat) {
     try {
-      await call("startRefreshWeb", { slug: chat.slug });
+      await call("startRefreshWeb", { libraryKey: ctx.boot?.libraryKey, slug: chat.slug });
       ctx.toast(`已加入重建「${chat.name}」网页任务`, "success");
     } catch (error) {
       ctx.toast((error as Error).message, "error");

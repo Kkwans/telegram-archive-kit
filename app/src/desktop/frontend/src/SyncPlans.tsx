@@ -5,7 +5,6 @@ import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
 import { chatPlanOwners, matchesOnlineChatFilter, matchesOnlineChatSearch, ONLINE_CHAT_FILTERS, onlineChatOwnership, onlineChatTypeMeta, type OnlineChatFilter } from "./onlineChatFilters";
-import { refreshOnlineChats, reuseOnlineChats } from "./onlineChatsCache";
 import { call } from "./rpc";
 import { Select } from "./Select";
 import type { Bootstrap, OnlineChat, OnlineChats, TaskInfo } from "./types";
@@ -784,34 +783,33 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
 
   useEffect(() => {
     if (!canFetchChats) { setOnline(null); setLoading(false); setChatError(""); return; }
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const force = refreshSeq > 0;
     setLoading(true);
     setChatError("");
     void (async () => {
-      let cached: OnlineChats | null = null;
-      try { cached = await call<OnlineChats | null>("onlineChatsCached"); } catch { /* refresh without a local snapshot */ }
-      if (cancelled) return;
-      const snapshot = reuseOnlineChats(cached);
-      if (snapshot) setOnline(snapshot);
+      // Only the backend can associate a namespace with the current session and library.
+      const snapshot = await call<OnlineChats | null>("onlineChatsCached", undefined, signal).catch(() => null);
+      if (signal.aborted) return;
+      setOnline(snapshot);
       if (snapshot?.chats.length && !force) {
         setLoading(false);
         return;
       }
       try {
-        const key = snapshot?.accountKey ?? `${boot?.configPath ?? ""}|${initialLibrary.key ?? ""}`;
-        const next = await refreshOnlineChats(key);
-        if (cancelled) return;
+        const next = await call<OnlineChats>("onlineChats", { timeout: 35 }, signal);
+        if (signal.aborted) return;
         setOnline(next);
         if (next.error) setChatError(next.error);
       } catch (e) {
-        if (!cancelled) setChatError((e as Error).message);
+        if (!signal.aborted) setChatError((e as Error).message);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!signal.aborted) setLoading(false);
       }
     })();
-    return () => { cancelled = true; };
-  }, [canFetchChats, refreshSeq]);
+    return () => controller.abort();
+  }, [canFetchChats, refreshSeq, boot?.libraryKey]);
 
   const allChats = useMemo<Array<Omit<OnlineChat, "id" | "hasPhoto"> & { id?: number }>>(() => {
     const chats = online?.chats ?? [];

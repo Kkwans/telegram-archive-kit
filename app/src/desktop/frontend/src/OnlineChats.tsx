@@ -676,14 +676,14 @@ export function OnlineChatsPage({ ctx }: { ctx: PageCtx }) {
       )}
 
       {previewTarget && (
-        <OnlineUpdateDialog
+        <OnlineUpdateDialog libraryKey={ctx.boot?.libraryKey}
           target={previewTarget}
           onClose={() => setPreviewTarget(null)}
           onStarted={(taskId) => ctx.openTask(taskId)}
           toast={ctx.toast}
         />
       )}
-      {batchOpen && <AllOnlineUpdateDialog chats={ctx.chats} selectedOnline={selectedOnline} availableOnline={chats} onClose={() => setBatchOpen(false)} onStarted={(taskId) => { setBatchOpen(false); setCheckedPeers(new Set()); if (taskId) ctx.openTask(taskId); }} toast={ctx.toast} />}
+      {batchOpen && <AllOnlineUpdateDialog libraryKey={ctx.boot?.libraryKey} chats={ctx.chats} selectedOnline={selectedOnline} availableOnline={chats} onClose={() => setBatchOpen(false)} onStarted={(taskId) => { setBatchOpen(false); setCheckedPeers(new Set()); if (taskId) ctx.openTask(taskId); }} toast={ctx.toast} />}
     </>
   );
 }

@@ -561,6 +561,8 @@ export function ProxyPage({
   const [egressBannerOpen, setEgressBannerOpen] = useState(false);
   const [checkingEgress, setCheckingEgress] = useState(false);
   const autoProbedKeyRef = useRef("");
+  const manualEgress = useRef<AbortController | null>(null);
+  const statusRead = useRef<AbortController | null>(null);
 
   // Add/Edit Profile Modal
   const [modalMode, setModalMode] = useState<"add" | "edit" | null>(null);
@@ -617,11 +619,9 @@ export function ProxyPage({
   const [managerDropIdx, setManagerDropIdx] = useState<number | null>(null);
 
   const applyStatus = useCallback((next: ProxyStatus) => {
+    statusRead.current?.abort();
     cachedProxyStatus = next;
     setStatus(next);
-    if (next.activeEgress?.ok) {
-      setEgress(next.activeEgress);
-    }
     setDelays((prev) => {
       const merged = { ...prev };
       for (const g of next.groups || []) {
@@ -641,13 +641,19 @@ export function ProxyPage({
   }, []);
 
   const refresh = useCallback(async () => {
+    statusRead.current?.abort();
+    const controller = new AbortController();
+    statusRead.current = controller;
     try {
-      const next = await call<ProxyStatus>("proxyStatus");
-      applyStatus(next);
+      const next = await call<ProxyStatus>("proxyStatus", undefined, controller.signal);
+      if (!controller.signal.aborted) applyStatus(next);
     } catch (e) {
-      toast((e as Error).message, "error");
+      if (!controller.signal.aborted) toast((e as Error).message, "error");
     } finally {
-      setLoading(false);
+      if (statusRead.current === controller) {
+        statusRead.current = null;
+        setLoading(false);
+      }
     }
   }, [applyStatus, toast]);
 
@@ -675,6 +681,7 @@ export function ProxyPage({
   useEffect(() => {
     void refresh();
     return () => {
+      statusRead.current?.abort();
       groupTestAbort.current?.abort();
     };
   }, [refresh]);
@@ -699,6 +706,14 @@ export function ProxyPage({
   // Automatically probe the REAL egress region whenever the active running node changes
   const displayEffectiveNode = status?.effectiveNode || status?.activeNode || "";
   useEffect(() => {
+    setEgress(null);
+    setEgressBannerOpen(false);
+    setCheckingEgress(false);
+    autoProbedKeyRef.current = "";
+    return () => manualEgress.current?.abort();
+  }, [status?.running, status?.activeProfileId, displayEffectiveNode]);
+
+  useEffect(() => {
     if (!status?.running || !status.activeProfileId || !displayEffectiveNode) {
       autoProbedKeyRef.current = "";
       return;
@@ -717,7 +732,7 @@ export function ProxyPage({
     const timer = window.setTimeout(() => {
       call<ProxyEgress>("proxyCheckEgress", undefined, controller.signal)
         .then((res) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || (res.nodeName && res.nodeName !== displayEffectiveNode)) return;
           setEgress(res);
         })
         .catch(() => {
@@ -1147,9 +1162,12 @@ export function ProxyPage({
   };
 
   const checkEgress = async () => {
+    const controller = new AbortController();
+    manualEgress.current = controller;
     setCheckingEgress(true);
     try {
-      const res = await call<ProxyEgress>("proxyCheckEgress");
+      const res = await call<ProxyEgress>("proxyCheckEgress", undefined, controller.signal);
+      if (controller.signal.aborted || (res.nodeName && res.nodeName !== displayEffectiveNode)) return;
       setEgress(res);
       setEgressBannerOpen(true);
       if (res.ok) {
@@ -1158,9 +1176,9 @@ export function ProxyPage({
         toast(res.error || "出口验证失败", "error");
       }
     } catch (e) {
-      toast((e as Error).message, "error");
+      if (!controller.signal.aborted) toast((e as Error).message, "error");
     } finally {
-      setCheckingEgress(false);
+      if (!controller.signal.aborted) setCheckingEgress(false);
     }
   };
 
