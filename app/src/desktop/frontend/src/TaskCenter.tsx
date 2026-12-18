@@ -46,7 +46,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { SyncPlans, type SyncPlanLocation } from "./SyncPlans";
 import type { Bootstrap, TaskDetail, TaskInfo, TaskRow } from "./types";
 import "./TaskDetails.css";
-import { TaskChatButton } from "./TaskChatButton";
+import { TaskChatButton, useTaskChatSlug } from "./TaskChatButton";
 import { bytes, dateTime, dateTimePrecise, duration, rate, rateParts } from "./format";
 import { buildSmoothAreaPath, buildSmoothLinePath, pickSteppedRateCeiling } from "./chartUtils";
 
@@ -1082,6 +1082,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const meta = kindMeta(task.kind);
   const planned = task.kind === "sync-plan";
   const batchTask = task.kind === "online-update-batch";
+  const chatSlug = useTaskChatSlug(task);
   const batchItems = task.batch ?? [];
   const batchHasUnfinished = batchItems.some((item) => item.state !== "done");
   // Plan-sync tasks are download tasks too; only non-download records keep the
@@ -1229,10 +1230,10 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   };
 
   const resume = async () => {
-    if (!task.slug || busyAction) return;
+    if (!chatSlug || busyAction) return;
     setBusyAction("resume");
     try {
-      const nextTask = await call<string>("startOneClick", { libraryKey: task.libraryKey, slug: task.slug });
+      const nextTask = await call<string>("startOneClick", { libraryKey: task.libraryKey, slug: chatSlug });
       toast("已继续下载，已完成文件和进度会保留");
       onOpenTask(nextTask || task.id);
     } catch (e) {
@@ -1272,10 +1273,10 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   };
 
   const rebuild = async () => {
-    if (!task.slug || busyAction) return;
+    if (!chatSlug || busyAction) return;
     setBusyAction("rebuild");
     try {
-      await call("startRefreshWeb", { libraryKey: task.libraryKey, slug: task.slug });
+      await call("startRefreshWeb", { libraryKey: task.libraryKey, slug: chatSlug });
       toast("重建任务已加入任务中心，将补齐封面与网页");
     } catch (e) {
       toast((e as Error).message, true);
@@ -1305,23 +1306,23 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           <ArrowLeft size={14} /> {backLabel || (fromPlan ? "返回同步计划" : "返回任务中心")}
         </button>
         <div className="actions">
-          {sameLibrary && !batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} />}
+          {sameLibrary && !batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} libraryKey={task.libraryKey} chatType={task.chatType} />}
           {planned && <button className="btn ghost" onClick={() => onOpenPlans(task.planId, task.planRunId)}><CalendarClock size={13} /> 查看同步计划</button>}
           {!planned && !batchTask && task.kind !== "sync-all" && running && !building && !pausing && (
             <button className="btn ghost" onClick={openConfig}>
               <SlidersHorizontal size={13} /> 下载配置
             </button>
           )}
-          {sameLibrary && !building && !batchTask && task.slug && (!planned || !running) && (
+          {sameLibrary && !building && !batchTask && chatSlug && (!planned || !running) && (
             <button className="btn ghost" disabled={!!busyAction} onClick={() => void rebuild()} data-tip="重新生成数据、网页与缺失的视频封面">
               {busyAction === "rebuild" ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
               重建网页
             </button>
           )}
-          {sameLibrary && !batchTask && task.slug && (
+          {sameLibrary && !batchTask && chatSlug && (
             <button
               className="btn ghost"
-              onClick={() => call("openLibrary", { slug: task.slug }).catch((e: Error) => toast(e.message, true))}
+              onClick={() => call("openLibrary", { slug: chatSlug, libraryKey: task.libraryKey }).catch((e: Error) => toast(e.message, true))}
             >
               <Globe size={13} /> 打开档案库网页
             </button>
@@ -1332,7 +1333,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
               {batchTask ? "结束批量更新" : "结束任务"}
             </button>
           )}
-          {sameLibrary && !planned && task.slug && (failed || partial || paused) && (
+          {sameLibrary && !planned && chatSlug && (failed || partial || paused) && (
             <button className="btn primary" disabled={!!busyAction} onClick={() => void resume()}>
               {busyAction === "resume" ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
               继续下载
@@ -1378,7 +1379,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           <tbody>{task.batch.map((item) => <tr key={item.slug}>
             <td>{item.name}</td>
             <td data-tip={item.error}>{stopped && !item.state ? "未执行" : item.status}{item.error && item.state === "done" && " · 封面待补齐"}</td>
-            <td className="center">{sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} />}</td>
+            <td className="center">{sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.chatId} chatType={item.chatType} peer={item.peer} />}</td>
           </tr>)}</tbody>
         </table>
       </section>}
@@ -1441,7 +1442,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
                       <b data-tip={item.name}>{item.name}</b>
                       {item.onlineName && item.onlineName !== item.name && <small>在线：{item.onlineName}</small>}
                     </span>
-                    {sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.peer?.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />}
+                    {sameLibrary && <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.chatId} chatType={item.chatType} peer={item.peer} />}
                   </span>
                 </td>
                 <td className="batch-col-new center">{(item.messages ?? 0).toLocaleString()}</td>
@@ -1893,6 +1894,7 @@ export function TasksPage({
     if (!active || !liveSummary) return;
     if (
       liveSummary.state === active.state &&
+      liveSummary.slug === active.slug && liveSummary.chatId === active.chatId && liveSummary.chatType === active.chatType &&
       liveSummary.done === active.done &&
       liveSummary.detail === active.detail &&
       liveSummary.retryCount === active.retryCount
@@ -1909,7 +1911,8 @@ export function TasksPage({
       })
       .catch(() => { /* Next scheduled poll will catch up. */ });
     return () => { cancelled = true; };
-  }, [active?.id, active?.state, active?.done, active?.detail, active?.retryCount, liveSummary?.state, liveSummary?.done, liveSummary?.detail, liveSummary?.retryCount]);
+  }, [active?.id, active?.state, active?.done, active?.detail, active?.retryCount, active?.slug, active?.chatId, active?.chatType,
+    liveSummary?.slug, liveSummary?.chatId, liveSummary?.chatType, liveSummary?.state, liveSummary?.done, liveSummary?.detail, liveSummary?.retryCount]);
 
   useEffect(() => {
     if (!active) return;
@@ -2067,11 +2070,11 @@ export function TasksPage({
       <div className="batch-chat" key={index}>
         <span className="batch-chat-text"><b>{item.name}</b></span>
         <small>{item.status}</small>
-        {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton compact slug={item.slug} name={item.name} beforeOpen={closeModal} />}
+        {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton compact slug={item.slug} name={item.name} chatId={item.chatId} chatType={item.chatType} peer={item.peer} beforeOpen={closeModal} />}
       </div>
     ))}</div>}
     <div className="modal-actions">
-      {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} beforeOpen={closeModal} />}
+      {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} libraryKey={modalTask.libraryKey} chatType={modalTask.chatType} beforeOpen={closeModal} />}
       <button className="btn ghost" onClick={closeModal}><X size={12} /> 关闭</button>
     </div>
   </>;

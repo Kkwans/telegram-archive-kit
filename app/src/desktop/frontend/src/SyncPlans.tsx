@@ -693,7 +693,7 @@ function TargetTable({
         openContextMenu(e, items);
       }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
         <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b>
-          <TaskChatButton compact slug={task?.slug || target.slug} name={target.name} chatId={task?.chatId || target.peer.match(/^(?:chat|channel|user):(\d+)$/)?.[1]} />
+          <TaskChatButton compact slug={task?.slug || target.slug} name={target.name} peer={target.peer} chatId={task?.chatId} chatType={task?.chatType} />
         </div></td>
         <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
         <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>

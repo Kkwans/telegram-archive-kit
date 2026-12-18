@@ -1,7 +1,7 @@
 import type { ChatRow, OnlineChat } from "./types";
 
 // Keep this aligned with CompatibleChatTypes and onlineMatchesLocalType in Go.
-function family(type?: string) {
+export function chatFamily(type?: string) {
   const kind = type?.trim().toLowerCase() ?? "";
   if (["private", "personal_chat", "private_chat", "bot", "bot_chat", "user"].includes(kind)) return "user";
   if (kind === "chat" || kind.includes("group")) return "group";
@@ -10,10 +10,10 @@ function family(type?: string) {
 }
 
 function compatible(peer: OnlineChat, chat: ChatRow) {
-  const local = family(chat.type);
+  const local = chatFamily(chat.type);
   if (!local) return true;
   if (!peer.type && peer.peer.startsWith("channel:")) return local !== "user";
-  const remote = family(peer.type || peer.peer.split(":")[0]);
+  const remote = chatFamily(peer.type || peer.peer.split(":")[0]);
   return !remote || remote === local;
 }
 

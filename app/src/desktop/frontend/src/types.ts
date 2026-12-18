@@ -282,6 +282,8 @@ export interface HomeStats {
 
 export interface TaskBatchItem {
   name: string;
+  chatId?: string;
+  chatType?: string;
   onlineName?: string;
   slug?: string;
   peer?: string;
@@ -315,6 +317,7 @@ export interface TaskInfo {
   title: string;
   chat?: string;
   chatId?: string;
+  chatType?: string;
   slug?: string;
   mode?: string;
   source?: string;

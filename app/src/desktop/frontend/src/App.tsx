@@ -41,7 +41,7 @@ import { ChatOrganizationDialog } from "./ChatOrganizationDialog";
 import { ChatAvatar, useLocalChatAvatars } from "./ChatAvatar";
 import { Account, ChatDetailModal, Chats, Diagnostics, Home, Library, SettingsPage, type PageCtx } from "./pages";
 import { TasksPage } from "./TaskCenter";
-import { TaskChatContext } from "./TaskChatButton";
+import { TaskChatProvider, type TaskChatSnapshot } from "./TaskChatButton";
 import type { SyncPlanLocation } from "./SyncPlans";
 import { OnlineChatsPage } from "./OnlineChats";
 import { Select } from "./Select";
@@ -193,6 +193,8 @@ export default function App() {
   const seenTasks = useRef(new Map<string, string>());
   const tasksReady = useRef(false);
   const libraryLoad = useRef<AbortController | null>(null);
+  const taskRefreshPending = useRef(false);
+  const libraryResult = useRef<Promise<TaskChatSnapshot | null> | null>(null);
   const activeLibraryKey = useRef("");
   const summariesDuringLoad = useRef(new Map<string, MediaSummary>());
   const galleryReturn = useRef<{
@@ -364,14 +366,14 @@ export default function App() {
       }
       return { next, key, sameLibrary };
     });
-    void Promise.allSettled([
+    libraryResult.current = Promise.allSettled([
       bootstrap,
       call<{ libraryKey: string; chats: ChatRow[]; groups?: ChatGroup[] }>("listChats", undefined, signal),
     ]).then(([bootResult, list]) => {
-      if (signal.aborted) return;
+      if (signal.aborted) return null;
       if (bootResult.status !== "fulfilled" || !bootResult.value) {
         setChatsStatus((status) => status === "ready" ? status : "error");
-        return;
+        return null;
       }
       const { next, key, sameLibrary } = bootResult.value;
       if (list.status === "fulfilled" && list.value.libraryKey === key) {
@@ -384,16 +386,33 @@ export default function App() {
         setChatGroups(list.value.groups ?? []);
         setChatsStatus("ready");
         setSelected((prev) => (sameLibrary && rows.some((row) => row.slug === prev) ? prev : rows.find((row) => row.current)?.slug || rows[0]?.slug || ""));
+        return { libraryKey: key, chats: rows };
       } else {
         setChatsStatus((status) => status === "ready" ? status : "error");
+        return null;
       }
     }).finally(() => {
       if (libraryLoad.current === controller) {
         libraryLoad.current = null;
         summariesDuringLoad.current.clear();
+        if (taskRefreshPending.current && !signal.aborted) {
+          taskRefreshPending.current = false;
+          refresh();
+        }
       }
     });
   }, []);
+
+  const reloadTaskChats = useCallback(async () => {
+    if (!libraryLoad.current) refresh();
+    // A new completion or reconnect can cancel a slow directory read.
+    // Follow the replacement instead of using the cancelled result.
+    for (;;) {
+      const pending = libraryResult.current;
+      const result = await pending;
+      if (pending === libraryResult.current) return result;
+    }
+  }, [refresh]);
 
   const refreshSession = useCallback(() => {
     setSessionVersion(version => version + 1);
@@ -679,9 +698,9 @@ export default function App() {
 
   useEffect(() => {
     if (!tasksReady.current) {
-      // The first render still has no tasks; seed from the first non-empty
-      // snapshot so history restored from disk never replays as new toasts.
-      if (tasks.length === 0) return;
+      // Even an empty first snapshot is a baseline. A short task may finish
+      // entirely between two polls and never be observed as running.
+      if (!desktopContent.current) return;
       tasks.forEach((t) => seenTasks.current.set(t.id, t.state));
       tasksReady.current = true;
       return;
@@ -690,6 +709,9 @@ export default function App() {
     tasks.forEach((t) => {
       const prev = seenTasks.current.get(t.id);
       seenTasks.current.set(t.id, t.state);
+      if (!prev && t.state !== "running" && t.state !== "retrying" && (t.slug || t.batch?.length)) {
+        completed = true;
+      }
       const justFinished = (prev === "running" || prev === "retrying") && t.state !== "running" && t.state !== "retrying";
       if (justFinished) {
         completed = true;
@@ -706,7 +728,10 @@ export default function App() {
         toast(warning ? `${text} · ${warning}` : text, t.state === "failed" ? "error" : warning ? "warning" : "info");
       }
     });
-    if (completed) refresh();
+    if (completed) {
+      if (libraryLoad.current) taskRefreshPending.current = true;
+      else refresh();
+    }
   }, [tasks, refresh, toast]);
 
   interface Command {
@@ -1360,15 +1385,8 @@ export default function App() {
               tabRequest={proxyTabRequest} onTabRequestHandled={consumeProxyTabRequest} />}
             {page === "account" && <Account ctx={ctx} />}
             {page === "tasks" && (
-              <TaskChatContext.Provider value={(slug, id) => {
-                const chat = chats.find((row) => row.slug === slug);
-                if (!chat || (id && chat.id && chat.id !== id)) {
-                  toast("当前档案库中找不到对应聊天，正在刷新列表，请稍后重试。", true);
-                  refresh();
-                  return;
-                }
-                setSidebarDetailSlug(chat.slug);
-              }}>
+              <TaskChatProvider chats={chats} libraryKey={boot?.libraryKey ?? ""}
+                reload={reloadTaskChats} open={setSidebarDetailSlug} toast={toast}>
               <TasksPage
                 tasks={tasks}
                 boot={boot}
@@ -1388,7 +1406,7 @@ export default function App() {
                 onDelete={(ids) => setTasks((list) => list.filter((t) => !ids.includes(t.id)))}
                 toast={toast}
               />
-              </TaskChatContext.Provider>
+              </TaskChatProvider>
             )}
             {page === "settings" && <SettingsPage ctx={ctx} />}
             {page === "diagnostics" && <Diagnostics ctx={ctx} />}
