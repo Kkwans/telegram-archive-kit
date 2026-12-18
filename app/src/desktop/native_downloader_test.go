@@ -15,6 +15,7 @@ import (
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	takapp "telegramarchivekit/internal/app"
 	"telegramarchivekit/internal/archive"
@@ -278,6 +279,51 @@ func TestPartFileChunkBitmapPauseResumeAndCommit(t *testing.T) {
 	}
 }
 
+func TestPartFileResumeRechecksTruncatedChunks(t *testing.T) {
+	cache, media := t.TempDir(), t.TempDir()
+	payload := bytes.Repeat([]byte{0xab}, 2*nativeChunkSize+37)
+	open := func() *partFile {
+		p, err := openPartFile(cache, 123, 7, 999, int64(len(payload)), "test.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.ClosePreserve() })
+		return p
+	}
+	p := open()
+	for i := 0; i < 2; i++ {
+		if err := p.WriteChunk(i, payload[i*nativeChunkSize:(i+1)*nativeChunkSize]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.ClosePreserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(p.dataPath, nativeChunkSize+1); err != nil {
+		t.Fatal(err)
+	}
+	if got := peekPartResumedBytes(cache, 123, 7); got != nativeChunkSize {
+		t.Errorf("preview counted %d bytes, want one intact chunk", got)
+	}
+	resumed := open()
+	if got := resumed.ResumedBytes(); got != nativeChunkSize {
+		t.Errorf("resumed %d bytes, want one intact chunk", got)
+	}
+	for _, i := range resumed.MissingChunks() {
+		if err := resumed.WriteChunk(i, payload[i*nativeChunkSize:min((i+1)*nativeChunkSize, len(payload))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path, err := resumed.CommitToMediaDir(t.Context(), media, "test.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("committed corrupt media after resume (size %d, err %v)", len(got), err)
+	}
+}
+
 func TestPartFileInvalidatesStaleDocIDOrSize(t *testing.T) {
 	cacheDir := t.TempDir()
 	totalSize := int64(2 * nativeChunkSize)
@@ -482,6 +528,86 @@ func TestRecycleAllRestoresFullTargetWorkersEvenIfPreviouslyLost(t *testing.T) {
 	}
 	if got := pool.HomeSlotCount(); got != 4 {
 		t.Fatalf("expected primary + 3 fresh workers = 4 slots, got %d", got)
+	}
+}
+
+type nativeMediaFixture struct {
+	peerID int64
+	docID  int64
+}
+
+func (s nativeMediaFixture) Invoke(_ context.Context, in bin.Encoder, out bin.Decoder) error {
+	switch req := in.(type) {
+	case *tg.MessagesGetMessagesRequest:
+		out.(*tg.MessagesMessagesBox).Messages = &tg.MessagesMessages{Messages: []tg.MessageClass{
+			&tg.Message{ID: 4, PeerID: &tg.PeerChat{ChatID: s.peerID},
+				Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: s.docID, Size: nativeChunkSize + 1, DCID: 1}}},
+		}}
+	case *tg.UploadGetFileRequest:
+		if req.Location.(*tg.InputDocumentFileLocation).ID == 1 {
+			return tgerr.New(400, "FILE_REFERENCE_EXPIRED")
+		}
+		out.(*tg.UploadFileBox).File = &tg.UploadFile{Bytes: []byte{0xbb}}
+	default:
+		return errors.New("unexpected fixture request")
+	}
+	return nil
+}
+
+func TestNativeMediaLocationRejectsUnrelatedDialog(t *testing.T) {
+	api := tg.NewClient(nativeMediaFixture{peerID: 8, docID: 2})
+	locations, err := fetchMediaLocations(t.Context(), api, &tg.InputPeerChat{ChatID: 7}, []int{4}, map[int]takapp.NativeDownloadItem{4: {MsgID: 4}})
+	if err == nil || locations[4] != nil {
+		t.Fatalf("resolved message 4 in another dialog: %+v, err=%v", locations[4], err)
+	}
+}
+
+func TestNativeRefreshDoesNotSpliceDifferentDocuments(t *testing.T) {
+	cache, media := t.TempDir(), t.TempDir()
+	api := tg.NewClient(nativeMediaFixture{peerID: 7, docID: 2})
+	pool := newNativeConnPoolWithOpener(1, 2, nil)
+	defer pool.Close()
+	pool.AddHomeAPI(api)
+	item := takapp.NativeDownloadItem{MsgID: 4, FileName: "fixture.bin"}
+	mf := resolvedFromDocument(4, &tg.Document{ID: 1, Size: nativeChunkSize + 1, DCID: 1}, item.FileName, "file")
+	p, err := openPartFile(cache, 7, 4, 1, mf.Size, item.FileName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.WriteChunk(0, bytes.Repeat([]byte{0xaa}, nativeChunkSize)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ClosePreserve(); err != nil {
+		t.Fatal(err)
+	}
+	err = downloadSingleMediaFile(t.Context(), api, pool, &tg.InputPeerChat{ChatID: 7},
+		takapp.NativeDownloadRequest{ChatID: 7, MediaDir: media, Threads: 1}, cache, mf, item,
+		newNativeProgressTracker(cache, 7, []takapp.NativeDownloadItem{item}, nil))
+	if err == nil {
+		t.Error("download reported success using chunks from two distinct document IDs")
+	}
+	if files, err := os.ReadDir(media); err != nil || len(files) != 0 {
+		t.Fatalf("mixed documents committed: %v, err=%v", files, err)
+	}
+	if got := peekPartResumedBytes(cache, 7, 4); got != nativeChunkSize {
+		t.Errorf("original document progress lost: got %d", got)
+	}
+}
+
+func TestNativeDownloadPeerCacheSeparatesNumericIDCollisions(t *testing.T) {
+	s := NewOnlineService(t.TempDir())
+	s.saveCache("fixture", OnlineChatsDTO{Chats: []OnlineChat{
+		{Peer: "user:7", ID: 7, Type: "private", AccessHash: 1},
+		{Peer: "channel:7", ID: 7, Type: "channel", AccessHash: 2},
+	}})
+	d := newNativeDownloader(s)
+	user, err := d.resolveDownloadPeer(t.Context(), nil, "fixture", 7, "personal_chat")
+	if _, ok := user.(*tg.InputPeerUser); !ok || err != nil {
+		t.Fatalf("user lookup = %T %v", user, err)
+	}
+	channel, err := d.resolveDownloadPeer(t.Context(), nil, "fixture", 7, "private_channel")
+	if p, ok := channel.(*tg.InputPeerChannel); !ok || p.AccessHash != 2 || err != nil {
+		t.Fatalf("channel lookup after user with same ID = %T %v", channel, err)
 	}
 }
 

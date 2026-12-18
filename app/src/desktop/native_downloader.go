@@ -139,14 +139,14 @@ type nativeForeignSlot struct {
 }
 
 type nativeLease struct {
-	api        *tg.Client
-	dc         int
-	gen        uint64
-	slotID     int
-	released   atomic.Bool
-	onRelease  func()
-	onSuccess  func()
-	onTimeout  func()
+	api       *tg.Client
+	dc        int
+	gen       uint64
+	slotID    int
+	released  atomic.Bool
+	onRelease func()
+	onSuccess func()
+	onTimeout func()
 }
 
 func (l *nativeLease) Release() {
@@ -711,15 +711,15 @@ type speedSample struct {
 }
 
 type activeFileState struct {
-	msgID      int
-	name       string
-	kind       string
-	expected   int64
-	resumed    int64
-	doneBytes  int64
-	startedAt  time.Time
-	samples    []speedSample
-	stageNote  string
+	msgID     int
+	name      string
+	kind      string
+	expected  int64
+	resumed   int64
+	doneBytes int64
+	startedAt time.Time
+	samples   []speedSample
+	stageNote string
 }
 
 type nativeProgressTracker struct {
@@ -1287,7 +1287,11 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 	if chatID == 0 {
 		return nil, takapp.ErrNativeDownloadFallback
 	}
-	cacheKey := fmt.Sprintf("%s:%d", ns, chatID)
+	var revision uint64
+	if d.online != nil {
+		revision = d.online.revision(ns)
+	}
+	cacheKey := fmt.Sprintf("%s:%d:%d:%s", ns, revision, chatID, chatType)
 	d.peerMu.Lock()
 	if cached, ok := d.peerCache[cacheKey]; ok && cached != nil {
 		d.peerMu.Unlock()
@@ -1309,27 +1313,19 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 
 	// 1. Fast path: check in-memory and cached online chats for AccessHash.
 	if d.online != nil {
-		if c, ok := d.online.ChatByID(ns, chatID); ok {
+		if c, ok := findOnlineChatByID(d.online.Chats(ns), chatID, chatType); ok {
 			if p := peerInputFromChat(c); p != nil {
 				return cachePeer(p), nil
 			}
 		}
 		if cached := d.online.Cached(ns); cached != nil {
-			for _, c := range cached.Chats {
-				if c.ID == chatID {
-					if p := peerInputFromChat(c); p != nil {
-						return cachePeer(p), nil
-					}
+			if c, ok := findOnlineChatByID(cached.Chats, chatID, chatType); ok {
+				if p := peerInputFromChat(c); p != nil {
+					return cachePeer(p), nil
 				}
 			}
 		}
 	}
-	// Basic legacy group chats don't require AccessHash.
-	if strings.Contains(strings.ToLower(chatType), "private_group") || strings.EqualFold(chatType, "chat") {
-		// Wait: Telegram Desktop exports supergroups as "private_supergroup" / "public_supergroup"
-		// and basic groups as "private_group". Only try basic InputPeerChat if not found in dialogs.
-	}
-
 	// 2. Live dialog scan (folders 0 and 1) to retrieve authoritative InputPeer + AccessHash.
 	for _, folder := range []int{0, 1} {
 		iter := dialogs.NewQueryBuilder(api).
@@ -1342,7 +1338,7 @@ func (d *nativeDownloader) resolveDownloadPeer(ctx context.Context, api *tg.Clie
 			if !ok {
 				continue
 			}
-			if dto.ID == chatID {
+			if dto.ID == chatID && onlineMatchesLocalType(dto, chatType) {
 				if p := peerInputFromChat(dto); p != nil {
 					return cachePeer(p), nil
 				}
@@ -1390,13 +1386,37 @@ func fetchMediaLocations(
 			if !ok || msg == nil {
 				continue
 			}
-			it := itemByID[msg.ID]
+			it, requested := itemByID[msg.ID]
+			if !requested {
+				continue
+			}
+			// messages.getMessages takes only message IDs for users and
+			// basic groups. An ID from a different account can resolve to an
+			// unrelated dialog, even when the requested peer itself is valid.
+			if !matchesDownloadPeer(peer, msg.PeerID) {
+				return nil, fmt.Errorf("消息 %d 不属于所选聊天，请确认当前 Telegram 账号与档案匹配", msg.ID)
+			}
 			if mf := extractResolvedMedia(msg, it.FileName, it.Kind); mf != nil {
 				out[msg.ID] = mf
 			}
 		}
 	}
 	return out, nil
+}
+
+func matchesDownloadPeer(want tg.InputPeerClass, got tg.PeerClass) bool {
+	switch p := want.(type) {
+	case *tg.InputPeerUser:
+		u, ok := got.(*tg.PeerUser)
+		return ok && u.UserID == p.UserID
+	case *tg.InputPeerChat:
+		c, ok := got.(*tg.PeerChat)
+		return ok && c.ChatID == p.ChatID
+	case *tg.InputPeerChannel:
+		c, ok := got.(*tg.PeerChannel)
+		return ok && c.ChannelID == p.ChannelID
+	}
+	return false
 }
 
 func getMessagesWithRetry(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, inputIDs []tg.InputMessageClass) (tg.MessagesMessagesClass, error) {
@@ -1669,6 +1689,9 @@ func downloadSingleMediaFile(
 		next := refreshed[mf.MsgID]
 		if next == nil || next.Location == nil {
 			return errors.New("消息或媒体已被删除，无法刷新文件引用")
+		}
+		if next.DocID != mf.DocID || next.IsPhoto != mf.IsPhoto || next.Size != mf.Size {
+			return errors.New("消息中的媒体已更换，请重新下载以免混用不同文件的分片")
 		}
 		locMu.Lock()
 		curLoc = next.Location

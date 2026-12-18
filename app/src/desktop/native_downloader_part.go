@@ -74,7 +74,8 @@ func partPaths(cacheDir string, msgID int) (dataPath, metaPath string) {
 // preserved resume progress without inflating live download speed.
 func peekPartResumedBytes(cacheDir string, chatID int64, msgID int) int64 {
 	dataPath, metaPath := partPaths(cacheDir, msgID)
-	if _, err := os.Stat(dataPath); err != nil {
+	info, err := os.Stat(dataPath)
+	if err != nil || !info.Mode().IsRegular() {
 		return 0
 	}
 	raw, err := os.ReadFile(metaPath)
@@ -85,20 +86,38 @@ func peekPartResumedBytes(cacheDir string, chatID int64, msgID int) int64 {
 	if json.Unmarshal(raw, &m) != nil {
 		return 0
 	}
-	if m.Version != partMetaVersion || m.ChatID != chatID || m.MsgID != msgID || m.TotalSize <= 0 || m.ChunkSize <= 0 || m.TotalChunks <= 0 {
+	if m.Version != partMetaVersion || m.ChatID != chatID || m.MsgID != msgID || m.DocID == 0 {
 		return 0
+	}
+	_, resumed, _ := m.restoredChunks(info.Size())
+	return resumed
+}
+
+// A stale bitmap can outlive a truncated part file. Writing a later chunk
+// would extend it with zeros, masking the gap during the final size check.
+func (m partMeta) restoredChunks(fileSize int64) ([]byte, int64, bool) {
+	if m.TotalSize <= 0 || fileSize > m.TotalSize || m.ChunkSize != nativeChunkSize ||
+		int64(m.TotalChunks) != 1+(m.TotalSize-1)/nativeChunkSize {
+		return nil, 0, false
 	}
 	bits, err := base64.StdEncoding.DecodeString(m.BitsBase64)
-	if err != nil {
-		return 0
+	if err != nil || len(bits) != (m.TotalChunks+7)/8 {
+		return nil, 0, false
 	}
 	var sum int64
+	repaired := false
 	for idx := 0; idx < m.TotalChunks; idx++ {
 		if bitGet(bits, idx) {
-			sum += chunkExpectedLen(idx, m.ChunkSize, m.TotalSize)
+			size := chunkExpectedLen(idx, m.ChunkSize, m.TotalSize)
+			if int64(idx)*nativeChunkSize+size > fileSize {
+				bits[idx/8] &^= 1 << uint(idx%8)
+				repaired = true
+				continue
+			}
+			sum += size
 		}
 	}
-	return sum
+	return bits, sum, repaired
 }
 
 type partFile struct {
@@ -130,12 +149,13 @@ func openPartFile(cacheDir string, chatID int64, msgID int, docID, totalSize int
 	chunkSize := nativeChunkSize
 	totalChunks := 0
 	if totalSize > 0 {
-		totalChunks = int((totalSize + int64(chunkSize) - 1) / int64(chunkSize))
+		totalChunks = int(1 + (totalSize-1)/int64(chunkSize))
 	}
 	bitBytes := (totalChunks + 7) / 8
 
 	var restoredBits []byte
 	var resumed int64
+	var repaired bool
 	if totalSize > 0 && docID != 0 {
 		if raw, err := os.ReadFile(metaPath); err == nil {
 			var m partMeta
@@ -147,16 +167,8 @@ func openPartFile(cacheDir string, chatID int64, msgID int, docID, totalSize int
 				m.TotalSize == totalSize &&
 				m.ChunkSize == chunkSize &&
 				m.TotalChunks == totalChunks {
-				if info, serr := os.Stat(dataPath); serr == nil && !info.IsDir() {
-					if decoded, derr := base64.StdEncoding.DecodeString(m.BitsBase64); derr == nil && len(decoded) >= bitBytes {
-						restoredBits = make([]byte, bitBytes)
-						copy(restoredBits, decoded[:bitBytes])
-						for idx := 0; idx < totalChunks; idx++ {
-							if bitGet(restoredBits, idx) {
-								resumed += chunkExpectedLen(idx, chunkSize, totalSize)
-							}
-						}
-					}
+				if info, serr := os.Stat(dataPath); serr == nil && info.Mode().IsRegular() {
+					restoredBits, resumed, repaired = m.restoredChunks(info.Size())
 				}
 			}
 		}
@@ -187,8 +199,12 @@ func openPartFile(cacheDir string, chatID int64, msgID int, docID, totalSize int
 		resumed:     resumed,
 	}
 	pf.doneBytes.Store(resumed)
-	if totalSize > 0 && resumed == 0 {
-		_ = pf.FlushMeta()
+	if totalSize > 0 && (resumed == 0 || repaired) {
+		// Persist cleared bits before out-of-order writes can extend the file.
+		if err := pf.FlushMeta(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	return pf, nil
 }
