@@ -617,11 +617,10 @@ func (s *SyncPlanService) skipTarget(id, peer string) error {
 		}
 		taskID := entry.TaskID
 		entry.State, entry.Message, entry.BlockedReason = "skipped", "已手动跳过", ""
-		if run.State == "paused" {
-			if !slices.ContainsFunc(run.Targets, func(t SyncPlanRunTarget) bool { return syncPending(t.State) }) {
-				advanceSyncRunTarget(run, now)
-			}
-		} else {
+		// Skipping a queued chat must not reset another chat's retry timer
+		// or override a pause while its worker is unwinding.
+		first := slices.IndexFunc(run.Targets, func(t SyncPlanRunTarget) bool { return syncPending(t.State) })
+		if first < 0 || (first > targetIdx && run.State != "paused" && run.State != "pausing") {
 			advanceSyncRunTarget(run, now)
 		}
 		if s.hooks.TaskOutcome != nil && taskID != "" {

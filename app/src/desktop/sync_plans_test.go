@@ -762,6 +762,53 @@ func TestSyncPlanCloseTimeoutRollsBackClosingAndMigratesLegacyRevision(t *testin
 	}
 }
 
+func TestSyncPlanSkippingLaterTargetKeepsCurrentState(t *testing.T) {
+	for _, state := range []string{"pausing", "retrying", "running"} {
+		t.Run(state, func(t *testing.T) {
+			now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+			s := syncTestService(t, t.TempDir(), &now, SyncPlanHooks{})
+			draft := syncTestDraft()
+			draft.Targets = append(draft.Targets, SyncPlanTargetInput{Peer: "channel:20"})
+			if err := s.save(t.Context(), draft, true); err != nil {
+				t.Fatal(err)
+			}
+			job, ctx := syncTestJob(t, s)
+			if err := s.markStarted(ctx, job); err != nil {
+				t.Fatal(err)
+			}
+			switch state {
+			case "pausing":
+				if err := s.control("syncPlanPauseRun", job.plan.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "retrying":
+				s.finish(job, SyncPlanTargetResult{}, SyncPlanTransient(SyncPlanReasonNetwork, "offline", time.Minute))
+			}
+			before := s.snapshot().Runs[0]
+			if err := s.skipTarget(job.plan.ID, "channel:20"); err != nil {
+				t.Fatal(err)
+			}
+			run := s.snapshot().Runs[0]
+			if run.State != state || !run.RetryAt.Equal(before.RetryAt) || run.Targets[1].State != "skipped" {
+				t.Errorf("skip moved %s to %s, retryAt=%v (was %v)", state, run.State, run.RetryAt, before.RetryAt)
+			}
+			switch state {
+			case "pausing":
+				s.finish(job, SyncPlanTargetResult{}, ctx.Err())
+				if got := s.snapshot().Runs[0].State; got != "paused" {
+					t.Errorf("pause ended as %s", got)
+				}
+			case "retrying":
+				if next, _, _ := s.advance(); next != nil {
+					t.Error("skip bypassed the first chat's retry delay")
+				}
+			case "running":
+				s.finish(job, SyncPlanTargetResult{}, nil)
+			}
+		})
+	}
+}
+
 func TestSyncPlanSkipRunningAndQueuedTargets(t *testing.T) {
 	now := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
