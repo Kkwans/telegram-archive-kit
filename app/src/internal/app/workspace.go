@@ -506,25 +506,33 @@ func isDatedSlug(slug string) bool {
 	return false
 }
 
+// CompatibleChatTypes compares known peer families across Telegram Desktop
+// exports and online dialogs. Legacy and official exports may lack a type.
+func CompatibleChatTypes(a, b string) bool {
+	family := func(kind string) string {
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		switch kind {
+		case "private", "bot", "bot_chat", "user":
+			return "user"
+		case "chat":
+			return "group"
+		}
+		switch f := planPeerFamily(kind); f {
+		case "user", "group", "channel":
+			return f
+		}
+		return ""
+	}
+	left, right := family(a), family(b)
+	return left == "" || right == "" || left == right
+}
+
 func (a *App) findWorkspaceByChat(chat Chat) (string, bool) {
 	entries, _ := os.ReadDir(a.chatsDir())
-	// Strong identity first: Telegram chat ID.
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		m, err := a.readWorkspaceMeta(e.Name())
-		if err != nil {
-			continue
-		}
-		if chat.ID != "" && m.Chat.ID == chat.ID {
-			return e.Name(), true
-		}
-	}
-	// Official HTML exports do not expose the chat ID in a stable machine-readable
-	// place. A provisional legacy workspace therefore joins a later full result.json
-	// by exact chat name only when there is one unambiguous ID-less candidate.
+	// Keep looking after a type conflict: two peer families can share a
+	// numeric ID. If no compatible ID exists, do not fall back to a title.
 	var candidate string
+	var conflict, ambiguous bool
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -533,14 +541,21 @@ func (a *App) findWorkspaceByChat(chat Chat) (string, bool) {
 		if err != nil {
 			continue
 		}
-		if m.Chat.ID == "" && strings.EqualFold(strings.TrimSpace(m.Chat.Name), strings.TrimSpace(chat.Name)) {
-			if candidate != "" {
-				return stableSlug(chat), false
+		compatible := CompatibleChatTypes(m.Chat.Type, chat.Type)
+		if chat.ID != "" && m.Chat.ID == chat.ID {
+			if compatible {
+				return e.Name(), true
 			}
+			conflict = true
+			continue
+		}
+		// A legacy official export may have only a title.
+		if m.Chat.ID == "" && compatible && strings.EqualFold(strings.TrimSpace(m.Chat.Name), strings.TrimSpace(chat.Name)) {
+			ambiguous = candidate != ""
 			candidate = e.Name()
 		}
 	}
-	if candidate != "" {
+	if candidate != "" && !ambiguous && !conflict {
 		return candidate, true
 	}
 	return stableSlug(chat), false
@@ -570,18 +585,17 @@ func (a *App) migrateWorkspaceSlug(oldSlug string, chat Chat) string {
 	}
 	oldPath := a.workspaceDir(oldSlug)
 	newPath := a.workspaceDir(want)
-	if _, err := os.Stat(oldPath); err != nil {
+	m, err := a.readWorkspaceMeta(oldSlug)
+	if err != nil {
 		return oldSlug
 	}
-	if _, err := os.Stat(newPath); err == nil {
+	if _, err := os.Lstat(newPath); !os.IsNotExist(err) {
 		return oldSlug
 	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		return oldSlug
 	}
-	m, _ := a.readWorkspaceMeta(want)
 	m.Slug = want
-	m.Chat = chat
 	_ = a.writeWorkspaceMeta(want, m)
 	if a.Settings.LastWorkspaceSlug == oldSlug {
 		a.Settings.LastWorkspaceSlug = want
@@ -661,8 +675,8 @@ func (a *App) importResultJSONProgress(src string, buildNow, strict bool, report
 		if er != nil {
 			return WorkspaceMeta{}, existed, fmt.Errorf("无法读取原有 result.json，已停止合并并保留原文件：%w", er)
 		}
-		if oldID := chatFromRaw(existing).ID; oldID != "" && chat.ID != "" && oldID != chat.ID {
-			return WorkspaceMeta{}, existed, errors.New("原有 result.json 的聊天 ID 与本次导入不一致，已停止合并")
+		if old := chatFromRaw(existing); old.ID != "" && chat.ID != "" && (old.ID != chat.ID || !CompatibleChatTypes(old.Type, chat.Type)) {
+			return WorkspaceMeta{}, existed, errors.New("原有 result.json 的聊天 ID 或类型与本次导入不一致，已停止合并")
 		}
 		merged = mergeExportRootsProgress(existingRoot, incomingRoot, report)
 		if !strict {
@@ -851,6 +865,12 @@ func (a *App) listWorkspaces() []WorkspaceMeta {
 }
 
 func (a *App) readWorkspaces() ([]WorkspaceMeta, error) {
+	return a.scanWorkspaces(false)
+}
+
+// Listing readable chats can tolerate an individual damaged workspace. A
+// persistent projection must never replace a valid list with a partial scan.
+func (a *App) scanWorkspaces(requireComplete bool) ([]WorkspaceMeta, error) {
 	var out []WorkspaceMeta
 	entries, err := os.ReadDir(a.chatsDir())
 	if err != nil {
@@ -864,6 +884,8 @@ func (a *App) readWorkspaces() ([]WorkspaceMeta, error) {
 		if err == nil {
 			m.Slug = e.Name()
 			out = append(out, m)
+		} else if requireComplete && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("读取聊天 %s 的元数据失败，原档案库索引已保留：%w", e.Name(), err)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -903,6 +925,22 @@ func (a *App) readWorkspaceArchiveContext(ctx context.Context, slug string) (*Ar
 	return a.readWorkspaceArchiveProgress(ctx, slug, nil)
 }
 
+func (a *App) readWorkspaceSource(ctx context.Context, slug string) (RawExport, error) {
+	raw, err := archive.ReadRawExportContext(ctx, a.sourcePath(slug))
+	if err != nil {
+		return RawExport{}, err
+	}
+	meta, err := a.readWorkspaceMeta(slug)
+	if err != nil && !os.IsNotExist(err) {
+		return RawExport{}, fmt.Errorf("读取聊天元数据失败：%w", err)
+	}
+	chat := chatFromRaw(raw)
+	if meta.Chat.ID != "" && chat.ID != "" && (meta.Chat.ID != chat.ID || !CompatibleChatTypes(meta.Chat.Type, chat.Type)) {
+		return RawExport{}, errors.New("聊天元数据与 result.json 的聊天 ID 或类型不一致，请核对档案")
+	}
+	return raw, nil
+}
+
 func (a *App) readWorkspaceArchiveProgress(ctx context.Context, slug string, progress func(int, int)) (*Archive, RawExport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, RawExport{}, err
@@ -921,11 +959,15 @@ func (a *App) readWorkspaceArchiveProgress(ctx context.Context, slug string, pro
 		}
 		return nil, RawExport{}, fmt.Errorf("找不到聊天源数据: %s", sourcePath)
 	}
-	raw, err := archive.ReadRawExportContext(ctx, sourcePath)
+	raw, err := a.readWorkspaceSource(ctx, slug)
 	if err != nil {
 		return nil, RawExport{}, err
 	}
-	arc, err := archive.BuildArchiveFromExportProgress(ctx, raw, a.storageDirs(slug), a.officialMediaByID(slug, false), progress)
+	files, err := a.checkedOfficialMedia(ctx, slug, false)
+	if err != nil {
+		return nil, RawExport{}, err
+	}
+	arc, err := archive.BuildArchiveFromExportProgress(ctx, raw, a.storageDirs(slug), files, progress)
 	return arc, raw, err
 }
 
@@ -964,6 +1006,9 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	if err := a.ensureLibraryDirs(); err != nil {
 		return nil, err
 	}
+	if _, err := checkedWorkspaceDir(a.Settings.LibraryRoot, slug); err != nil {
+		return nil, err
+	}
 	if _, err := a.organizeDocumentFilesContext(ctx, slug); err != nil {
 		return nil, err
 	}
@@ -971,7 +1016,15 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	var arc *Archive
 	var err error
 	if sourceFileReadyContext(ctx, jsonPath) {
-		arc, err = archive.BuildArchiveWithDirsContext(ctx, jsonPath, a.storageDirs(slug), a.officialMediaByID(slug, true))
+		raw, readErr := a.readWorkspaceSource(ctx, slug)
+		if readErr != nil {
+			return nil, readErr
+		}
+		files, loadErr := a.checkedOfficialMedia(ctx, slug, true)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		arc, err = archive.BuildArchiveFromExportContext(ctx, raw, a.storageDirs(slug), files)
 	} else {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1115,7 +1168,7 @@ func (a *App) buildWorkspaceWithCovers(ctx context.Context, slug string, rebuild
 	if meta.Chat.ID == "" {
 		meta.Chat.ID = oldChat.ID
 	}
-	if meta.Chat.Type == "" {
+	if meta.Chat.Type == "" || (meta.Chat.Type == "official" && oldChat.Type != "") {
 		meta.Chat.Type = oldChat.Type
 	}
 	meta.UpdatedAt = time.Now()
@@ -1193,6 +1246,10 @@ func (a *App) buildLibrary() error {
 	if err := a.ensureLibraryDirs(); err != nil {
 		return err
 	}
+	workspaces, err := a.scanWorkspaces(true)
+	if err != nil {
+		return err
+	}
 	if err := a.ensureBeautifierAssets(nil); err != nil {
 		return err
 	}
@@ -1205,7 +1262,7 @@ func (a *App) buildLibrary() error {
 	}
 	groups := organization.Groups
 	manifest := LibraryManifest{SchemaVersion: schemaVersion, Generator: "TelegramArchiveKit/" + version, GeneratedAt: time.Now().Format(time.RFC3339), Groups: groups}
-	for _, meta := range a.listWorkspaces() {
+	for _, meta := range workspaces {
 		presentation, err := readChatPresentationFrom(a.Settings.LibraryRoot, meta.Slug, organization)
 		if err != nil {
 			// A damaged optional presentation file must not stop archive builds.
@@ -1446,6 +1503,11 @@ func (a *App) organizeDocumentFiles(slug string) (int, error) {
 func (a *App) organizeDocumentFilesContext(ctx context.Context, slug string) (int, error) {
 	src := a.mediaDir(slug)
 	dst := a.filesDir(slug)
+	for _, dir := range []string{src, dst} {
+		if err := checkWorkspaceDirectory(dir); err != nil && !os.IsNotExist(err) {
+			return 0, err
+		}
+	}
 	entries, err := readDirContext(ctx, src)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1458,27 +1520,41 @@ func (a *App) organizeDocumentFilesContext(ctx context.Context, slug string) (in
 		if err := ctx.Err(); err != nil {
 			return moved, err
 		}
-		if e.IsDir() || !archive.IsDocumentKind(e.Name()) {
+		if !e.Type().IsRegular() || !archive.IsDocumentKind(e.Name()) {
 			continue
 		}
-		name := strings.ToLower(e.Name())
-		if strings.Contains(name, ".partial") || strings.HasSuffix(name, ".tmp") || strings.HasSuffix(name, ".download") {
+		if archive.IsIncompleteMediaFile(e.Name()) {
 			// A stopped/failed download can leave a temporary file in media/.
 			// Never move it into files/ while the downloader may still own it.
 			continue
 		}
 		from := filepath.Join(src, e.Name())
 		info, er := e.Info()
-		if er != nil || info.Size() == 0 {
+		if er != nil {
+			return moved, er
+		}
+		if info.Size() == 0 {
 			continue
 		}
 		to := filepath.Join(dst, e.Name())
-		if st, er := os.Stat(to); er == nil {
-			if st.Size() == info.Size() {
-				continue
+		// Keep all previous conflicts, including the legacy _<slug> copy.
+		for n := 1; ; n++ {
+			st, er := os.Lstat(to)
+			if os.IsNotExist(er) {
+				break
 			}
-			// Same name, different content: keep both by tagging the message ID.
-			to = filepath.Join(dst, strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))+"_"+slug+filepath.Ext(e.Name()))
+			if er != nil {
+				return moved, er
+			}
+			if st.Mode().IsRegular() && st.Size() == info.Size() {
+				to = ""
+				break
+			}
+			ext := filepath.Ext(e.Name())
+			to = filepath.Join(dst, fmt.Sprintf("%s_%d%s", strings.TrimSuffix(e.Name(), ext), n, ext))
+		}
+		if to == "" {
+			continue
 		}
 		if er := os.MkdirAll(dst, 0755); er != nil {
 			return moved, er

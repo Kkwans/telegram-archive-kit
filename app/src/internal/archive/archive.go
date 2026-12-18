@@ -380,8 +380,19 @@ func MessageExpectsMedia(r map[string]any, mediaType string) bool {
 var reMsg = regexp.MustCompile(`(?i)^msg_(\d+)__`)
 var reTdlDefault = regexp.MustCompile(`^-?\d+_(\d+)_`)
 
-// MessageIDFromFilename extracts a Telegram message id from tdl-style media names.
+// IsIncompleteMediaFile identifies transfer and download staging files.
+func IsIncompleteMediaFile(name string) bool {
+	base := strings.ToLower(filepath.Base(name))
+	return strings.HasSuffix(base, ".tak-part") || strings.HasSuffix(base, ".partial") ||
+		strings.HasSuffix(base, ".tmp") || strings.HasSuffix(base, ".download") ||
+		strings.HasSuffix(base, ".part") || strings.HasSuffix(base, ".part.meta")
+}
+
+// MessageIDFromFilename extracts a Telegram message id from finished tdl media.
 func MessageIDFromFilename(base string) string {
+	if IsIncompleteMediaFile(base) || IsThumbnailFile(base) {
+		return ""
+	}
 	if m := reMsg.FindStringSubmatch(base); len(m) == 2 {
 		return m[1]
 	}
@@ -420,36 +431,32 @@ func ScanMediaContext(ctx context.Context, dir string) (map[string][]Media, []st
 func scanMedia(dir string) (map[string][]Media, []string, error) {
 	by := map[string][]Media{}
 	var unmatched []string
-	if _, err := os.Stat(dir); os.IsNotExist(err) {
+	if info, err := os.Lstat(dir); os.IsNotExist(err) {
 		return by, unmatched, nil
+	} else if err != nil {
+		return nil, nil, err
+	} else if !info.IsDir() {
+		return nil, nil, fmt.Errorf("媒体目录无效: %s", dir)
 	}
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		base := d.Name()
-		if IsThumbnailFile(base) {
+		if IsThumbnailFile(base) || IsIncompleteMediaFile(base) {
 			return nil
 		}
-		var id string
-		if m := reMsg.FindStringSubmatch(base); len(m) == 2 {
-			id = m[1]
-		}
-		if id == "" {
-			if m := reTdlDefault.FindStringSubmatch(base); len(m) == 2 {
-				id = m[1]
-			}
-		}
+		id := MessageIDFromFilename(base)
 		rel, _ := filepath.Rel(filepath.Dir(dir), path)
 		rel = filepath.ToSlash(rel)
-		info, _ := d.Info()
-		med := Media{Path: rel, Name: base, Kind: MediaKind(base), Ext: strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")}
-		if info != nil {
-			med.Size = info.Size()
+		info, err := d.Info()
+		if err != nil {
+			return err
 		}
+		med := Media{Path: rel, Name: base, Kind: MediaKind(base), Size: info.Size(), Ext: strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")}
 		if med.Size == 0 || id == "" {
 			unmatched = append(unmatched, rel)
 			return nil

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"telegramarchivekit/internal/archive"
+	"telegramarchivekit/internal/media"
 	"telegramarchivekit/internal/platform"
 )
 
@@ -27,6 +30,19 @@ type officialIndexFile struct {
 // officialIndexVersion 3 reuses Telegram's exported `*_thumb.jpg` siblings so
 // imported chats show covers without waiting for FFmpeg.
 const officialIndexVersion = 3
+
+func uniqueOfficialWorkspace(workspaces []WorkspaceMeta, name string) string {
+	var slug string
+	for _, m := range workspaces {
+		if strings.EqualFold(strings.TrimSpace(m.Chat.Name), strings.TrimSpace(name)) {
+			if slug != "" {
+				return ""
+			}
+			slug = m.Slug
+		}
+	}
+	return slug
+}
 
 func (a *App) officialIndexPath(slug string) string {
 	return filepath.Join(a.workspaceDir(slug), "official-media-index.json")
@@ -81,23 +97,80 @@ func (a *App) refreshOfficialIndex(slug string, idx officialIndexFile) officialI
 }
 
 func (a *App) officialMediaByID(slug string, persistRefresh bool) map[string][]Media {
+	files, _ := a.checkedOfficialMedia(context.Background(), slug, persistRefresh)
+	return files
+}
+
+func (a *App) checkedOfficialMedia(ctx context.Context, slug string, persistRefresh bool) (map[string][]Media, error) {
 	idx, err := a.loadOfficialIndex(slug)
 	if err != nil || len(idx.Exports) == 0 {
-		return nil
+		return nil, err
 	}
 	if idx.Version < officialIndexVersion {
 		idx = a.refreshOfficialIndex(slug, idx)
 		if persistRefresh {
-			_ = a.saveOfficialIndex(slug, idx)
+			if err := a.saveOfficialIndex(slug, idx); err != nil {
+				return nil, err
+			}
 		}
+	}
+	// The index records the paths at import time. Read each parent directory
+	// once so a remote export does not require a separate stat per attachment.
+	ws := a.workspaceDir(slug)
+	dirs := map[string]map[string]int64{}
+	sizeOf := func(path string) (int64, error) {
+		abs := media.MediaLocalPath(ws, path)
+		dir, name := filepath.Dir(abs), filepath.Base(abs)
+		sizes, ok := dirs[dir]
+		if !ok {
+			entries, err := readDirContext(ctx, dir)
+			if err != nil && !os.IsNotExist(err) {
+				return 0, err
+			}
+			sizes = make(map[string]int64, len(entries))
+			for _, entry := range entries {
+				if !entry.Type().IsRegular() {
+					continue
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return 0, err
+				}
+				sizes[catalogRelKey(entry.Name())] = info.Size()
+			}
+			dirs[dir] = sizes
+		}
+		return sizes[catalogRelKey(name)], nil
 	}
 	out := map[string][]Media{}
 	for _, ex := range idx.Exports {
 		for id, files := range ex.Media {
-			out[id] = archive.DedupeMedia(append(out[id], files...))
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			for _, file := range files {
+				if file.Path == "" {
+					continue
+				}
+				size, err := sizeOf(file.Path)
+				if err != nil {
+					return nil, fmt.Errorf("读取官方导出媒体失败：%w", err)
+				}
+				if size == 0 {
+					continue
+				}
+				file.Size = size
+				if file.Thumb != "" {
+					if size, err := sizeOf(file.Thumb); err != nil || size == 0 {
+						file.Thumb = ""
+					}
+				}
+				out[id] = append(out[id], file)
+			}
+			out[id] = archive.DedupeMedia(out[id])
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (a *App) registerOfficialExport(slug, root, mode string) (OfficialExportMeta, error) {
@@ -105,7 +178,14 @@ func (a *App) registerOfficialExport(slug, root, mode string) (OfficialExportMet
 	if err != nil {
 		return OfficialExportMeta{}, err
 	}
-	idx, _ := a.loadOfficialIndex(slug)
+	idx, err := a.loadOfficialIndex(slug)
+	if err != nil {
+		return OfficialExportMeta{}, err
+	}
+	wm, err := a.readWorkspaceMeta(slug)
+	if err != nil {
+		return OfficialExportMeta{}, err
+	}
 	// Replace an existing record pointing to the same root, otherwise append.
 	replaced := false
 	for i := range idx.Exports {
@@ -121,7 +201,6 @@ func (a *App) registerOfficialExport(slug, root, mode string) (OfficialExportMet
 	if err := a.saveOfficialIndex(slug, idx); err != nil {
 		return OfficialExportMeta{}, err
 	}
-	wm, _ := a.readWorkspaceMeta(slug)
 	wm.OfficialExports = nil
 	for _, x := range idx.Exports {
 		wm.OfficialExports = append(wm.OfficialExports, x.Meta)
@@ -133,7 +212,9 @@ func (a *App) registerOfficialExport(slug, root, mode string) (OfficialExportMet
 		wm.Chat.Name = meta.Name
 	}
 	wm.UpdatedAt = time.Now()
-	_ = a.writeWorkspaceMeta(slug, wm)
+	if err := a.writeWorkspaceMeta(slug, wm); err != nil {
+		return OfficialExportMeta{}, err
+	}
 	return meta, nil
 }
 
@@ -173,8 +254,18 @@ func (a *App) buildOfficialArchive(slug string, persistRefresh bool) (*Archive, 
 	if len(roots) == 0 {
 		return nil, errors.New("找不到官方 ChatExport 目录")
 	}
-	meta, _ := a.readWorkspaceMeta(slug)
-	arc, err := archive.BuildOfficialArchive(roots, a.officialMediaByID(slug, persistRefresh), meta.Chat.Name)
+	meta, err := a.readWorkspaceMeta(slug)
+	if err != nil {
+		return nil, err
+	}
+	if len(roots) < len(meta.OfficialExports) {
+		return nil, errors.New("部分官方 ChatExport 目录不可访问，已停止生成聊天源数据")
+	}
+	files, err := a.checkedOfficialMedia(context.Background(), slug, persistRefresh)
+	if err != nil {
+		return nil, err
+	}
+	arc, err := archive.BuildOfficialArchive(roots, files, meta.Chat.Name)
 	if err != nil {
 		return nil, err
 	}

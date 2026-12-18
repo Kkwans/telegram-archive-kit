@@ -54,8 +54,12 @@ func TestWorkspaceBoundaryRejectsLinkedWorkspaceAndMedia(t *testing.T) {
 	}
 	makeLink(filepath.Join(workspace, "linked"))
 	makeLink(filepath.Join(root, "chats", "chat-linked"))
+	makeLink(filepath.Join(workspace, "media"))
 	f := &Facade{a: &App{ConfigDir: t.TempDir()}}
 	f.a.Settings.LibraryRoot = root
+	if _, err := f.a.organizeDocumentFiles("chat-test"); err == nil {
+		t.Error("document migration followed a linked media directory")
+	}
 	if _, err := f.MediaFilePath("chat-test", "linked/outside.txt"); err == nil {
 		t.Error("media lookup escaped the workspace through a directory link")
 	}

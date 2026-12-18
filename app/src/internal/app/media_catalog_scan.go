@@ -220,6 +220,9 @@ func scanWorkspaceCatalogOpts(ctx context.Context, libraryRoot, slug string, pro
 				return nil, empty, err
 			}
 			name := entry.Name()
+			if rawDir && archive.IsIncompleteMediaFile(name) {
+				continue
+			}
 			rel := name
 			if dir != "." {
 				rel = dir + "/" + name
@@ -241,7 +244,7 @@ func scanWorkspaceCatalogOpts(ctx context.Context, libraryRoot, slug string, pro
 			if err != nil {
 				return nil, empty, fmt.Errorf("读取媒体文件 %s: %w", clean, err)
 			}
-			if !info.Mode().IsRegular() {
+			if !info.Mode().IsRegular() || info.Size() == 0 {
 				continue
 			}
 			files[key] = catalogFile{clean, info.Size(), info.ModTime().UnixMilli()}

@@ -234,12 +234,7 @@ func (f *Facade) AnalyzeOfficial(folder string) (OfficialPreviewDTO, error) {
 		},
 		Chats: f.ListChats(),
 	}
-	for _, m := range f.a.listWorkspaces() {
-		if strings.EqualFold(strings.TrimSpace(m.Chat.Name), strings.TrimSpace(meta.Name)) {
-			out.MatchSlug = m.Slug
-			break
-		}
-	}
+	out.MatchSlug = uniqueOfficialWorkspace(f.a.listWorkspaces(), meta.Name)
 	return out, nil
 }
 
@@ -377,6 +372,14 @@ func (f *Facade) ImportOfficial(folder, slug, mode string) (ChatDTO, error) {
 }
 
 func (f *Facade) importOfficial(folder, slug, mode string, onMeta func(archive.OfficialExportMeta), progress func(OperationProgress)) (ChatDTO, error) {
+	if err := f.a.guardWritable(); err != nil {
+		return ChatDTO{}, err
+	}
+	switch mode {
+	case "reference", "copy", "move", "managed":
+	default:
+		return ChatDTO{}, errors.New("未知的导入模式")
+	}
 	if st, err := os.Stat(folder); err != nil || !st.IsDir() {
 		return ChatDTO{}, errors.New("所选目录无效")
 	}
@@ -393,6 +396,28 @@ func (f *Facade) importOfficial(folder, slug, mode string, onMeta func(archive.O
 			return ChatDTO{}, err
 		}
 		slug = m.Slug
+	}
+	// Validate the selected workspace and its existing records before a copy
+	// or move changes either side, including a previously imported export.
+	ws, err := checkedWorkspaceDir(f.a.Settings.LibraryRoot, slug)
+	if err != nil {
+		return ChatDTO{}, err
+	}
+	if _, err := f.a.readWorkspaceMeta(slug); err != nil {
+		return ChatDTO{}, fmt.Errorf("读取目标聊天失败：%w", err)
+	}
+	if _, err := f.a.loadOfficialIndex(slug); err != nil {
+		return ChatDTO{}, fmt.Errorf("读取原官方归档索引失败：%w", err)
+	}
+	if mode != "reference" {
+		dst := f.a.managedOfficialRoot(slug, meta.Name)
+		rel, err := filepath.Rel(ws, dst)
+		if err != nil || !filepath.IsLocal(rel) {
+			return ChatDTO{}, errors.New("无效的官方导出目标目录")
+		}
+		if err := checkWorkspaceParents(ws, rel, nil); err != nil && !os.IsNotExist(err) {
+			return ChatDTO{}, err
+		}
 	}
 	switch mode {
 	case "reference":
@@ -447,13 +472,14 @@ func (f *Facade) importOfficial(folder, slug, mode string, onMeta func(archive.O
 		if _, err := f.a.registerOfficialExport(slug, dst, "managed"); err != nil {
 			return ChatDTO{}, err
 		}
-	default:
-		return ChatDTO{}, errors.New("未知的导入模式")
 	}
 
 	// Official HTML exports do not carry result.json, so populate the library
 	// metadata directly; otherwise the imported chat looks empty in chat lists.
-	wm, _ := f.a.readWorkspaceMeta(slug)
+	wm, err := f.a.readWorkspaceMeta(slug)
+	if err != nil {
+		return ChatDTO{}, err
+	}
 	if wm.Chat.Name == "" {
 		wm.Chat.Name = meta.Name
 	}
@@ -465,7 +491,9 @@ func (f *Facade) importOfficial(folder, slug, mode string, onMeta func(archive.O
 	if wm.Slug == "" {
 		wm.Slug = slug
 	}
-	_ = f.a.writeWorkspaceMeta(slug, wm)
+	if err := f.a.writeWorkspaceMeta(slug, wm); err != nil {
+		return ChatDTO{}, err
+	}
 
 	// Official-only workspaces can now build thumbnails and pages from their
 	// messages.html. Do the full build here so an import immediately shows covers
@@ -506,6 +534,9 @@ func (f *Facade) EnsureOfficialSource(slug string) error {
 // workspace before an online export, so the new result.json merges into it
 // instead of creating a duplicate chat.
 func (f *Facade) BindChatIdentity(slug, id, name, chatType string) error {
+	if err := f.a.guardWritable(); err != nil {
+		return err
+	}
 	if _, err := checkedWorkspaceDir(f.a.Settings.LibraryRoot, slug); err != nil {
 		return err
 	}
@@ -514,8 +545,8 @@ func (f *Facade) BindChatIdentity(slug, id, name, chatType string) error {
 		return err
 	}
 	if id = strings.TrimSpace(id); id != "" {
-		if current := strings.TrimSpace(meta.Chat.ID); current != "" && current != id {
-			return errors.New("本地档案已绑定其他聊天 ID，请选择对应的在线聊天")
+		if current := strings.TrimSpace(meta.Chat.ID); current != "" && (current != id || !CompatibleChatTypes(meta.Chat.Type, chatType)) {
+			return errors.New("本地档案已绑定其他聊天 ID 或类型，请选择对应的在线聊天")
 		}
 		meta.Chat.ID = id
 	}
@@ -530,6 +561,9 @@ func (f *Facade) BindChatIdentity(slug, id, name, chatType string) error {
 }
 
 func (f *Facade) DeleteChat(slug string) error {
+	if f.Running() || f.hasRunningTasks() {
+		return ErrOperationRunning
+	}
 	return f.a.deleteWorkspace(slug)
 }
 

@@ -99,13 +99,13 @@ func BuildOfficialArchive(roots []string, extra map[string][]Media, preferredNam
 	for _, root := range roots {
 		pages, err := ListOfficialHTMLPages(root)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		lastFrom := ""
 		for _, page := range pages {
 			b, er := os.ReadFile(page)
 			if er != nil {
-				continue
+				return nil, er
 			}
 			text := string(b)
 			if arc.Chat.Name == "" {

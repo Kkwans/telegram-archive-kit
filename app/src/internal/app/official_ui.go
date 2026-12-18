@@ -117,14 +117,7 @@ func (a *App) actionImportOfficialExportPath(folder string) {
 	}
 
 	workspaces := a.listWorkspaces()
-	targetSlug := ""
-	// Prefer exact-name workspace; this is common when result.json was imported first.
-	for _, w := range workspaces {
-		if strings.EqualFold(strings.TrimSpace(w.Chat.Name), strings.TrimSpace(probe.Name)) {
-			targetSlug = w.Slug
-			break
-		}
-	}
+	targetSlug := uniqueOfficialWorkspace(workspaces, probe.Name)
 	if targetSlug == "" && len(workspaces) > 0 {
 		items := []menuItem{{Key: "new", Icon: "＋", Label: "创建为新的官方归档聊天", Desc: "稍后导入全量 result.json 时会按聊天名称自动继承"}}
 		for _, w := range workspaces {
