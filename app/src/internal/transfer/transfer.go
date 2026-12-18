@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,12 +17,13 @@ import (
 )
 
 type transferFile struct {
-	Src  string
-	Dst  string
-	Rel  string
-	Size int64
-	Mode fs.FileMode
-	Mod  time.Time
+	Src         string
+	Dst         string
+	Rel         string
+	Size        int64
+	Mode        fs.FileMode
+	Mod         time.Time
+	verifiedMod time.Time
 }
 
 type Progress struct {
@@ -55,7 +57,8 @@ func SameVolume(a, b string) bool {
 	return strings.EqualFold(va, vb)
 }
 
-func scanTransfer(src, dst string, update func(Progress)) ([]transferFile, int, int64, error) {
+func scanTransfer(ctx context.Context, src, dst string, update func(Progress)) ([]transferFile, []string, int64, error) {
+	var dirs []string
 	var files []transferFile
 	totalBytes := int64(0)
 	scanned := 0
@@ -65,12 +68,19 @@ func scanTransfer(src, dst string, update func(Progress)) ([]transferFile, int, 
 		if walkErr != nil {
 			return walkErr
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if d.IsDir() {
+			dirs = append(dirs, path)
 			return nil
 		}
 		info, er := d.Info()
 		if er != nil {
 			return er
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("无法迁移链接或特殊文件：%s", path)
 		}
 		rel, er := filepath.Rel(src, path)
 		if er != nil {
@@ -85,7 +95,7 @@ func scanTransfer(src, dst string, update func(Progress)) ([]transferFile, int, 
 		}
 		return nil
 	})
-	return files, scanned, totalBytes, err
+	return files, dirs, totalBytes, err
 }
 
 func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64) error {
@@ -97,17 +107,16 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 	}
 	// Never expose a partially-copied destination under the final filename. This is
 	// what makes cancellation / crash recovery safe and makes the next run resumable.
-	tmp := f.Dst + ".tak-part"
-	_ = os.Remove(tmp)
 	in, err := os.Open(f.Src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, f.Mode.Perm())
+	out, err := os.CreateTemp(filepath.Dir(f.Dst), ".copy-*.tak-part")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	ok := false
 	defer func() {
 		_ = out.Close()
@@ -119,6 +128,7 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 	// avoids seek thrashing and keeps Windows responsive while copying large media
 	// between different disks. Download concurrency is a separate concern.
 	buf := make([]byte, 4*1024*1024)
+	var written int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -132,6 +142,7 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 			if wn != n {
 				return io.ErrShortWrite
 			}
+			written += int64(n)
 			copiedBytes.Add(int64(n))
 		}
 		if rerr == io.EOF {
@@ -141,6 +152,9 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 			return rerr
 		}
 	}
+	if st, err := in.Stat(); err != nil || written != f.Size || st.Size() != f.Size || !st.ModTime().Equal(f.Mod) {
+		return fmt.Errorf("复制期间源文件发生变化或已不可读：%s", f.Rel)
+	}
 	if err := out.Sync(); err != nil {
 		return err
 	}
@@ -148,7 +162,12 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 		return err
 	}
 	_ = os.Chtimes(tmp, f.Mod, f.Mod)
-	_ = os.Remove(f.Dst)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, f.Mode.Perm()); err != nil {
+		return err
+	}
 	if err := os.Rename(tmp, f.Dst); err != nil {
 		return err
 	}
@@ -161,10 +180,17 @@ func copyOneFile(ctx context.Context, f transferFile, copiedBytes *atomic.Int64)
 // copies in background-I/O mode and deletes the source only after every file is safe.
 func DirIncremental(ctx context.Context, src, dst string, move bool, update func(Progress)) (Result, error) {
 	var result Result
+	if strings.TrimSpace(src) == "" || strings.TrimSpace(dst) == "" {
+		return result, errors.New("缺少迁移目录")
+	}
 	src = filepath.Clean(src)
 	dst = filepath.Clean(dst)
-	if src == dst {
-		return result, nil
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	same, err := checkTransferRoots(src, dst)
+	if err != nil || same {
+		return result, err
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return result, err
@@ -173,6 +199,9 @@ func DirIncremental(ctx context.Context, src, dst string, move bool, update func
 		if _, err := os.Stat(dst); os.IsNotExist(err) {
 			if update != nil {
 				update(Progress{Stage: "同一磁盘，正在快速移动目录", StartedAt: time.Now()})
+			}
+			if err := ctx.Err(); err != nil {
+				return result, err
 			}
 			if err := os.Rename(src, dst); err == nil {
 				if update != nil {
@@ -184,7 +213,7 @@ func DirIncremental(ctx context.Context, src, dst string, move bool, update func
 	}
 
 	started := time.Now()
-	files, _, totalBytes, err := scanTransfer(src, dst, update)
+	files, dirs, totalBytes, err := scanTransfer(ctx, src, dst, update)
 	if err != nil {
 		return result, err
 	}
@@ -194,11 +223,45 @@ func DirIncremental(ctx context.Context, src, dst string, move bool, update func
 	endBackground := platform.Background()
 	defer endBackground()
 
+	// Use the original inventory. A second recursive walk could include
+	// newly created children and would not describe what was copied.
+	for _, dir := range dirs {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		rel, err := filepath.Rel(src, dir)
+		if err != nil {
+			return result, err
+		}
+		target := filepath.Join(dst, rel)
+		if err := os.MkdirAll(target, 0755); err != nil {
+			return result, err
+		}
+		if st, err := os.Lstat(target); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return result, fmt.Errorf("目标子目录不是普通目录：%s", rel)
+		}
+	}
 	var copiedBytes atomic.Int64
 	// Existing completed files count toward overall progress immediately.
 	skippedBytes := int64(0)
 	for _, f := range files {
-		if di, er := os.Stat(f.Dst); er == nil && !di.IsDir() && di.Size() == f.Size && f.Size > 0 {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
+		di, er := os.Lstat(f.Dst)
+		if os.IsNotExist(er) {
+			continue
+		}
+		if er != nil {
+			return result, er
+		}
+		if !di.Mode().IsRegular() {
+			return result, fmt.Errorf("目标文件位置已被目录或链接占用：%s", f.Rel)
+		}
+		if move && di.Size() != f.Size {
+			return result, fmt.Errorf("目标存在不同的同名文件，已保留源和目标：%s", f.Rel)
+		}
+		if di.Size() == f.Size && (move || f.Size > 0) {
 			skippedBytes += f.Size
 		}
 	}
@@ -208,7 +271,7 @@ func DirIncremental(ctx context.Context, src, dst string, move bool, update func
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if di, er := os.Stat(f.Dst); er == nil && !di.IsDir() && di.Size() == f.Size && f.Size > 0 {
+		if di, er := os.Lstat(f.Dst); er == nil && di.Mode().IsRegular() && di.Size() == f.Size && (move || f.Size > 0) {
 			result.Skipped++
 			if update != nil && (lastNotify.IsZero() || time.Since(lastNotify) > 120*time.Millisecond) {
 				update(Progress{Stage: "正在迁移文件", FilesDone: i + 1, FilesTotal: len(files), BytesDone: copiedBytes.Load(), BytesTotal: totalBytes, SessionBytes: copiedBytes.Load() - skippedBytes, Current: f.Rel, Copied: result.Copied, Skipped: result.Skipped, StartedAt: started})
@@ -245,29 +308,196 @@ func DirIncremental(ctx context.Context, src, dst string, move bool, update func
 			update(Progress{Stage: "正在迁移文件", FilesDone: i + 1, FilesTotal: len(files), BytesDone: copiedBytes.Load(), BytesTotal: totalBytes, SessionBytes: copiedBytes.Load() - skippedBytes, Current: f.Rel, Copied: result.Copied, Skipped: result.Skipped, StartedAt: started})
 		}
 	}
-	// Recreate empty directories after files, so the managed copy is structurally complete.
-	_ = filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || !d.IsDir() {
-			return nil
-		}
-		rel, er := filepath.Rel(src, path)
-		if er == nil {
-			_ = os.MkdirAll(filepath.Join(dst, rel), 0755)
-		}
-		return nil
-	})
 	if move {
+		var checked int64
+		var completed int
+		verificationStart := time.Now()
+		last := time.Time{}
+		report := func(f transferFile, n int64) {
+			checked += n
+			if update != nil && (last.IsZero() || time.Since(last) > 200*time.Millisecond || checked == totalBytes) {
+				update(Progress{Stage: "正在核对源文件与副本", BytesDone: checked, BytesTotal: totalBytes, SessionBytes: checked, Current: f.Rel, FilesDone: completed, FilesTotal: len(files), Copied: result.Copied, Skipped: result.Skipped, StartedAt: verificationStart})
+				last = time.Now()
+			}
+		}
+		left, right := make([]byte, 512<<10), make([]byte, 512<<10)
+		for i, f := range files {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if err := verifyPair(ctx, &files[i], left, right, report); err != nil {
+				return result, err
+			}
+			completed++
+			if f.Size == 0 {
+				report(f, 0)
+			}
+		}
 		if update != nil {
 			update(Progress{Stage: "复制完成，正在清理源目录", FilesDone: len(files), FilesTotal: len(files), BytesDone: totalBytes, BytesTotal: totalBytes, SessionBytes: totalBytes - skippedBytes, Copied: result.Copied, Skipped: result.Skipped, StartedAt: started})
 		}
-		if err := os.RemoveAll(src); err != nil {
-			return result, fmt.Errorf("文件已复制完成，但删除源目录失败（为安全起见源数据仍保留）: %w", err)
+		if err := finishMove(ctx, files, dirs); err != nil {
+			return result, err
 		}
 	}
 	if update != nil {
 		update(Progress{Stage: "完成", FilesDone: len(files), FilesTotal: len(files), BytesDone: totalBytes, BytesTotal: totalBytes, SessionBytes: totalBytes - skippedBytes, Copied: result.Copied, Skipped: result.Skipped, StartedAt: started})
 	}
 	return result, nil
+}
+
+// Resolve the existing prefix even if the new destination has not been created.
+func physicalRoot(path string) (string, error) {
+	p, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	var suffix string
+	for {
+		_, err = os.Lstat(p)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) || filepath.Dir(p) == p {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(p), suffix)
+		p = filepath.Dir(p)
+	}
+	resolved, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, suffix), nil
+}
+
+func checkTransferRoots(src, dst string) (bool, error) {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false, errors.New("迁移来源必须是普通目录")
+	}
+	a, err := physicalRoot(src)
+	if err != nil {
+		return false, err
+	}
+	b, err := physicalRoot(dst)
+	if err != nil {
+		return false, err
+	}
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		if rel, err := filepath.Rel(pair[0], pair[1]); err == nil && filepath.IsLocal(rel) {
+			if rel == "." {
+				return true, nil
+			}
+			return false, errors.New("源目录和目标目录不能互相包含")
+		}
+	}
+	return false, nil
+}
+
+// A same-sized file can be reused for a copy, but a destructive move needs
+// content verification before removing the only other copy.
+func finishMove(ctx context.Context, files []transferFile, dirs []string) error {
+	// Abort before deleting any file if the directory changed during the
+	// copy. Never clean a newly discovered child as part of the old job.
+	known := make(map[string]bool, len(dirs)+len(files))
+	for _, d := range dirs {
+		known[d] = true
+	}
+	for _, f := range files {
+		known[f.Src] = true
+	}
+	if len(dirs) == 0 {
+		return errors.New("没有可清理的源目录")
+	}
+	err := filepath.WalkDir(dirs[0], func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !known[path] {
+			return errors.New("迁移期间源目录出现新文件，已保留原目录")
+		}
+		delete(known, path)
+		return ctx.Err()
+	})
+	if err != nil {
+		return err
+	}
+	if len(known) > 0 {
+		return errors.New("迁移期间源目录发生变化，已停止清理")
+	}
+	for _, f := range files {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		src, err := os.Lstat(f.Src)
+		if err != nil || !src.Mode().IsRegular() || src.Size() != f.Size || !src.ModTime().Equal(f.Mod) {
+			return fmt.Errorf("清理前源文件发生变化：%s", f.Rel)
+		}
+		dst, err := os.Lstat(f.Dst)
+		if err != nil || !dst.Mode().IsRegular() || dst.Size() != f.Size || !dst.ModTime().Equal(f.verifiedMod) {
+			return fmt.Errorf("清理前目标文件不可用：%s", f.Rel)
+		}
+		if err := os.Remove(f.Src); err != nil {
+			return err
+		}
+	}
+	// Nonrecursive removal preserves any files added after the scan.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.Remove(dirs[i]); err != nil {
+			return fmt.Errorf("源目录仍有新文件或无法移除，未清理剩余内容：%w", err)
+		}
+	}
+	return nil
+}
+
+func verifyPair(ctx context.Context, f *transferFile, a, b []byte, report func(transferFile, int64)) error {
+	src, err := os.Open(f.Src)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.Open(f.Dst)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	for _, file := range []*os.File{src, dst} {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != f.Size {
+			return fmt.Errorf("文件大小发生变化，已停止清理：%s", f.Rel)
+		}
+		if file == dst {
+			f.verifiedMod = info.ModTime()
+		}
+	}
+	for remain := f.Size; remain > 0; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := min(int64(len(a)), remain)
+		if _, err := io.ReadFull(src, a[:n]); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(dst, b[:n]); err != nil {
+			return err
+		}
+		if !bytes.Equal(a[:n], b[:n]) {
+			return fmt.Errorf("同名文件内容不一致，已保留源和目标：%s", f.Rel)
+		}
+		remain -= n
+		report(*f, n)
+	}
+	return nil
 }
 
 func CopyDirIncremental(src, dst string) (copied, skipped int, err error) {
