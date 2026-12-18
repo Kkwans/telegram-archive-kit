@@ -133,21 +133,35 @@ type stateReply struct {
 }
 
 func NewBridge(f *takapp.Facade) *Bridge {
+	online := NewOnlineService(f.ConfigDir())
+	online.libraryKey = f.LibraryKey
 	return &Bridge{
 		facade:           f,
 		profile:          NewProfileService(f.ConfigDir()),
-		online:           NewOnlineService(f.ConfigDir()),
+		online:           online,
 		mounts:           make(map[string]*rcloneMount),
 		remoteMediaSlots: make(chan struct{}, 6),
 	}
 }
 
+func (b *Bridge) clearSessionCaches(ns string) {
+	b.OnlineExportPreviewCancel()
+	b.online.Clear(ns)
+	b.profile.Clear(ns)
+}
+
 // sessionCheck queries Telegram directly with the existing tdl auth key. That
 // is much faster than `tdl chat ls` and yields the real account identity.
-func (b *Bridge) sessionCheck(timeout int) SessionCheckReply {
+func (b *Bridge) sessionCheck(timeout int) (result SessionCheckReply) {
 	info := b.facade.AccountInfo()
+	revision := b.online.revision(info.Namespace)
+	defer func() {
+		if revision != b.online.revision(info.Namespace) || info.Namespace != b.facade.TdlNamespace() {
+			result = SessionCheckReply{SessionCheckDTO: takapp.SessionCheckDTO{State: "unknown", Message: "账号已切换，请重新检查会话", Code: -1}}
+		}
+	}()
 	cached := b.profile.Cached(info.Namespace)
-	if b.facade.Running() {
+	if b.facade.Running() && info.HasSessionFile {
 		msg := "下载任务正在运行，Telegram 授权有效"
 		if cached != nil {
 			msg = fmt.Sprintf("%s（上次验证：%s）", msg, time.UnixMilli(cached.CheckedAt).Format("15:04"))
@@ -719,7 +733,7 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		if err := b.facade.LogoutTdl(); err != nil {
 			return nil, err
 		}
-		b.profile.Clear(ns)
+		b.clearSessionCaches(ns)
 		return nil, nil
 	case "sessionCheck":
 		return b.sessionCheck(p.Timeout), nil
@@ -796,7 +810,7 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 	case "openTdlDir":
 		return nil, b.facade.OpenTdlDir()
 	case "startLogin":
-		return b.facade.StartLogin(p.Kind)
+		return b.facade.StartLoginWithCallback(p.Kind, b.clearSessionCaches)
 	case "loginInput":
 		return nil, b.facade.LoginInput(p.ID, p.Text)
 	case "loginCancel":

@@ -26,6 +26,7 @@ import (
 	"go.etcd.io/bbolt"
 	xproxy "golang.org/x/net/proxy"
 	takapp "telegramarchivekit/internal/app"
+	"telegramarchivekit/internal/platform"
 )
 
 var (
@@ -53,8 +54,9 @@ type profileEnvelope struct {
 // ProfileService reads the tdl session and performs one direct users.getUsers
 // call. It never writes the session back: tdl remains the only owner.
 type ProfileService struct {
-	dir string
-	mu  sync.Mutex
+	dir       string
+	mu        sync.Mutex
+	revisions map[string]uint64
 }
 
 func NewProfileService(configDir string) *ProfileService {
@@ -104,23 +106,30 @@ func (s *ProfileService) readLocked(ns string) *AccountProfile {
 func (s *ProfileService) Clear(ns string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.revisions == nil {
+		s.revisions = make(map[string]uint64)
+	}
+	s.revisions[ns]++
 	_ = os.Remove(s.path(ns))
 }
 
-func (s *ProfileService) save(ns, app string, p AccountProfile) {
+// A cache write is best-effort. The return value says whether the fetched
+// profile is still current and can be returned to the caller.
+func (s *ProfileService) acceptProfile(ns, app string, p AccountProfile, revision uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.revisions[ns] != revision {
+		return false
+	}
 	if os.MkdirAll(s.dir, 0755) != nil {
-		return
+		return true
 	}
 	b, err := json.MarshalIndent(profileEnvelope{Profile: p, App: app}, "", "  ")
 	if err != nil {
-		return
+		return true
 	}
-	tmp := s.path(ns) + ".tmp"
-	if os.WriteFile(tmp, b, 0600) == nil {
-		_ = os.Rename(tmp, s.path(ns))
-	}
+	_ = platform.AtomicWriteFile(s.path(ns), b, 0600)
+	return true
 }
 
 func tdlSessionPath(ns string) string {
@@ -295,6 +304,9 @@ func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 // Fetch connects with the existing tdl auth key and returns the Telegram
 // profile. It is usually much faster than enumerating every dialog.
 func (s *ProfileService) Fetch(ctx context.Context, ns, proxy string, timeout time.Duration) (AccountProfile, error) {
+	s.mu.Lock()
+	revision := s.revisions[ns]
+	s.mu.Unlock()
 	blob, app, err := readTdlSession(ns)
 	if err != nil {
 		return AccountProfile{}, err
@@ -351,7 +363,9 @@ func (s *ProfileService) Fetch(ctx context.Context, ns, proxy string, timeout ti
 		out.Name = "Telegram 账号"
 	}
 	out.Avatar = avatar
-	s.save(ns, app, out)
+	if !s.acceptProfile(ns, app, out, revision) {
+		return AccountProfile{}, errors.New("账号已切换，请重新检查会话")
+	}
 	return out, nil
 }
 

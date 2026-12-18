@@ -288,16 +288,16 @@ func matchRetryChat(item takapp.TaskBatchItemDTO, chats []OnlineChat, locals []t
 		if err != nil || id == 0 {
 			return OnlineChat{}, false
 		}
-		return findOnlineChatByID(chats, id)
+		return findOnlineChatByID(chats, id, local.Type)
 	}
 	if name := strings.TrimSpace(item.OnlineName); name != "" {
 		chat, n := matchOnlineChatByName(chats, name)
 		if n != 0 {
-			return chat, n == 1
+			return chat, n == 1 && onlineMatchesLocalType(chat, local.Type)
 		}
 	}
 	if local.Name != "" {
-		if chat, n := matchOnlineChatByName(chats, local.Name); n == 1 {
+		if chat, n := matchOnlineChatByName(chats, local.Name); n == 1 && onlineMatchesLocalType(chat, local.Type) {
 			return chat, true
 		}
 	}
@@ -356,13 +356,16 @@ func (b *Bridge) runOnlineUpdateBatch(
 	markRemaining := func(fromPos int, message string) {
 		for pos := fromPos; pos < len(runOrder); pos++ {
 			index := runOrder[pos]
+			if items[index].State == "done" {
+				continue
+			}
 			update(index, takapp.BatchItemUpdate{Status: "未执行", State: "stopped", ResetError: true, Detail: message})
 		}
 	}
 	cancelRun := func(pos, index int, taskID string) error {
 		if pausedNow() {
 			if taskID != "" {
-				_ = b.facade.Pause()
+				b.facade.PauseBatchChild(taskID)
 			}
 			update(index, takapp.BatchItemUpdate{Status: "已暂停", State: "paused", ResetError: true, Detail: "已暂停，可继续更新"})
 			return ctx.Err()
@@ -463,13 +466,13 @@ func (b *Bridge) runOnlineUpdateBatch(
 				}
 				continue
 			}
-			if ctx.Err() != nil {
-				return cancelRun(pos, index, res.TaskID)
-			}
 			if res.Slug != "" {
 				item.Slug = res.Slug
 				items[index].Slug = res.Slug
-				update(index, takapp.BatchItemUpdate{Slug: res.Slug})
+				update(index, takapp.BatchItemUpdate{Slug: res.Slug, TaskID: res.TaskID})
+			}
+			if ctx.Err() != nil {
+				return cancelRun(pos, index, res.TaskID)
 			}
 			if res.UpToDate || res.TaskID == "" {
 				update(index, takapp.BatchItemUpdate{Status: "已是最新", State: "done", Progress: true, Percent: 100, ResetError: true, Detail: "没有需要更新的内容"})

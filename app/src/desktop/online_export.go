@@ -901,7 +901,8 @@ type localOnlineArchive struct {
 }
 
 func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
-	if found := b.localWorkspaceByID(strconv.FormatInt(chat.ID, 10)); found.existed {
+	locals := b.facade.ListChats()
+	if found, hasID := localWorkspaceByID(locals, chat); hasID {
 		return found
 	}
 	// Title fallback is ONLY safe for legacy official ChatExports that carry no
@@ -923,7 +924,7 @@ func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
 	}
 	var match localOnlineArchive
 	matches := 0
-	for _, c := range b.facade.ListChats() {
+	for _, c := range locals {
 		if strings.TrimSpace(c.ID) != "" {
 			continue
 		}
@@ -931,7 +932,9 @@ func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
 			continue
 		}
 		matches++
-		match = localOnlineArchive{slug: c.Slug, dir: c.Dir, existed: true, messages: c.Messages, media: c.Media, updatedAt: c.UpdatedAt}
+		if onlineMatchesLocalType(chat, c.Type) {
+			match = localArchiveFromChat(c)
+		}
 	}
 	if matches == 1 {
 		return match
@@ -939,34 +942,45 @@ func (b *Bridge) localOnlineArchive(chat OnlineChat) localOnlineArchive {
 	return localOnlineArchive{}
 }
 
-func (b *Bridge) localWorkspaceByID(id string) localOnlineArchive {
-	if id == "" {
-		return localOnlineArchive{}
-	}
-	for _, c := range b.facade.ListChats() {
-		if c.ID == id {
-			return localOnlineArchive{
-				slug: c.Slug, dir: c.Dir, existed: true,
-				messages: c.Messages, media: c.Media, updatedAt: c.UpdatedAt,
-			}
-		}
-	}
-	return localOnlineArchive{}
+func localArchiveFromChat(c takapp.ChatDTO) localOnlineArchive {
+	return localOnlineArchive{slug: c.Slug, dir: c.Dir, existed: true, messages: c.Messages, media: c.Media, updatedAt: c.UpdatedAt}
 }
 
-func (b *Bridge) localWorkspaceBySlug(slug string) localOnlineArchive {
+// A known numeric ID prevents a title fallback even if the only workspace
+// with that number belongs to a different Telegram peer type.
+func localWorkspaceByID(locals []takapp.ChatDTO, chat OnlineChat) (localOnlineArchive, bool) {
+	id := strconv.FormatInt(chat.ID, 10)
+	var match localOnlineArchive
+	hasID := false
+	for _, c := range locals {
+		if strings.TrimSpace(c.ID) != id {
+			continue
+		}
+		hasID = true
+		if !onlineMatchesLocalType(chat, c.Type) {
+			continue
+		}
+		if match.existed {
+			return localOnlineArchive{}, true
+		}
+		match = localArchiveFromChat(c)
+	}
+	return match, hasID
+}
+
+func (b *Bridge) resolveExportWorkspace(chat OnlineChat, slug string) (localOnlineArchive, error) {
 	if slug == "" {
-		return localOnlineArchive{}
+		return b.localOnlineArchive(chat), nil
 	}
 	for _, c := range b.facade.ListChats() {
 		if c.Slug == slug {
-			return localOnlineArchive{
-				slug: c.Slug, dir: c.Dir, existed: true,
-				messages: c.Messages, media: c.Media, updatedAt: c.UpdatedAt,
+			if id := strings.TrimSpace(c.ID); (id != "" && id != strconv.FormatInt(chat.ID, 10)) || !onlineMatchesLocalType(chat, c.Type) {
+				return localOnlineArchive{}, errors.New("本地档案与所选在线聊天不匹配，请重新选择")
 			}
+			return localArchiveFromChat(c), nil
 		}
 	}
-	return localOnlineArchive{}
+	return localOnlineArchive{}, errors.New("找不到所选的本地聊天档案，请刷新后重试")
 }
 
 func normalizeChatTitle(s string) string {
@@ -1010,13 +1024,18 @@ func matchOnlineChatByName(chats []OnlineChat, name string) (OnlineChat, int) {
 	return OnlineChat{}, len(normalized)
 }
 
-func findOnlineChatByID(chats []OnlineChat, id int64) (OnlineChat, bool) {
+func findOnlineChatByID(chats []OnlineChat, id int64, localType string) (OnlineChat, bool) {
+	var found OnlineChat
+	matched := false
 	for _, chat := range chats {
-		if chat.ID == id {
-			return chat, true
+		if chat.ID == id && onlineMatchesLocalType(chat, localType) {
+			if matched && found.Peer != chat.Peer {
+				return OnlineChat{}, false
+			}
+			found, matched = chat, true
 		}
 	}
-	return OnlineChat{}, false
+	return found, matched
 }
 
 // OnlineChatForSlug maps a local workspace back to its live Telegram dialog so
@@ -1024,11 +1043,12 @@ func findOnlineChatByID(chats []OnlineChat, id int64) (OnlineChat, bool) {
 // online-chat page. Official ChatExports have no numeric id, so a title match
 // against the live dialog list is used instead.
 func (b *Bridge) OnlineChatForSlug(slug string) (OnlineChat, error) {
-	var idText, localName string
+	var idText, localName, localType string
 	for _, chat := range b.facade.ListChats() {
 		if chat.Slug == slug {
 			idText = strings.TrimSpace(chat.ID)
 			localName = strings.TrimSpace(chat.Name)
+			localType = chat.Type
 			break
 		}
 	}
@@ -1045,23 +1065,23 @@ func (b *Bridge) OnlineChatForSlug(slug string) (OnlineChat, error) {
 		id = parsed
 	}
 	live := b.online.Chats(info.Namespace)
-	if id > 0 {
-		if chat, ok := findOnlineChatByID(live, id); ok {
+	if id != 0 {
+		if chat, ok := findOnlineChatByID(live, id, localType); ok {
 			return chat, nil
 		}
 		if cached := b.online.Cached(info.Namespace); cached != nil {
-			if chat, ok := findOnlineChatByID(cached.Chats, id); ok {
+			if chat, ok := findOnlineChatByID(cached.Chats, id, localType); ok {
 				return chat, nil
 			}
 		}
 	} else {
-		if chat, n := matchOnlineChatByName(live, localName); n == 1 {
+		if chat, n := matchOnlineChatByName(live, localName); n == 1 && onlineMatchesLocalType(chat, localType) {
 			return chat, nil
 		} else if n > 1 {
 			return OnlineChat{}, fmt.Errorf("在线会话中有 %d 个同名聊天「%s」，无法自动确定；请先在“在线聊天”页确认目标聊天", n, localName)
 		}
 		if cached := b.online.Cached(info.Namespace); cached != nil {
-			if chat, n := matchOnlineChatByName(cached.Chats, localName); n == 1 {
+			if chat, n := matchOnlineChatByName(cached.Chats, localName); n == 1 && onlineMatchesLocalType(chat, localType) {
 				return chat, nil
 			} else if n > 1 {
 				return OnlineChat{}, fmt.Errorf("在线会话中有 %d 个同名聊天「%s」，无法自动确定；请先在“在线聊天”页确认目标聊天", n, localName)
@@ -1072,13 +1092,13 @@ func (b *Bridge) OnlineChatForSlug(slug string) (OnlineChat, error) {
 	if err != nil {
 		return OnlineChat{}, friendlyOnlineError(fmt.Errorf("无法读取在线会话：%w", err))
 	}
-	if id > 0 {
-		if chat, ok := findOnlineChatByID(fetched.Chats, id); ok {
+	if id != 0 {
+		if chat, ok := findOnlineChatByID(fetched.Chats, id, localType); ok {
 			return chat, nil
 		}
 		return OnlineChat{}, errors.New("该聊天不在当前 Telegram 会话列表中，请先到在线聊天页刷新")
 	}
-	if chat, n := matchOnlineChatByName(fetched.Chats, localName); n == 1 {
+	if chat, n := matchOnlineChatByName(fetched.Chats, localName); n == 1 && onlineMatchesLocalType(chat, localType) {
 		return chat, nil
 	} else if n > 1 {
 		return OnlineChat{}, fmt.Errorf("在线会话中有 %d 个同名聊天「%s」，无法自动确定；请先在“在线聊天”页确认目标聊天", n, localName)
@@ -1204,6 +1224,8 @@ func newOnlineExportPreview(peerKey, chatName string, local localOnlineArchive, 
 // fetched messages so confirmation does not read the same history twice.
 func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetSlug string) (OnlineExportPreview, error) {
 	info := b.facade.AccountInfo()
+	sessionRevision := b.online.revision(info.Namespace)
+	libraryKey := b.facade.LibraryKey()
 	exportTimeout := time.Duration(timeout) * time.Second
 	if exportTimeout <= 0 {
 		exportTimeout = 180 * time.Second
@@ -1218,13 +1240,9 @@ func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetS
 	if err := ctx.Err(); err != nil {
 		return OnlineExportPreview{}, err
 	}
-	var local localOnlineArchive
-	if targetSlug != "" {
-		// A manual match is authoritative: merge into the local chat the user
-		// selected, not another workspace that happens to share the online name.
-		local = b.localWorkspaceBySlug(targetSlug)
-	} else {
-		local = b.localOnlineArchive(chat)
+	local, err := b.resolveExportWorkspace(chat, targetSlug)
+	if err != nil {
+		return OnlineExportPreview{}, err
 	}
 	var backfill takapp.BackfillPreviewDTO
 	if local.existed && local.slug != "" {
@@ -1294,6 +1312,10 @@ func (b *Bridge) OnlineExportPreview(peerKey string, timeout, limit int, targetS
 	out.SpaceNeedBytes = size + backfill.KnownBytes
 	out.SpaceShort = backfill.FreeBytes > 0 && out.SpaceNeedBytes > 0 && backfill.FreeBytes < out.SpaceNeedBytes+onlineSpaceReserve
 	out.Token = b.online.Prepare(info.Namespace, peerKey, chat, messages, media)
+	if sessionRevision != b.online.revision(info.Namespace) || info.Namespace != b.facade.TdlNamespace() || libraryKey != b.facade.LibraryKey() || ctx.Err() != nil {
+		b.online.DropPrepared(out.Token)
+		return OnlineExportPreview{}, errors.New("预览已失效，请在当前账号和档案库中重新预览")
+	}
 	return out, nil
 }
 
@@ -1376,6 +1398,10 @@ func (b *Bridge) OnlineExport(peerKey string, timeout, limit int, token, targetS
 		messages = prepared.messages
 		media = prepared.media
 	}
+	local, err := b.resolveExportWorkspace(chat, targetSlug)
+	if err != nil {
+		return OnlineExportResult{}, err
+	}
 	idText := strconv.FormatInt(chat.ID, 10)
 	if targetSlug != "" {
 		// Official ChatExports have no id. Persist a normalized source and the
@@ -1388,20 +1414,8 @@ func (b *Bridge) OnlineExport(peerKey string, timeout, limit int, token, targetS
 			return OnlineExportResult{}, err
 		}
 	}
-	var local localOnlineArchive
-	if targetSlug != "" {
-		// Manual matches must merge into the selected local workspace even when
-		// the live chat title or id also matches a different local archive.
-		local = b.localWorkspaceBySlug(targetSlug)
-	} else {
-		local = b.localOnlineArchive(chat)
-	}
 	existingSlug := local.slug
 	existed := local.existed
-	if targetSlug != "" {
-		existingSlug = targetSlug
-		existed = true
-	}
 	var backfill takapp.BackfillPreviewDTO
 	if existingSlug != "" {
 		if p, e := b.facade.PreviewBackfill(existingSlug); e == nil {
@@ -1464,13 +1478,8 @@ func (b *Bridge) OnlineExport(peerKey string, timeout, limit int, token, targetS
 	if err != nil {
 		return OnlineExportResult{}, err
 	}
-	slug := existingSlug
-	for _, c := range chats {
-		if c.ID == idText {
-			slug = c.Slug
-			break
-		}
-	}
+	imported, _ := localWorkspaceByID(chats, chat)
+	slug := imported.slug
 	if slug == "" {
 		return OnlineExportResult{}, errors.New("导入完成但找不到对应聊天")
 	}

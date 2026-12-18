@@ -24,6 +24,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	takapp "telegramarchivekit/internal/app"
+	"telegramarchivekit/internal/platform"
 )
 
 // OnlineChat is one Telegram dialog as seen through the existing tdl session.
@@ -68,12 +69,14 @@ type OnlineFolder struct {
 }
 
 type OnlineChatsDTO struct {
-	Chats      []OnlineChat   `json:"chats"`
-	Folders    []OnlineFolder `json:"folders,omitempty"`
-	FetchedAt  int64          `json:"fetchedAt"`
-	AccountKey string         `json:"accountKey,omitempty"`
-	Source     string         `json:"source,omitempty"`
-	Error      string         `json:"error,omitempty"`
+	libraryKey      string
+	sessionRevision uint64
+	Chats           []OnlineChat   `json:"chats"`
+	Folders         []OnlineFolder `json:"folders,omitempty"`
+	FetchedAt       int64          `json:"fetchedAt"`
+	AccountKey      string         `json:"accountKey,omitempty"`
+	Source          string         `json:"source,omitempty"`
+	Error           string         `json:"error,omitempty"`
 }
 
 type avatarRef struct {
@@ -82,9 +85,10 @@ type avatarRef struct {
 }
 
 type onlineEnvelope struct {
-	Chats     []OnlineChat   `json:"chats"`
-	Folders   []OnlineFolder `json:"folders,omitempty"`
-	FetchedAt int64          `json:"fetchedAt"`
+	LibraryKey string         `json:"libraryKey,omitempty"`
+	Chats      []OnlineChat   `json:"chats"`
+	Folders    []OnlineFolder `json:"folders,omitempty"`
+	FetchedAt  int64          `json:"fetchedAt"`
 }
 
 // preparedExport keeps the history pages fetched by the preview step so the
@@ -101,11 +105,14 @@ type preparedExport struct {
 // OnlineService reads the tdl bbolt session without writing it back. It is
 // deliberately read-only: tdl remains the sole owner of the auth key.
 type OnlineService struct {
-	dir    string
-	mu     sync.Mutex
-	refs   map[string]avatarRef
-	refsNS string
-	chats  map[string]OnlineChat
+	dir        string
+	mu         sync.Mutex
+	networkMu  sync.Mutex
+	revisions  map[string]uint64
+	libraryKey func() string
+	refs       map[string]avatarRef
+	refsNS     string
+	chats      map[string]OnlineChat
 
 	prepMu   sync.Mutex
 	prepared map[string]preparedExport
@@ -179,6 +186,8 @@ func (s *OnlineService) Chats(ns string) []OnlineChat {
 }
 
 func (s *OnlineService) Cached(ns string) *OnlineChatsDTO {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	b, err := os.ReadFile(s.path(ns))
 	if err != nil {
 		return nil
@@ -187,7 +196,38 @@ func (s *OnlineService) Cached(ns string) *OnlineChatsDTO {
 	if json.Unmarshal(b, &env) != nil || env.Chats == nil {
 		return nil
 	}
-	return &OnlineChatsDTO{Chats: env.Chats, Folders: env.Folders, FetchedAt: env.FetchedAt, Source: "cache"}
+	return &OnlineChatsDTO{Chats: env.Chats, Folders: env.Folders, FetchedAt: env.FetchedAt, Source: "cache",
+		libraryKey: env.LibraryKey, sessionRevision: s.revisions[ns]}
+}
+
+func (s *OnlineService) revision(ns string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revisions[ns]
+}
+
+func (s *OnlineService) Clear(ns string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revisions == nil {
+		s.revisions = make(map[string]uint64)
+	}
+	s.revisions[ns]++
+	if s.dir != "" {
+		_ = os.Remove(s.path(ns))
+	}
+	if s.refsNS == ns {
+		s.refsNS = ""
+		clear(s.refs)
+		clear(s.chats)
+	}
+	s.prepMu.Lock()
+	defer s.prepMu.Unlock()
+	for token, item := range s.prepared {
+		if item.ns == ns {
+			delete(s.prepared, token)
+		}
+	}
 }
 
 func (s *OnlineService) saveCache(ns string, dto OnlineChatsDTO) {
@@ -197,19 +237,25 @@ func (s *OnlineService) saveCache(ns string, dto OnlineChatsDTO) {
 	if err := os.MkdirAll(s.dir, 0755); err != nil {
 		return
 	}
-	b, err := json.MarshalIndent(onlineEnvelope{Chats: dto.Chats, Folders: dto.Folders, FetchedAt: dto.FetchedAt}, "", "  ")
+	if dto.libraryKey == "" && s.libraryKey != nil && dto.Source == "" {
+		dto.libraryKey = s.libraryKey()
+	}
+	b, err := json.MarshalIndent(onlineEnvelope{LibraryKey: dto.libraryKey, Chats: dto.Chats, Folders: dto.Folders, FetchedAt: dto.FetchedAt}, "", "  ")
 	if err != nil {
 		return
 	}
-	tmp := s.path(ns) + ".tmp"
-	if os.WriteFile(tmp, b, 0600) == nil {
-		_ = os.Rename(tmp, s.path(ns))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revisions[ns] != dto.sessionRevision {
+		return
 	}
+	_ = platform.AtomicWriteFile(s.path(ns), b, 0600)
 }
 
 func (s *OnlineService) Fetch(ctx context.Context, ns, proxy string, timeout time.Duration) (OnlineChatsDTO, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	revision := s.revision(ns)
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 
 	blob, app, err := readTdlSession(ns)
 	if err != nil {
@@ -281,13 +327,18 @@ func (s *OnlineService) Fetch(ctx context.Context, ns, proxy string, timeout tim
 	if err != nil {
 		return OnlineChatsDTO{}, err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if revision != s.revisions[ns] {
+		return OnlineChatsDTO{}, errors.New("账号已变更，请重新刷新聊天列表")
+	}
 	s.refs = refs
 	s.refsNS = ns
 	s.chats = make(map[string]OnlineChat, len(chats))
 	for _, chat := range chats {
 		s.chats[chat.Peer] = chat
 	}
-	return OnlineChatsDTO{Chats: chats, Folders: folders, FetchedAt: time.Now().UnixMilli(), Source: "live"}, nil
+	return OnlineChatsDTO{Chats: chats, Folders: folders, FetchedAt: time.Now().UnixMilli(), Source: "live", sessionRevision: revision}, nil
 }
 
 // mapFolders converts Telegram dialog filters into peer key lists. Explicitly
@@ -376,12 +427,22 @@ func inputPeerKey(peer tg.InputPeerClass) string {
 // FetchAvatars downloads a small set of profile photos in parallel. The list
 // renders immediately with initials, then the first screenful gets real photos.
 func (s *OnlineService) FetchAvatars(ctx context.Context, ns, proxy string, peers []string, timeout time.Duration) (map[string]string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	revision := s.revision(ns)
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	out := make(map[string]string, len(peers))
-	if len(peers) == 0 || s.refsNS != ns {
+	s.mu.Lock()
+	if len(peers) == 0 || s.refsNS != ns || revision != s.revisions[ns] {
+		s.mu.Unlock()
 		return out, nil
 	}
+	refs := make(map[string]avatarRef, len(peers))
+	for _, peer := range peers {
+		if ref, ok := s.refs[peer]; ok {
+			refs[peer] = ref
+		}
+	}
+	s.mu.Unlock()
 	if cached := s.Cached(ns); cached != nil {
 		wanted := make(map[string]bool, len(peers))
 		for _, peer := range peers {
@@ -393,14 +454,8 @@ func (s *OnlineService) FetchAvatars(ctx context.Context, ns, proxy string, peer
 			}
 		}
 	}
-	refs := make(map[string]avatarRef, len(peers))
-	for _, peer := range peers {
-		if out[peer] != "" {
-			continue
-		}
-		if ref, ok := s.refs[peer]; ok {
-			refs[peer] = ref
-		}
+	for peer := range out {
+		delete(refs, peer)
 	}
 	if len(refs) == 0 {
 		return out, nil
@@ -456,7 +511,10 @@ func (s *OnlineService) FetchAvatars(ctx context.Context, ns, proxy string, peer
 	if err != nil {
 		return out, err
 	}
-	if cached := s.Cached(ns); cached != nil && len(out) > 0 {
+	if s.revision(ns) != revision {
+		return nil, errors.New("账号已变更，请重新刷新头像")
+	}
+	if cached := s.Cached(ns); cached != nil && cached.sessionRevision == revision && len(out) > 0 {
 		for i := range cached.Chats {
 			if avatar, ok := out[cached.Chats[i].Peer]; ok {
 				cached.Chats[i].Avatar = avatar
@@ -702,9 +760,15 @@ func mediaLabel(kind string) string {
 
 // OnlineChats fetches the live list, annotates it with local archive state and
 // falls back to the last successful snapshot when Telegram is unreachable.
-func (b *Bridge) OnlineChats(timeout int) (OnlineChatsDTO, error) {
+func (b *Bridge) OnlineChats(timeout int) (result OnlineChatsDTO, resultErr error) {
 	info := b.facade.AccountInfo()
 	ns := info.Namespace
+	revision := b.online.revision(ns)
+	defer func() {
+		if revision != b.online.revision(ns) || ns != b.facade.TdlNamespace() {
+			result, resultErr = OnlineChatsDTO{}, errors.New("当前账号已更改，请重新刷新在线聊天")
+		}
+	}()
 	accountKey := profileKey(ns)
 	if b.facade.Running() {
 		if cached := b.online.Cached(ns); cached != nil {
@@ -763,8 +827,15 @@ func (b *Bridge) OnlineChatsCached() *OnlineChatsDTO {
 		return nil
 	}
 	cached.AccountKey = profileKey(ns)
-	// Local flags belong to the saved snapshot; scanning the library here would
-	// turn a cache read into a full archive scan.
+	// The fast path is local to the library that produced the snapshot.
+	// Old or cross-library snapshots retain only Telegram-side facts until
+	// their current workspace associations have been verified.
+	if cached.libraryKey != b.facade.LibraryKey() || b.facade.ManagedRemoteUnavailable() {
+		b.annotateOnlineLocal(cached)
+	}
+	if cached.sessionRevision != b.online.revision(ns) || ns != b.facade.TdlNamespace() {
+		return nil
+	}
 	return cached
 }
 
@@ -773,15 +844,39 @@ func (b *Bridge) OnlineAvatars(peers []string, timeout int) (map[string]string, 
 	return b.online.FetchAvatars(context.Background(), info.Namespace, b.facade.EffectiveProxy(), peers, time.Duration(timeout)*time.Second)
 }
 
+func onlineMatchesLocalType(chat OnlineChat, localType string) bool {
+	kind := chat.Type
+	if kind == "" {
+		switch {
+		case strings.HasPrefix(chat.Peer, "user:"):
+			kind = "private"
+		case strings.HasPrefix(chat.Peer, "chat:"):
+			kind = "group"
+		case strings.HasPrefix(chat.Peer, "channel:"):
+			// A channel peer may be a supergroup. In either case it is not a private chat.
+			return takapp.CompatibleChatTypes("group", localType) || takapp.CompatibleChatTypes("channel", localType)
+		}
+	}
+	return takapp.CompatibleChatTypes(kind, localType)
+}
+
 func (b *Bridge) annotateOnlineLocal(dto *OnlineChatsDTO) {
 	if dto == nil {
 		return
 	}
-	byID := make(map[string]takapp.ChatDTO, len(dto.Chats))
+	byID := make(map[string][]takapp.ChatDTO, len(dto.Chats))
 	byName := make(map[string][]takapp.ChatDTO)
-	for _, c := range b.facade.ListChats() {
+	local, err := b.facade.LibraryChats()
+	dto.libraryKey = ""
+	if err == nil && local.LibraryKey == b.facade.LibraryKey() {
+		dto.libraryKey = local.LibraryKey
+	} else {
+		local.Chats = nil
+	}
+	for _, c := range local.Chats {
 		if strings.TrimSpace(c.ID) != "" {
-			byID[strings.TrimSpace(c.ID)] = c
+			id := strings.TrimSpace(c.ID)
+			byID[id] = append(byID[id], c)
 			continue
 		}
 		// Only ID-less legacy official exports may participate in title fallback.
@@ -796,12 +891,24 @@ func (b *Bridge) annotateOnlineLocal(dto *OnlineChatsDTO) {
 		}
 	}
 	for i := range dto.Chats {
-		c, ok := byID[strconv.FormatInt(dto.Chats[i].ID, 10)]
+		var c takapp.ChatDTO
+		matches := 0
+		candidates := byID[strconv.FormatInt(dto.Chats[i].ID, 10)]
+		for _, candidate := range candidates {
+			if onlineMatchesLocalType(dto.Chats[i], candidate.Type) {
+				c = candidate
+				matches++
+			}
+		}
+		ok := matches == 1
 		if !ok {
+			c = takapp.ChatDTO{}
+		}
+		if len(candidates) == 0 {
 			// Official ChatExports have no Telegram id. A unique title is the
 			// only safe fallback; ambiguous titles remain unmatched.
 			name := normalizeChatTitle(dto.Chats[i].Name)
-			if name != "" && onlineNames[name] == 1 && len(byName[name]) == 1 {
+			if name != "" && onlineNames[name] == 1 && len(byName[name]) == 1 && onlineMatchesLocalType(dto.Chats[i], byName[name][0].Type) {
 				c, ok = byName[name][0], true
 			}
 		}

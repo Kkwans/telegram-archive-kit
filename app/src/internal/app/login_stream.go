@@ -312,6 +312,12 @@ func visualizeTerminalLine(line string) string {
 }
 
 func (f *Facade) StartLogin(kind string) (LoginStateDTO, error) {
+	return f.StartLoginWithCallback(kind, nil)
+}
+
+// Invalidate desktop snapshots before reporting success. A cancelled login
+// must leave the old session and its offline snapshot intact.
+func (f *Facade) StartLoginWithCallback(kind string, completed func(string)) (LoginStateDTO, error) {
 	if kind != "qr" && kind != "code" {
 		return LoginStateDTO{}, fmt.Errorf("不支持的登录方式")
 	}
@@ -334,6 +340,7 @@ func (f *Facade) StartLogin(kind string) (LoginStateDTO, error) {
 		}
 	}
 	launcher := f.loginLaunch
+	ns := f.a.tdlNamespace()
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &loginSession{id: fmt.Sprintf("login-%d", time.Now().UnixNano()), kind: kind, state: "starting", cancel: cancel}
 	f.login = sess
@@ -363,7 +370,7 @@ func (f *Facade) StartLogin(kind string) (LoginStateDTO, error) {
 			case <-readDone:
 			case <-time.After(2 * time.Second):
 			}
-			finishLogin(sess, ctx, waitErr)
+			finishLogin(sess, ctx, waitErr, ns, completed)
 		}()
 		return sess.snapshot(), nil
 	}
@@ -401,17 +408,20 @@ func (f *Facade) StartLogin(kind string) (LoginStateDTO, error) {
 	go func() {
 		wg.Wait()
 		waitErr := cmd.Wait()
-		finishLogin(sess, ctx, waitErr)
+		finishLogin(sess, ctx, waitErr, ns, completed)
 	}()
 	return sess.snapshot(), nil
 }
 
-func finishLogin(sess *loginSession, ctx context.Context, waitErr error) {
+func finishLogin(sess *loginSession, ctx context.Context, waitErr error, ns string, completed func(string)) {
 	if ctx.Err() != nil {
 		sess.setState("cancelled", "未完成登录，会话文件未被修改")
 		return
 	}
 	if waitErr == nil && hasTdlSessionData() {
+		if completed != nil {
+			completed(ns)
+		}
 		sess.setState("success", "Telegram 已授权，会话已保存")
 		return
 	}

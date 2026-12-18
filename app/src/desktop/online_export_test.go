@@ -10,7 +10,41 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
+	takapp "telegramarchivekit/internal/app"
 )
+
+func TestOnlineArchiveRejectsDifferentPeerTypeWithSameID(t *testing.T) {
+	t.Setenv("TAK_CONFIG_DIR", t.TempDir())
+	t.Setenv("TAK_LIBRARY_ROOT", t.TempDir())
+	f, err := takapp.OpenFacade()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Shutdown()
+	path := filepath.Join(t.TempDir(), "result.json")
+	if err := os.WriteFile(path, []byte(`{"id":7,"name":"fixture","type":"personal_chat","messages":[{"id":1,"type":"message","text":"hello"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	chats, err := f.ImportJSONFiles([]string{path})
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("fixture import: %v, %d chats", err, len(chats))
+	}
+	b := NewBridge(f)
+	channel := OnlineChat{ID: 7, Name: "fixture", Peer: "channel:7", Type: "channel"}
+	if local := b.localOnlineArchive(channel); local.existed {
+		t.Errorf("channel matched private chat %q", local.slug)
+	}
+	if _, err := b.resolveExportWorkspace(channel, chats[0].Slug); err == nil {
+		t.Error("manual match overrode incompatible local identity")
+	}
+	withChannel := append(chats, takapp.ChatDTO{ID: "7", Type: "private_channel", Slug: "channel"})
+	if local, _ := localWorkspaceByID(withChannel, channel); local.slug != "channel" {
+		t.Errorf("wrong post-import workspace: %q", local.slug)
+	}
+	if local := b.localOnlineArchive(OnlineChat{ID: 7, Peer: "user:7", Type: "private"}); local.slug != chats[0].Slug {
+		t.Errorf("user lost its own workspace %q", chats[0].Slug)
+	}
+}
 
 func TestPreviewGenerationsIsolateCancellationAndProgress(t *testing.T) {
 	b := &Bridge{}
