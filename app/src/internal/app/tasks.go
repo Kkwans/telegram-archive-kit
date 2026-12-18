@@ -1182,6 +1182,12 @@ func (f *Facade) ResumeBatchTask(id string, run func(ctx context.Context, update
 	return id, nil
 }
 
+// PauseBatchChild matches a regular download by task ID, with no sync plan
+// owner. The global operation may belong to another task during online export.
+func (f *Facade) PauseBatchChild(id string) bool {
+	return f.PausePlanTask("", "", id)
+}
+
 // PauseBatchTask pauses the batch runner and the child download that is
 // currently in flight, preserving both item progress and the child task record.
 func (f *Facade) PauseBatchTask(id string) (bool, error) {
@@ -1207,14 +1213,10 @@ func (f *Facade) PauseBatchTask(id string) (bool, error) {
 		f.taskMu.Unlock()
 		f.saveTasks()
 
-		f.mu.Lock()
-		op := f.op
-		if op != nil {
-			op.paused = true
-		}
-		f.mu.Unlock()
-		if op != nil {
-			op.cancel()
+		for _, row := range dto.Batch {
+			if row.State == "running" && f.PauseBatchChild(row.TaskID) {
+				break
+			}
 		}
 		// Give a paused child a moment to report its final per-chat state so the
 		// detail page does not briefly show the old "downloading" row.

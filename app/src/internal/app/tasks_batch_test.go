@@ -57,6 +57,33 @@ func TestBatchPauseThenResumeReusesTask(t *testing.T) {
 	waitTaskState(t, f, id, "done")
 }
 
+func TestBatchPauseOnlyCancelsItsOwnChild(t *testing.T) {
+	for _, child := range []bool{false, true} {
+		f := &Facade{a: &App{}}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		f.op = &desktopOp{task: &backgroundTask{dto: TaskDTO{ID: "active", Kind: "sync"}}, cancel: cancel}
+		row := TaskBatchItemDTO{Name: "chat"}
+		if child {
+			row.State, row.TaskID = "running", "active"
+		}
+		id, err := f.StartBatchTask(TaskDTO{Kind: "online-update-batch", Batch: []TaskBatchItemDTO{row}},
+			func(ctx context.Context, _ func(int, BatchItemUpdate), _ func(int, string), _ func() bool) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := f.PauseBatchTask(id); !ok || err != nil {
+			t.Fatalf("pause: ok=%v err=%v", ok, err)
+		}
+		if (ctx.Err() != nil) != child || f.op.paused != child {
+			t.Errorf("own child=%v paused=%v err=%v", child, f.op.paused, ctx.Err())
+		}
+	}
+}
+
 func TestBatchStoppedTaskCanRetry(t *testing.T) {
 	f := &Facade{a: &App{}}
 	started := make(chan struct{})
