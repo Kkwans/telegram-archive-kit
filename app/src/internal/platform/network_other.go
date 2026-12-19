@@ -11,3 +11,5 @@ func NetworkPathKind(path string) (bool, string) {
 	}
 	return false, "local"
 }
+
+func IsManagedRemoteDrive(string) bool { return false }
