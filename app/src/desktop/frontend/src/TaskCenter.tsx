@@ -1986,6 +1986,17 @@ export function TasksPage({
   const ModalIcon = modalMeta?.icon;
   const modalPercent = modalTask ? (modalTask.state === "done" ? 100 : Math.max(0, Math.min(100, modalTask.percent))) : 0;
   const modalChat = modalTask?.chat?.trim() || "";
+  const modalSameLibrary = Boolean(modalTask && (!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey));
+  const modalChatSlug = useTaskChatSlug({
+    libraryKey: modalTask?.libraryKey,
+    slug: modalTask?.slug,
+    chatId: modalTask?.chatId,
+    chatType: modalTask?.chatType,
+  });
+  const modalOpenWeb = () => {
+    if (!modalChatSlug || modalChatSlug.startsWith("online:")) return;
+    void call("openLibrary", { slug: modalChatSlug, theme: "classic" }).catch((e: Error) => toast(e.message, true));
+  };
   const modalHeading = modalTask ? (modalChat || taskTitle(modalTask)) : "";
   const modalCards = modalTask ? taskInfoCards(modalTask) : [];
   const modalMedia = modalTask ? taskMediaParts(modalTask) : [];
@@ -2074,7 +2085,12 @@ export function TasksPage({
       </div>
     ))}</div>}
     <div className="modal-actions">
-      {(!modalTask.libraryKey || modalTask.libraryKey === boot?.libraryKey) && <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} libraryKey={modalTask.libraryKey} chatType={modalTask.chatType} beforeOpen={closeModal} />}
+      {modalSameLibrary && modalChatSlug && !modalChatSlug.startsWith("online:") && (
+        <button type="button" className="btn ghost" data-tip="在浏览器中打开档案库网页并定位到此聊天" onClick={modalOpenWeb}>
+          <Globe size={13} /> 打开档案库网页
+        </button>
+      )}
+      {modalSameLibrary && <TaskChatButton slug={modalTask.slug} chatId={modalTask.chatId} name={modalTask.chat} libraryKey={modalTask.libraryKey} chatType={modalTask.chatType} beforeOpen={closeModal} />}
       <button className="btn ghost" onClick={closeModal}><X size={12} /> 关闭</button>
     </div>
   </>;

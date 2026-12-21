@@ -90,12 +90,13 @@ test("local edition choices work without publishing or changing the network draf
   const { requests } = await mount(t, { running: false });
   await click("打开档案库网页");
   assert.deepEqual(requests.at(-1), { method: "openLibrary", params: { slug: chat.slug, theme: "classic" } });
-  const select = document.querySelector('select[aria-label="选择本地网页样式"]');
+  const toggle = document.querySelector('button[aria-label="选择本地网页样式"]');
+  assert.ok(toggle, "missing theme dropdown toggle");
   for (const name of ["reader", "gallery"]) {
-    await React.act(async () => {
-      select.value = name;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await click(toggle);
+    const option = document.querySelector(`.offline-viewer-menu button[data-theme-key="${name}"]`);
+    assert.ok(option, `missing theme option: ${name}`);
+    await click(option);
     assert.deepEqual(requests.at(-1), { method: "openLibrary", params: { slug: "", theme: name } });
   }
   assert.equal(requests.some(r => ["webPublishStart", "webPublishSave"].includes(r.method)), false);
