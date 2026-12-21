@@ -311,6 +311,40 @@
 @media(hover:none),(pointer:coarse){
  html,body,.shell,.sidebar,.topbar,button,a,input,select,[role="button"],.brand-logo,.mobile-menu,.merge-picker,.iconbtn,.chat,.home-card{ -webkit-tap-highlight-color:transparent!important; }
  button,a,[role="button"],.brand-logo,.merge-picker{touch-action:manipulation}
+
+/* Edition switcher for Classic web viewer (reads window.__TAK_THEMES__) */
+.theme-switch-slot[hidden]{display:none!important}
+.theme-switch-slot{flex:0 0 auto;display:flex;align-items:center}
+.theme-switch-control{position:relative;display:flex;align-items:center}
+.theme-switch-picker{height:38px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:12px;border:1px solid rgba(102,126,234,.22);background:rgba(255,255,255,.72);color:#465694;font:inherit;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,box-shadow .15s ease}
+.theme-switch-picker:hover{background:rgba(239,243,255,.92);border-color:rgba(102,126,234,.36)}
+.theme-switch-picker:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(102,126,234,.32)}
+.theme-switch-picker>svg{width:15px;height:15px;flex:0 0 15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.theme-switch-picker>.tak-chevron{width:14px;height:14px;flex:0 0 14px;opacity:.75;transition:transform .16s ease}
+.theme-switch-picker[aria-expanded=true]>.tak-chevron{transform:rotate(180deg)}
+.theme-switch-options{position:absolute;right:0;top:calc(100% + 9px);z-index:30;width:236px}
+.theme-switch-options[hidden]{display:none!important}
+.theme-switch-options.tak-theme-portal{
+ position:fixed!important;z-index:2147483000!important;box-sizing:border-box;
+ border-radius:13px;padding:6px;display:flex;flex-direction:column;gap:2px;
+ background:linear-gradient(145deg,rgba(249,251,255,.88),rgba(239,244,255,.78));
+ -webkit-backdrop-filter:blur(32px) saturate(170%);
+ backdrop-filter:blur(32px) saturate(170%);
+ border:1px solid rgba(255,255,255,.85);
+ box-shadow:0 18px 52px rgba(43,55,92,.18),inset 0 1px 0 rgba(255,255,255,.8);
+}
+.theme-switch-head{padding:5px 9px 6px;margin-bottom:2px;border-bottom:1px solid rgba(102,126,234,.14);font-size:11px;font-weight:650;color:#6c789c}
+.theme-switch-options :is(a,button){
+ display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;column-gap:8px;row-gap:1px;align-items:center;
+ width:100%;box-sizing:border-box;padding:8px 9px;border:0;border-radius:9px;background:transparent;color:#273252;
+ text-align:left;text-decoration:none;font:inherit;cursor:pointer;transition:background .12s ease,color .12s ease
+}
+.theme-switch-options :is(a,button) b{grid-column:1;grid-row:1;font-size:12.5px;font-weight:640;line-height:1.25}
+.theme-switch-options :is(a,button) small{grid-column:1;grid-row:2;font-size:11px;color:#6a7696;line-height:1.3}
+.theme-switch-options .theme-switch-check,.theme-switch-options .theme-switch-arrow{grid-column:2;grid-row:1/span 2;font-size:13px;color:#5266c8}
+.theme-switch-options a:hover,.theme-switch-options a:focus-visible{outline:none;background:rgba(102,126,234,.12);color:#3a4fb3}
+.theme-switch-options button.is-current{background:rgba(102,126,234,.12);color:#3e53b5;cursor:default}
+@media(max-width:640px){.theme-switch-picker>span{display:none}.theme-switch-picker{width:34px;height:34px;padding:0;justify-content:center}}
 }
 
 

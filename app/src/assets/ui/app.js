@@ -21,6 +21,53 @@ const icons={
 const plane=()=>'<img class="brand-app-icon" src="favicon.ico" width="38" height="38" alt="" aria-hidden="true">';
 let mergeMenuAbort=null;
 let mediaSortMenuAbort=null;
+let themeMenuAbort=null;
+const TAK_THEME_LIST=[
+ {id:'classic',name:'经典版',file:'index.html',desc:'Prism Archive 原版布局'},
+ {id:'reader',name:'映序',file:'reader.html',desc:'完整时间线与媒体索引'},
+ {id:'gallery',name:'拾光',file:'gallery.html',desc:'专注照片与视频浏览'}
+];
+function availableThemes(){
+ const raw=Array.isArray(window.__TAK_THEMES__)?window.__TAK_THEMES__:['classic'];
+ const set=new Set(raw);
+ return TAK_THEME_LIST.filter(t=>set.has(t.id));
+}
+function themeSwitchHref(file){
+ return state.chat?`${file}#chat=${encodeURIComponent(state.chat)}`:file;
+}
+function bindThemeSwitch(){
+ if(themeMenuAbort){themeMenuAbort.abort();themeMenuAbort=null}
+ document.querySelectorAll('body>.tak-theme-portal').forEach(n=>n.remove());
+ const host=$('[data-theme-switch]');if(!host)return;
+ const themes=availableThemes();
+ if(themes.length<2){host.innerHTML='';host.hidden=true;return}
+ host.hidden=false;
+ host.innerHTML=`<div class="theme-switch-control" data-theme-control><button type="button" class="theme-switch-picker" data-theme-trigger aria-haspopup="menu" aria-expanded="false" aria-label="切换档案库网页版本" title="切换网页版本（经典版 / 映序 / 拾光）"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg><span>经典版</span><svg class="tak-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="theme-switch-options" data-theme-options role="menu" aria-label="切换网页版本" hidden><div class="theme-switch-head">切换网页版本</div>${themes.map(t=>t.id==='classic'?`<button type="button" role="menuitemradio" aria-checked="true" class="is-current" disabled><b>${esc(t.name)}</b><small>${esc(t.desc)}</small><span class="theme-switch-check" aria-hidden="true">✓</span></button>`:`<a role="menuitem" href="${esc(themeSwitchHref(t.file))}" data-theme-link="${esc(t.file)}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small><span class="theme-switch-arrow" aria-hidden="true">↗</span></a>`).join('')}</div></div>`;
+ const control=$('[data-theme-control]',host),trigger=$('[data-theme-trigger]',host),options=$('[data-theme-options]',host);
+ if(!control||!trigger||!options)return;
+ const events=new AbortController();themeMenuAbort=events;
+ const close=()=>{options.hidden=true;options.classList.remove('tak-theme-portal');trigger.setAttribute('aria-expanded','false');if(options.parentNode!==control)control.appendChild(options)};
+ const position=()=>{
+  const rect=trigger.getBoundingClientRect(),w=236;
+  options.style.width=w+'px';
+  options.style.left=Math.max(8,Math.min(innerWidth-w-8,rect.right-w))+'px';
+  const h=Math.min(options.scrollHeight||210,innerHeight*.68);
+  options.style.top=(innerHeight-rect.bottom>=h+10?rect.bottom+7:Math.max(8,rect.top-h-7))+'px';
+ };
+ const open=()=>{
+  $$('[data-theme-link]',options).forEach(a=>a.setAttribute('href',themeSwitchHref(a.dataset.themeLink)));
+  document.body.appendChild(options);options.classList.add('tak-theme-portal');options.hidden=false;position();trigger.setAttribute('aria-expanded','true');
+  options.querySelector('a')?.focus({preventScroll:true});
+ };
+ trigger.addEventListener('click',()=>options.hidden?open():close(),{signal:events.signal});
+ options.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();close();trigger.focus()}},{signal:events.signal});
+ const outside=e=>{if(!options.hidden&&!control.contains(e.target)&&!options.contains(e.target))close()};
+ document.addEventListener('pointerdown',outside,{capture:true,signal:events.signal});
+ document.addEventListener('focusin',outside,{signal:events.signal});
+ window.addEventListener('blur',close,{signal:events.signal});
+ window.addEventListener('resize',()=>{if(!options.hidden)position()},{signal:events.signal});
+ window.addEventListener('scroll',e=>{if(!options.hidden&&!options.contains(e.target))close()},{capture:true,signal:events.signal});
+}
 const homeSortFields=[['updated_at','更新时间'],['imported_at','创建时间'],['last_ts','最新消息'],['messages','消息数量'],['media_files','媒体数量']];
 const homeSortDefaults={field:'updated_at',direction:'desc'};
 const homeSort={...homeSortDefaults};
@@ -79,7 +126,7 @@ function mobileArchiveStats(c){
 }
 function homeMarkup(){const rows=sortedHomeChats();return`<div class="home"><div class="home-head"><div class="home-head-copy"><div class="home-kicker">Telegram Archive Library</div><div class="home-title">聊天档案</div></div>${homeSortControls()}</div>${rows.length?`<div class="home-grid">${rows.map(c=>`<button class="home-card" data-chat="${esc(c.slug)}"><div class="home-card-top"><span class="avatar" style="${avatarStyle(c.id||c.name)}">${letters(displayName(c))}</span><span><h3>${esc(displayName(c))}</h3><p>${esc(c.type||'Telegram chat')}</p></span></div><div class="home-stats home-stats-desktop"><span><b>${fmt(c.messages)}</b> 消息</span><span><b>${fmt(c.media_files)}</b> 媒体</span><span><b>${c.pages>0?fmt(c.pages):'—'}</b> 页</span>${c.missing?`<span class="chat-warn"><b>${fmt(c.missing)}</b> 缺失</span>`:''}<span><b>${fmt(c.images)}</b> 图片</span><span><b>${fmt(c.videos)}</b> 视频</span>${c.official_exports?`<span><b>${fmt(c.official_exports)}</b> 官方导出</span>`:''}</div><div class="home-stats home-stats-mobile">${mobileArchiveStats(c)}</div><div class="home-card-timeline"><span>创建时间 <b>${fmtDate(c.imported_at)}</b></span><span>更新时间 <b>${fmtDate(c.updated_at)}</b></span><span>最新消息 <b>${fmtTS(c.last_ts)}</b></span></div></button>`).join('')}</div>`:`<div class="empty">${LIB.chats.length?'没有匹配的聊天。':'暂无聊天。请回到 TelegramArchiveKit 导入聊天记录。'}</div>`}</div>`}
 
-function appMarkup(){return`<div class="shell sidebar-collapsed"><aside class="sidebar"><div class="brand"><button class="brand-logo" data-home title="档案库首页" aria-label="档案库首页">${plane()}</button><div class="brand-copy"><div class="brand-title">Prism Archive</div><div class="brand-sub">Telegram 离线档案库</div></div></div><div class="side-search"><div class="searchbox">${icons.search}<input data-chat-search placeholder="搜索聊天…" autocomplete="off"></div></div><div class="side-label">全部聊天 · <span data-chat-count>${fmt(LIB.chats.length)}</span></div><div class="chat-list" data-chat-list></div><div class="side-foot"><button class="collapse-btn" data-side title="收起 / 展开侧边栏">${icons.panelOpen}<span class="collapse-label">展开侧边栏</span></button><span class="library-version">TAK ${esc(generatorLabel())}</span></div></aside><header class="topbar"><button class="iconbtn mobile-menu" data-mobile-menu type="button" title="打开聊天列表" aria-label="打开聊天列表">${icons.panelOpen}</button><div class="current" data-current></div><div class="top-actions" data-chat-actions></div><button class="iconbtn desktop-focus" data-focus title="沉浸阅读（Esc 退出）" aria-label="沉浸阅读">${icons.focus}</button></header><main class="main" data-main></main><div class="focus-hint" data-focus-hint>沉浸阅读 · 按 Esc 退出</div><div class="mobile-overlay" data-overlay></div><div class="modal" data-date-modal><div class="modal-card date-card"><div class="modal-head"><div class="modal-title">全库日期导航</div><button class="modal-close" data-date-close aria-label="关闭">×</button></div><div class="date-list" data-date-list></div></div></div><div class="modal" data-media-modal><div class="modal-card media-modal-card"><div class="modal-head"><div class="modal-title" data-media-title>媒体库</div><button class="modal-close" data-media-close aria-label="关闭">×</button></div><div class="web-media-bar" data-media-bar></div><div class="web-media-body" data-media-body></div><div class="web-media-pager" data-media-pager></div></div></div><div class="modal" data-detail-modal><div class="modal-card"><div class="modal-head"><div class="modal-title" data-detail-title>档案信息</div><button class="modal-close" data-detail-close aria-label="关闭">×</button></div><div class="details" data-detail-body></div></div></div></div>`}
+function appMarkup(){return`<div class="shell sidebar-collapsed"><aside class="sidebar"><div class="brand"><button class="brand-logo" data-home title="档案库首页" aria-label="档案库首页">${plane()}</button><div class="brand-copy"><div class="brand-title">Prism Archive</div><div class="brand-sub">Telegram 离线档案库</div></div></div><div class="side-search"><div class="searchbox">${icons.search}<input data-chat-search placeholder="搜索聊天…" autocomplete="off"></div></div><div class="side-label">全部聊天 · <span data-chat-count>${fmt(LIB.chats.length)}</span></div><div class="chat-list" data-chat-list></div><div class="side-foot"><button class="collapse-btn" data-side title="收起 / 展开侧边栏">${icons.panelOpen}<span class="collapse-label">展开侧边栏</span></button><span class="library-version">TAK ${esc(generatorLabel())}</span></div></aside><header class="topbar"><button class="iconbtn mobile-menu" data-mobile-menu type="button" title="打开聊天列表" aria-label="打开聊天列表">${icons.panelOpen}</button><div class="current" data-current></div><div class="top-actions" data-chat-actions></div><div class="theme-switch-slot" data-theme-switch hidden></div><button class="iconbtn desktop-focus" data-focus title="沉浸阅读（Esc 退出）" aria-label="沉浸阅读">${icons.focus}</button></header><main class="main" data-main></main><div class="focus-hint" data-focus-hint>沉浸阅读 · 按 Esc 退出</div><div class="mobile-overlay" data-overlay></div><div class="modal" data-date-modal><div class="modal-card date-card"><div class="modal-head"><div class="modal-title">全库日期导航</div><button class="modal-close" data-date-close aria-label="关闭">×</button></div><div class="date-list" data-date-list></div></div></div><div class="modal" data-media-modal><div class="modal-card media-modal-card"><div class="modal-head"><div class="modal-title" data-media-title>媒体库</div><button class="modal-close" data-media-close aria-label="关闭">×</button></div><div class="web-media-bar" data-media-bar></div><div class="web-media-body" data-media-body></div><div class="web-media-pager" data-media-pager></div></div></div><div class="modal" data-detail-modal><div class="modal-card"><div class="modal-head"><div class="modal-title" data-detail-title>档案信息</div><button class="modal-close" data-detail-close aria-label="关闭">×</button></div><div class="details" data-detail-body></div></div></div></div>`}
 function renderChatList(){
  const list=$('[data-chat-list]');if(!list)return;
  const rows=filteredChats(),groups=LIB.groups||[];
@@ -370,6 +417,7 @@ function renderHeader(){const c=current(),cur=$('[data-current]'),actions=$('[da
  $('[data-info]',actions)?.addEventListener('click',openDetails);
  $('[data-external]',actions)?.addEventListener('click',()=>{const now=current();if(now)(()=>{const url=new URL(iframeSrc(now),location.href);url.searchParams.delete('embed');window.open(url.href,'_blank','noopener')})()})
  }
+ bindThemeSwitch();
 }
 function iframeSrc(c){let rel=c.messages_rel||`chats/${c.slug}/messages.html`;if(state.page>1){rel=rel.replace(/messages(?:\d+)?\.html(?:\?.*)?$/i,`messages${state.page}.html`)}if(state.merge==='original'){rel=rel.replace(/(\/)(messages\d*\.html)/i,'$1strict-$2')}const sep=rel.includes('?')?'&':'?';return`${rel}${sep}embed=1&mode=${encodeURIComponent(state.merge)}&merge=${['original','reconstructed'].includes(state.merge)?'0':'1'}${state.dateTarget?'&date='+encodeURIComponent(state.dateTarget):''}${state.anchor?'#'+encodeURIComponent(state.anchor):''}`}
 function renderMain(){const c=current(),main=$('[data-main]');if(!main)return;if(!c){main.innerHTML=homeMarkup();bindHomeSort();$$('[data-chat]',main).forEach(b=>b.addEventListener('click',()=>selectChat(b.dataset.chat)));return}main.innerHTML=`<iframe id="chat-frame" class="frame" src="${esc(iframeSrc(c))}" title="${esc(displayName(c))}"></iframe>`}
