@@ -145,14 +145,25 @@
 .plan-results-heading span { font-size: 12px; color: var(--muted); }
 .plan-locate-btn { height: 26px; padding: 0 9px; font-size: 11.5px; gap: 5px; flex: none; }
 .plan-results-heading + .plan-targets { margin-top: -4px; }
-.plan-active-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); font-size: 12px; color: var(--text); }
+.plan-active-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 13px; border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 5%, var(--surface)); font-size: 12.5px; color: var(--text); }
 .plan-active-banner > svg { flex: none; color: var(--accent); }
 .plan-active-banner > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
-#task-plans .plan-targets tr.plan-target-locate {
-  background: color-mix(in srgb, var(--accent) 16%, var(--surface));
-  outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
-  outline-offset: -2px;
-  transition: background-color 180ms ease;
+.plan-active-banner > span b { font-weight: 640; }
+@keyframes plan-target-locate-bg {
+  0% { background-color: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
+  35% { background-color: color-mix(in srgb, var(--accent) 11%, var(--surface)); }
+  100% { background-color: transparent; }
+}
+@keyframes plan-target-locate-bar {
+  0% { box-shadow: inset 3px 0 0 var(--accent); }
+  55% { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--accent) 85%, transparent); }
+  100% { box-shadow: inset 3px 0 0 transparent; }
+}
+#task-plans .plan-targets tr.plan-target-locate > td {
+  animation: plan-target-locate-bg 2s cubic-bezier(.22, 1, .36, 1) forwards;
+}
+#task-plans .plan-targets tr.plan-target-locate > td:first-child {
+  animation: plan-target-locate-bg 2s cubic-bezier(.22, 1, .36, 1) forwards, plan-target-locate-bar 2s cubic-bezier(.22, 1, .36, 1) forwards;
 }
 /* Portal-scoped styles for PlanPreviewDialog (rendered outside #task-plans). */
 .plan-preview-modal .plan-preview-check { width: 42px; text-align: center; }
@@ -177,7 +188,8 @@
 .plan-preview-modal .plan-inline-notice.is-warn { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 26%, var(--line)); color: var(--text); }
 .plan-preview-modal .plan-preview-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) {
-  #task-plans .plan-targets tr.plan-target-locate { transition: none; }
+  #task-plans .plan-targets tr.plan-target-locate > td { animation: none; background-color: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+  #task-plans .plan-targets tr.plan-target-locate > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 }
 #task-plans .plan-inline-notice { padding: 8px 10px; gap: 8px; font-size: 12px; }
 #task-plans .plan-run-notice { background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 20%, var(--line)); }

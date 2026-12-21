@@ -562,10 +562,10 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
     const row = document.querySelector<HTMLTableRowElement>(`#task-plans .plan-targets tr[data-peer="${selectorPeer}"]`);
     if (!row) return false;
     row.scrollIntoView({ behavior: "smooth", block: "center" });
-    row.focus({ preventScroll: true });
-    setHighlightedPeer(peer);
+    setHighlightedPeer("");
+    requestAnimationFrame(() => setHighlightedPeer(peer));
     window.clearTimeout(highlightTimer.current);
-    highlightTimer.current = window.setTimeout(() => setHighlightedPeer(""), 1800);
+    highlightTimer.current = window.setTimeout(() => setHighlightedPeer(""), 2000);
     return true;
   }, []);
 
