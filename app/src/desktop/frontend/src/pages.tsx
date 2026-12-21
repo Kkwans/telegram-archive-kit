@@ -237,12 +237,20 @@ export function Home({ ctx }: { ctx: PageCtx }) {
     out.videos += chat.videos ?? 0;
     out.audio += chat.audio ?? 0;
     out.files += chat.files ?? 0;
+    out.imageBytes += chat.imageBytes ?? 0;
+    out.videoBytes += chat.videoBytes ?? 0;
+    out.audioBytes += chat.audioBytes ?? 0;
+    out.fileBytes += chat.fileBytes ?? 0;
     out.mediaBytes += chat.totalBytes ?? 0;
     if (chat.media > 0) out.chatsWithMedia++;
     return out;
-  }, { messages: 0, missing: 0, pages: 0, official: 0, media: 0, images: 0, videos: 0, audio: 0, files: 0, mediaBytes: 0, pendingMedia: 0, chatsWithMedia: 0 }), [chats]);
+  }, { messages: 0, missing: 0, pages: 0, official: 0, media: 0, images: 0, videos: 0, audio: 0, files: 0, imageBytes: 0, videoBytes: 0, audioBytes: 0, fileBytes: 0, mediaBytes: 0, pendingMedia: 0, chatsWithMedia: 0 }), [chats]);
   const stats = chatsStatus === "ready" ? totals : null;
   const totalMedia = stats ? stats.images + stats.videos + stats.audio + stats.files : 0;
+  const totalKindBytes = stats ? stats.imageBytes + stats.videoBytes + stats.audioBytes + stats.fileBytes : 0;
+  const useMediaBytes = totalKindBytes > 0;
+  const MEDIA_BYTE_KEY = { images: "imageBytes", videos: "videoBytes", audio: "audioBytes", files: "fileBytes" } as const;
+  const countedChats = stats ? Math.max(0, chats.length - (stats.pendingMedia ?? 0)) : 0;
   const currentStorage = storage?.key === boot?.libraryKey ? storage : null;
   const diskKnown = currentStorage?.status === "ready" && currentStorage.diskTotal > 0;
   const diskUnavailable = currentStorage?.status === "error" || (currentStorage?.status === "ready" && !diskKnown);
@@ -356,28 +364,64 @@ export function Home({ ctx }: { ctx: PageCtx }) {
         <section className="panel">
           <div className="panel-head">
             <h3><ChartPie size={14} /> 媒体构成</h3>
-            <span className="meta">{!stats ? chatsStatus === "error" ? "统计暂不可用" : "正在读取…" : `共 ${totalMedia.toLocaleString()} 个${stats.pendingMedia ? ` · ${stats.pendingMedia} 个聊天未统计` : ""}`}</span>
+            <span className="meta">
+              {!stats
+                ? chatsStatus === "error" ? "统计暂不可用" : "正在读取…"
+                : `${useMediaBytes ? `${bytes(totalKindBytes)} · ` : ""}共 ${totalMedia.toLocaleString()} 个${stats.pendingMedia ? ` · ${stats.pendingMedia} 个待统计` : ""}`}
+            </span>
           </div>
           <div className="media-composition">
             <div className="kind-list">
               {MEDIA_KINDS.map((k) => {
-                const value = stats?.[k.key] ?? 0;
-                const pct = totalMedia > 0 ? Math.round((value * 100) / totalMedia) : 0;
+                const count = stats?.[k.key] ?? 0;
+                const size = stats?.[MEDIA_BYTE_KEY[k.key]] ?? 0;
+                const pct = useMediaBytes
+                  ? Math.round((size * 100) / totalKindBytes)
+                  : totalMedia > 0 ? Math.round((count * 100) / totalMedia) : 0;
                 return (
                   <div className="kind-row" key={k.key}>
                     <i style={{ background: k.color }} />
                     <span>{k.label}</span>
                     <div className="kind-bar"><b style={{ width: `${pct}%`, background: k.color }} /></div>
-                    <strong>{stats ? value.toLocaleString() : "—"}</strong>
-                    <em>{stats && totalMedia > 0 ? `${pct}%` : "—"}</em>
+                    <div className="kind-value">
+                      <strong>{!stats ? "—" : useMediaBytes ? (size > 0 ? bytes(size) : "0 B") : count.toLocaleString()}</strong>
+                      {stats && useMediaBytes && <small>{count.toLocaleString()} 个</small>}
+                    </div>
+                    <em>{stats && (useMediaBytes || totalMedia > 0) ? `${pct}%` : "—"}</em>
                   </div>
                 );
               })}
             </div>
             <div className="media-facts">
               <span><b>{stats ? stats.chatsWithMedia : "—"}</b> 个聊天有媒体</span>
-              <span>平均 <b>{stats && chats.length > (stats.pendingMedia ?? 0) ? Math.round(totalMedia / (chats.length - (stats.pendingMedia ?? 0))).toLocaleString() : "—"}</b> 个 / 聊天</span>
-              <span>最大类型 <b>{stats && totalMedia ? MEDIA_KINDS.reduce((best, k) => (stats[k.key] > stats[best.key] ? k : best), MEDIA_KINDS[0]).label : "—"}</b></span>
+              <span>
+                平均{" "}
+                <b>
+                  {!stats || countedChats === 0
+                    ? "—"
+                    : useMediaBytes
+                      ? bytes(totalKindBytes / countedChats)
+                      : `${Math.round(totalMedia / countedChats).toLocaleString()} 个`}
+                </b>
+                {" "}/ 聊天
+              </span>
+              <span>
+                最大类型{" "}
+                <b>
+                  {!stats || (!useMediaBytes && !totalMedia)
+                    ? "—"
+                    : (() => {
+                        const top = MEDIA_KINDS.reduce((best, k) => {
+                          const v = useMediaBytes ? stats[MEDIA_BYTE_KEY[k.key]] : stats[k.key];
+                          const bv = useMediaBytes ? stats[MEDIA_BYTE_KEY[best.key]] : stats[best.key];
+                          return v > bv ? k : best;
+                        }, MEDIA_KINDS[0]);
+                        const tv = useMediaBytes ? stats[MEDIA_BYTE_KEY[top.key]] : stats[top.key];
+                        const denom = useMediaBytes ? totalKindBytes : totalMedia;
+                        return `${top.label} (${denom > 0 ? Math.round((tv * 100) / denom) : 0}%)`;
+                      })()}
+                </b>
+              </span>
             </div>
           </div>
         </section>
@@ -401,7 +445,7 @@ export function Home({ ctx }: { ctx: PageCtx }) {
               </div>
             </div>
             <div className="storage-facts">
-              <div><span>媒体体积</span><b>{stats ? bytes(stats.mediaBytes) : "—"}</b>{Boolean(stats?.pendingMedia) && <small>{stats?.pendingMedia} 个未统计，点右上角刷新</small>}</div>
+              <div><span>媒体体积</span><b>{stats ? bytes(stats.mediaBytes) : "—"}</b>{Boolean(stats?.pendingMedia) && <small data-tip={`${stats?.pendingMedia} 个聊天尚未统计体积，点击右上角刷新`}>{stats?.pendingMedia} 个待统计</small>}</div>
               <div><span>网页</span><b>{stats ? `${stats.pages} 页` : "—"}</b></div>
               <div><span>官方导入</span><b>{stats ? `${stats.official} 个` : "—"}</b></div>
             </div>
@@ -467,14 +511,36 @@ export function Home({ ctx }: { ctx: PageCtx }) {
           {recentTasks.length === 0 ? (
             <div className="chart-empty">还没有后台任务。导入、导出、下载与重建会显示在这里。</div>
           ) : (
-            <div className="home-tasks">
-              {recentTasks.map((t) => (
-                <div key={t.id} className={`home-task ${t.state}`}>
-                  {t.state === "running" ? <RefreshCw size={13} className="spin" /> : t.state === "retrying" ? <RefreshCw size={13} color="var(--warn)" /> : t.state === "done" ? <CheckCircle2 size={13} color="var(--ok)" /> : t.state === "paused" ? <Pause size={13} color="var(--warn)" /> : t.state === "partial" ? <AlertTriangle size={13} color="var(--warn)" /> : t.state === "stopped" ? <Square size={13} color="var(--muted)" /> : <X size={13} color="var(--danger)" />}
-                  <span>{(() => { const label = t.kind === "sync" ? "下载聊天" : t.kind === "sync-all" ? "批量下载" : t.kind === "online-update-batch" ? (t.mode === "archive" ? "批量在线归档" : "批量在线更新") : t.kind === "refresh" ? "重建网页" : t.title; return t.chat && !label.includes(t.chat) ? `${label} · ${t.chat}` : label; })()}</span>
-                  <em>{t.state === "running" ? (t.kind === "sync-plan" && !t.planKnown ? "准备中" : `${t.percent}%`) : t.state === "retrying" ? "等待重试" : t.state === "done" ? "完成" : t.state === "paused" ? "已暂停" : t.state === "partial" ? "部分完成" : t.state === "stopped" ? "已终止" : "失败"}</em>
-                </div>
-              ))}
+            <div className="recent-tasks">
+              {recentTasks.map((t) => {
+                const title = (() => {
+                  const label = t.kind === "sync" ? "下载聊天" : t.kind === "sync-all" ? "批量下载" : t.kind === "online-update-batch" ? (t.mode === "archive" ? "批量在线归档" : "批量在线更新") : t.kind === "refresh" ? "重建网页" : t.title;
+                  return t.chat && !label.includes(t.chat) ? `${label} · ${t.chat}` : label;
+                })();
+                const kindLabel = t.kind === "sync-plan" ? "计划同步" : t.kind === "sync" ? "下载聊天" : t.kind === "sync-all" ? "批量下载" : t.kind === "online-update-batch" ? "批量更新" : t.kind === "refresh" ? "重建网页" : "后台任务";
+                const stateLabel = t.state === "running" ? (t.kind === "sync-plan" && !t.planKnown ? "准备中" : `${t.percent}%`) : t.state === "retrying" ? "等待重试" : t.state === "done" ? "完成" : t.state === "paused" ? "已暂停" : t.state === "partial" ? "部分完成" : t.state === "stopped" ? "已终止" : "失败";
+                const subParts = [kindLabel];
+                if (t.total && t.total > 0) subParts.push(`${t.done ?? 0} / ${t.total} 个`);
+                if (t.totalBytes && t.totalBytes > 0) subParts.push(bytes(t.totalBytes));
+                else if (t.bytes && t.bytes > 0) subParts.push(bytes(t.bytes));
+                if (t.elapsedMs && t.elapsedMs > 0) subParts.push(duration(t.elapsedMs));
+                const timeText = t.finishedAt ? dateTime(new Date(t.finishedAt).toISOString()).slice(5, 16) : t.startedAt ? dateTime(new Date(t.startedAt).toISOString()).slice(5, 16) : "--";
+                return (
+                  <button key={t.id} type="button" className={`home-task-row ${t.state}`} onClick={() => openTask(t.id)}>
+                    <span className={`rt-icon is-${t.state}`}>
+                      {t.state === "running" ? <RefreshCw size={15} className="spin" /> : t.state === "retrying" ? <RefreshCw size={15} /> : t.state === "done" ? <CheckCircle2 size={15} /> : t.state === "paused" ? <Pause size={15} /> : t.state === "partial" ? <AlertTriangle size={15} /> : t.state === "stopped" ? <Square size={14} /> : <X size={15} />}
+                    </span>
+                    <span className="rt-main">
+                      <b data-tip={title}>{title}</b>
+                      <span data-tip={t.error || subParts.join(" · ")}>{subParts.join(" · ")}</span>
+                    </span>
+                    <span className="rt-side">
+                      <em className={`rt-state is-${t.state}`}>{stateLabel}</em>
+                      <small>{timeText}</small>
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>

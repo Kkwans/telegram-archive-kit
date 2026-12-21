@@ -887,16 +887,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .kind-row > span { width: 38px; color: var(--muted); }
 .kind-bar { flex: 1; height: 7px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
 .kind-bar b { display: block; height: 100%; border-radius: 99px; }
-.kind-row strong { width: 54px; text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; }
-.kind-row em { width: 36px; text-align: right; font-style: normal; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.kind-row strong { font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 660; line-height: 1.2; color: var(--text); white-space: nowrap; }
+.kind-value { width: 76px; flex: 0 0 76px; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.kind-value small { font-size: 10px; line-height: 1.2; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kind-row em { width: 34px; text-align: right; font-style: normal; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .storage-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
 .storage-bar { height: 10px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
 .storage-bar b { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), #7c5cff); border-radius: 99px; }
 .storage-labels { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 11.5px; color: var(--faint); }
 .storage-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.storage-facts div { padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); display: flex; flex-direction: column; gap: 2px; }
+.storage-facts div { min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2); display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
 .storage-facts span { font-size: 10.5px; color: var(--faint); }
-.storage-facts b { font-size: 12.5px; font-weight: 620; }
+.storage-facts b { font-size: 13px; font-weight: 640; line-height: 1.25; }
 .chat-rank h4 { margin: 4px 0 2px; font-size: 11px; font-weight: 700; color: var(--faint); letter-spacing: 0.06em; text-transform: uppercase; }
 .rank-row { display: flex; align-items: center; gap: 9px; padding: 4px 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 11.5px; cursor: pointer; text-align: left; }
 .rank-row > span { width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -910,13 +912,24 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .rc-main b { font-size: 12.5px; font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-main span { font-size: 10.5px; color: var(--faint); }
 .rc-time { font-size: 10.5px; color: var(--faint); }
-.home-tasks { display: flex; flex-direction: column; padding: 8px 12px; }
-.home-task { display: flex; align-items: center; gap: 8px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 12px; }
-.home-task:last-child { border-bottom: 0; }
-.home-task span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-task em { font-style: normal; font-size: 10.5px; color: var(--faint); }
-.home-task.running em { color: var(--accent); }
-.home-task.failed em { color: var(--danger); }
+.recent-tasks { display: flex; flex-direction: column; padding: 6px; }
+.home-task-row { display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 9px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; width: 100%; }
+.home-task-row:hover { background: var(--surface-2); }
+.rt-icon { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; display: grid; place-items: center; background: var(--surface-2); color: var(--muted); }
+.rt-icon.is-running { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); }
+.rt-icon.is-done { background: color-mix(in srgb, var(--ok) 12%, var(--surface)); color: var(--ok); }
+.rt-icon.is-partial, .rt-icon.is-paused, .rt-icon.is-retrying { background: color-mix(in srgb, var(--warn) 14%, var(--surface)); color: var(--warn); }
+.rt-icon.is-failed { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
+.rt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.rt-main b { font-size: 12.5px; font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-main span { font-size: 10.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.rt-state { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.rt-state.is-running { color: var(--accent); }
+.rt-state.is-done { color: var(--ok); }
+.rt-state.is-partial, .rt-state.is-paused, .rt-state.is-retrying { color: var(--warn); }
+.rt-state.is-failed { color: var(--danger); }
+.rt-side small { font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (max-width: 1100px) {
   .home-hero { grid-template-columns: 1fr; }
   .home-hero-side { justify-content: flex-start; }
@@ -2550,7 +2563,7 @@ html[data-theme="dark"] .chat-detail-media { background: rgba(255, 255, 255, .05
 .viewer-page-status { max-width: 28%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #d4def0; font-size: 11px; }
 .viewer-page-status.error { color: #ffd1bf; }
 .chat-detail-media-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 11px; }
-.storage-facts small { color: var(--muted); font-size: 10px; }
+.storage-facts small { color: var(--muted); font-size: 10px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .home-cta { margin-top: 16px; padding-top: 0; }
 .home-hero-main { height: auto; justify-content: center; }
