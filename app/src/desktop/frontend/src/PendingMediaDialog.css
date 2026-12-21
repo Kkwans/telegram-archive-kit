@@ -103,6 +103,29 @@
   background: var(--surface-2);
 }
 
+.pending-media-row {
+  cursor: pointer;
+}
+
+.pending-media-row.is-selected,
+.pending-media-row.is-selected:hover {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+}
+
+.pending-media-table th.center,
+.pending-media-table td.center {
+  text-align: center;
+}
+
+.pending-action-btn {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-inline: 10px;
+}
+
 .pending-media-table input[type="checkbox"] {
   width: 15px;
   height: 15px;
@@ -183,4 +206,13 @@
 
 .download-media-panel-head h3 {
   margin: 0;
+}
+
+.pending-media-trigger {
+  color: var(--warn);
+}
+
+.pending-media-trigger:hover {
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
 }

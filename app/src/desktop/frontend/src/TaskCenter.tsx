@@ -1490,12 +1490,21 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           {totalCount > 0 && <section className="panel download-media-panel">
             <div className="download-media-panel-head">
               <h3><ChartPie size={17} />本次媒体构成</h3>
-              {sameLibrary && chatSlug && !chatSlug.startsWith("online:") && (
-                <button type="button" className={`btn sm ${partial || failed ? "" : "ghost"}`} onClick={() => setPendingOpen(true)}>
-                  <ListTodo size={13} />
-                  {partial || failed ? "查看未完成 / 跳过管理" : "跳过管理"}
-                </button>
-              )}
+              {sameLibrary && chatSlug && !chatSlug.startsWith("online:") && (() => {
+                const remainCount = Math.max(0, (task.total ?? 0) - (task.done ?? 0));
+                const showAlert = partial || failed;
+                return (
+                  <button
+                    type="button"
+                    className={`btn sm ghost${showAlert ? " pending-media-trigger" : ""}`}
+                    data-tip={showAlert ? "查看未完成媒体并管理永久跳过列表" : "管理永久跳过列表"}
+                    onClick={() => setPendingOpen(true)}
+                  >
+                    {showAlert ? <AlertTriangle size={13} /> : <ListTodo size={13} />}
+                    {showAlert ? (remainCount > 0 ? `未完成 (${remainCount})` : "未完成") : "跳过管理"}
+                  </button>
+                );
+              })()}
             </div>
             <div className="overview-grid">
               {sizedTotals.map(({ key, icon: Icon, label, done, count, doneSize, totalSize, staleTotal }) => {

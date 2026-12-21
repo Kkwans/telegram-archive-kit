@@ -251,26 +251,32 @@ export function PendingMediaDialog({
             ) : (
               <table className="table pending-media-table">
                 <colgroup>
-                  <col style={{ width: 38 }} />
+                  <col style={{ width: 42 }} />
                   <col style={{ width: "auto" }} />
-                  <col style={{ width: 84 }} />
                   <col style={{ width: 88 }} />
-                  <col style={{ width: 100 }} />
+                  <col style={{ width: 92 }} />
+                  <col style={{ width: 96 }} />
                 </colgroup>
                 <thead>
                   <tr>
                     <th className="center" scope="col">选</th>
                     <th scope="col">文件 / 失败原因</th>
-                    <th className="num" scope="col">消息 ID</th>
-                    <th className="num" scope="col">大小</th>
+                    <th className="center" scope="col">消息 ID</th>
+                    <th className="center" scope="col">大小</th>
                     <th className="center" scope="col">操作</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pending.map((item) => (
-                    <tr key={item.id}>
-                      <td className="center">
-                        <input type="checkbox" aria-label={`选择 ${item.name}`} checked={selectedPending.has(item.id)} disabled={busy} onChange={() => togglePending(item.id)} />
+                  {pending.map((item) => {
+                    const checked = selectedPending.has(item.id);
+                    return (
+                    <tr
+                      key={item.id}
+                      className={`pending-media-row${checked ? " is-selected" : ""}`}
+                      onClick={() => { if (!busy) togglePending(item.id); }}
+                    >
+                      <td className="center" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" aria-label={`选择 ${item.name}`} checked={checked} disabled={busy} onChange={() => togglePending(item.id)} />
                       </td>
                       <td>
                         <div className="pending-media-file">
@@ -281,15 +287,16 @@ export function PendingMediaDialog({
                           </div>
                         </div>
                       </td>
-                      <td className="num">#{item.id}</td>
-                      <td className="num">{item.size > 0 ? bytes(item.size) : "未知"}</td>
-                      <td className="center">
-                        <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void skipItems([item])}>
-                          <Ban size={12} /> 永久跳过
+                      <td className="center">#{item.id}</td>
+                      <td className="center">{item.size > 0 ? bytes(item.size) : "未知"}</td>
+                      <td className="center" onClick={(e) => e.stopPropagation()}>
+                        <button type="button" className="btn sm ghost pending-action-btn" disabled={busy} data-tip="加入永久跳过列表" onClick={() => void skipItems([item])}>
+                          <Ban size={12} /> 跳过
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             )
@@ -298,28 +305,34 @@ export function PendingMediaDialog({
           ) : (
             <table className="table pending-media-table">
               <colgroup>
-                <col style={{ width: 38 }} />
+                <col style={{ width: 42 }} />
                 <col style={{ width: "auto" }} />
-                <col style={{ width: 84 }} />
                 <col style={{ width: 88 }} />
+                <col style={{ width: 92 }} />
                 <col style={{ width: 132 }} />
-                <col style={{ width: 82 }} />
+                <col style={{ width: 88 }} />
               </colgroup>
               <thead>
                 <tr>
                   <th className="center" scope="col">选</th>
                   <th scope="col">文件 / 原原因</th>
-                  <th className="num" scope="col">消息 ID</th>
-                  <th className="num" scope="col">大小</th>
-                  <th scope="col">跳过时间</th>
+                  <th className="center" scope="col">消息 ID</th>
+                  <th className="center" scope="col">大小</th>
+                  <th className="center" scope="col">跳过时间</th>
                   <th className="center" scope="col">操作</th>
                 </tr>
               </thead>
               <tbody>
-                {skipped.map((item) => (
-                  <tr key={item.id}>
-                    <td className="center">
-                      <input type="checkbox" aria-label={`选择 ${item.name || item.id}`} checked={selectedSkipped.has(item.id)} disabled={busy} onChange={() => toggleSkipped(item.id)} />
+                {skipped.map((item) => {
+                  const checked = selectedSkipped.has(item.id);
+                  return (
+                  <tr
+                    key={item.id}
+                    className={`pending-media-row${checked ? " is-selected" : ""}`}
+                    onClick={() => { if (!busy) toggleSkipped(item.id); }}
+                  >
+                    <td className="center" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" aria-label={`选择 ${item.name || item.id}`} checked={checked} disabled={busy} onChange={() => toggleSkipped(item.id)} />
                     </td>
                     <td>
                       <div className="pending-media-file">
@@ -330,16 +343,17 @@ export function PendingMediaDialog({
                         </div>
                       </div>
                     </td>
-                    <td className="num">#{item.id}</td>
-                    <td className="num">{item.size && item.size > 0 ? bytes(item.size) : "未知"}</td>
-                    <td className="muted">{item.skippedAt ? dateTime(new Date(item.skippedAt).toISOString()).replace(/:\d{2}$/, "") : "—"}</td>
-                    <td className="center">
-                      <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void restoreIds([item.id])}>
+                    <td className="center">#{item.id}</td>
+                    <td className="center">{item.size && item.size > 0 ? bytes(item.size) : "未知"}</td>
+                    <td className="center muted">{item.skippedAt ? dateTime(new Date(item.skippedAt).toISOString()).replace(/:\d{2}$/, "") : "—"}</td>
+                    <td className="center" onClick={(e) => e.stopPropagation()}>
+                      <button type="button" className="btn sm ghost pending-action-btn" disabled={busy} onClick={() => void restoreIds([item.id])}>
                         <RotateCcw size={12} /> 恢复
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
