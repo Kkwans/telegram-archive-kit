@@ -217,14 +217,45 @@ func (f *Facade) RunPlannedArchive(ctx context.Context, libraryID, planID, runID
 	if err != nil {
 		return result, err
 	}
-	task.setMediaPlan(mediaPlan, [4]int{mediaPlan.Images, mediaPlan.Videos, mediaPlan.Audio, mediaPlan.Files + mediaPlan.Other})
+	var prevDone int
+	var prevBytes int64
+	planTotal, planBytes := mediaPlan.Total, mediaPlan.KnownBytes
+	counts := [4]int{mediaPlan.Images, mediaPlan.Videos, mediaPlan.Audio, mediaPlan.Files + mediaPlan.Other}
+	if resumedTask != nil {
+		prevDone, prevBytes, planTotal, planBytes = task.mergePlannedMediaPlan(mediaPlan, counts)
+	} else {
+		task.setMediaPlan(mediaPlan, counts)
+	}
 	task.setDownloadBaseline(0, 0, 0, 0, 0, 0)
 	task.setPhase("downloading", 100, fmt.Sprintf("准备完成，开始下载 %d 个媒体", mediaPlan.Total))
 	if free := platform.FreeSpaceBytes(a.workspaceDir(result.Slug)); free > 0 && mediaPlan.KnownBytes > 0 && uint64(mediaPlan.KnownBytes)+uint64(downloadSpaceReserve) > free {
 		return result, ErrPlanSpace
 	}
 	needsWeb = true
-	dctx, ui, stop := rep.BeginDownload(ctx, downloadMeta{Slug: result.Slug, Chat: name, Pass: 1, PassMax: 1})
+	dlRep := rep
+	if prevDone > 0 || prevBytes > 0 {
+		dlRep = &eventReporter{opID: op.id, emit: func(event string, data any) {
+			if event == "tak:download" {
+				if s, ok := data.(DownloadSnapshot); ok {
+					s.Done += prevDone
+					s.Bytes += prevBytes
+					s.Total = max(planTotal, s.Total+prevDone)
+					s.TotalBytes = max(planBytes, s.TotalBytes+prevBytes)
+					if s.TotalBytes > 0 {
+						s.Percent = float64(s.Bytes) * 100 / float64(s.TotalBytes)
+					} else if s.Total > 0 {
+						s.Percent = float64(s.Done) * 100 / float64(s.Total)
+					}
+					if s.Percent > 100 {
+						s.Percent = 100
+					}
+					data = s
+				}
+			}
+			f.send(event, data)
+		}}
+	}
+	dctx, ui, stop := dlRep.BeginDownload(ctx, downloadMeta{Slug: result.Slug, Chat: name, Pass: 1, PassMax: 1})
 	err = a.downloadMissingWithin(dctx, result.Slug, path, 1, nil, ui, only)
 	stop()
 	if ctx.Err() != nil {
@@ -282,8 +313,12 @@ func (a *App) plannedMissingIDsProgress(ctx context.Context, slug string, input 
 	if err != nil {
 		return nil, err
 	}
+	skipped := a.skippedMediaSet(slug)
 	var pending []string
 	for _, id := range input.NewMedia {
+		if skipped[id] {
+			continue
+		}
 		if kind := plan.Kinds[id]; kind != "" && slices.Contains(input.MediaKinds, kind) {
 			pending = append(pending, id)
 		}
@@ -291,6 +326,9 @@ func (a *App) plannedMissingIDsProgress(ctx context.Context, slug string, input 
 	if input.IncludeHistory {
 		pending = pending[:0]
 		for id, kind := range plan.Kinds {
+			if skipped[id] {
+				continue
+			}
 			if slices.Contains(input.MediaKinds, kind) {
 				pending = append(pending, id)
 			}

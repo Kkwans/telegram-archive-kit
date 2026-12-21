@@ -309,6 +309,35 @@ func TestUpdatePlanTaskOutcomeHandlesPartial(t *testing.T) {
 	}
 }
 
+func TestMergePlannedMediaPlanPreservesCompletedHistory(t *testing.T) {
+	task := &backgroundTask{dto: TaskDTO{State: "running", PlanKnown: true}}
+	task.completed = []TaskProgress{
+		{ID: "1", Kind: "video", Done: true, Transferred: 1000, Expected: 1000},
+		{ID: "2", Kind: "image", Done: true, Transferred: 200, Expected: 200},
+	}
+	remPlan := downloadPlan{
+		IDs:        map[string]int64{"3": 500},
+		Kinds:      map[string]string{"3": "video"},
+		Total:      1,
+		KnownBytes: 500,
+		Videos:     1,
+	}
+	prevDone, prevBytes, planTotal, planBytes := task.mergePlannedMediaPlan(remPlan, [4]int{0, 1, 0, 0})
+	if prevDone != 2 || prevBytes != 1200 {
+		t.Fatalf("expected prevDone=2 prevBytes=1200, got %d %d", prevDone, prevBytes)
+	}
+	if planTotal != 3 || planBytes != 1700 {
+		t.Fatalf("expected planTotal=3 planBytes=1700, got %d %d", planTotal, planBytes)
+	}
+	got := task.snapshot()
+	if got.Images != 1 || got.Videos != 2 {
+		t.Fatalf("expected images=1 videos=2, got %d %d", got.Images, got.Videos)
+	}
+	if got.PlanMediaBytes["image"] != 200 || got.PlanMediaBytes["video"] != 1500 {
+		t.Fatalf("expected preserved per-type bytes image=200 video=1500, got %+v", got.PlanMediaBytes)
+	}
+}
+
 func TestPauseCancelsAndUpdatesDetailImmediately(t *testing.T) {
 	f := &Facade{}
 	ctx, cancel := context.WithCancel(context.Background())

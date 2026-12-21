@@ -390,6 +390,103 @@ func (t *backgroundTask) setMediaPlan(plan downloadPlan, counts [4]int) {
 	t.mu.Unlock()
 }
 
+// mergePlannedMediaPlan preserves completed history from earlier retry attempts
+// on the same logical task so totalBytes, total count, and per-type sizes stay
+// consistent instead of shrinking to only the last retry's remaining files.
+func (t *backgroundTask) mergePlannedMediaPlan(plan downloadPlan, counts [4]int) (prevDone int, prevBytes int64, planTotal int, planBytes int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.dto.PlanKnown || len(t.completed) == 0 {
+		sizes := make(map[string]int64, 4)
+		known := make(map[string]int, 4)
+		for id, size := range plan.IDs {
+			if size > 0 {
+				kind := plan.Kinds[id]
+				sizes[kind] += size
+				known[kind]++
+			}
+		}
+		for i, kind := range []string{"image", "video", "audio", "file"} {
+			if known[kind] != counts[i] {
+				delete(sizes, kind)
+			}
+		}
+		t.dto.Images, t.dto.Videos, t.dto.Audio, t.dto.Files = counts[0], counts[1], counts[2], counts[3]
+		t.dto.PlanTotal = plan.Total
+		t.dto.PlanBytes = plan.KnownBytes
+		t.dto.PlanMediaBytes = sizes
+		t.dto.PlanKnown = true
+		return 0, 0, plan.Total, plan.KnownBytes
+	}
+
+	kindIndex := func(raw string) (int, string) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "image", "photo", "sticker", "图片":
+			return 0, "image"
+		case "video", "video_file", "video_message", "animation", "视频":
+			return 1, "video"
+		case "audio", "voice", "audio_file", "voice_message", "音频", "语音":
+			return 2, "audio"
+		default:
+			return 3, "file"
+		}
+	}
+
+	var prevCounts [4]int
+	var prevKindBytes [4]int64
+	seen := make(map[string]bool, len(t.completed))
+	for _, rec := range t.completed {
+		if !rec.Done || rec.ID == "" || seen[rec.ID] {
+			continue
+		}
+		if _, pending := plan.IDs[rec.ID]; pending {
+			continue
+		}
+		seen[rec.ID] = true
+		idx, _ := kindIndex(rec.Kind)
+		sz := rec.Transferred
+		if sz <= 0 {
+			sz = max(0, rec.Expected)
+		}
+		prevDone++
+		prevBytes += sz
+		prevCounts[idx]++
+		prevKindBytes[idx] += sz
+	}
+
+	remKindBytes := make(map[string]int64, 4)
+	remKindKnown := make(map[string]int, 4)
+	for id, size := range plan.IDs {
+		if size > 0 {
+			k := plan.Kinds[id]
+			remKindBytes[k] += size
+			remKindKnown[k]++
+		}
+	}
+	sizes := make(map[string]int64, 4)
+	for i, kind := range []string{"image", "video", "audio", "file"} {
+		totalKind := prevCounts[i] + counts[i]
+		if totalKind == 0 {
+			continue
+		}
+		if remKindKnown[kind] == counts[i] {
+			sizes[kind] = prevKindBytes[i] + remKindBytes[kind]
+		}
+	}
+
+	planTotal = prevDone + plan.Total
+	planBytes = prevBytes + plan.KnownBytes
+	t.dto.Images = prevCounts[0] + counts[0]
+	t.dto.Videos = prevCounts[1] + counts[1]
+	t.dto.Audio = prevCounts[2] + counts[2]
+	t.dto.Files = prevCounts[3] + counts[3]
+	t.dto.PlanTotal = planTotal
+	t.dto.PlanBytes = planBytes
+	t.dto.PlanMediaBytes = sizes
+	t.dto.PlanKnown = true
+	return prevDone, prevBytes, planTotal, planBytes
+}
+
 func (t *backgroundTask) setDownloadBaseline(total int, bytes int64, images, videos, audio, files int) {
 	t.mu.Lock()
 	t.dto.BaselineTotal = total

@@ -415,8 +415,11 @@ type apiParams struct {
 	Batch               []onlineBatchRequestItem `json:"batch"`
 	Settings            *takapp.SettingsDTO      `json:"settings"`
 	Kind                string                   `json:"kind"`
-	ID                  string                   `json:"id"`
-	Text                string                   `json:"text"`
+	ID                  string                     `json:"id"`
+	IDs                 []string                   `json:"ids"`
+	TaskID              string                     `json:"taskId"`
+	Items               []takapp.SkippedMediaEntry `json:"items"`
+	Text                string                     `json:"text"`
 	Timeout             int                      `json:"timeout"`
 	Width               int                      `json:"width"`
 	Height              int                      `json:"height"`
@@ -611,6 +614,12 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return b.facade.PreviewSyncAll()
 	case "checkLibraryMetadata":
 		return b.facade.CheckLibraryMetadata()
+	case "pendingMediaList":
+		return b.facade.PendingMediaList(p.Slug, p.TaskID)
+	case "skipMediaItems":
+		return b.facade.SkipMediaItems(p.Slug, p.Items, p.TaskID)
+	case "restoreSkippedMedia":
+		return b.facade.RestoreSkippedMedia(p.Slug, p.IDs, p.TaskID)
 	case "setDownloadConfig":
 		return b.facade.SetDownloadConfig(takapp.DownloadConfigDTO{
 			Concurrent: p.Concurrent, Threads: p.Threads,
@@ -1174,7 +1183,7 @@ func archiveMutation(method string) bool {
 	case "startImportJSON", "startImportOfficial", "startImportOfficialBatch", "startExportChat", "startRefreshWeb", "startRefreshAllWeb",
 		"startSyncAllMissing", "startMergeLibrary", "startOneClick", "importJSON", "importOfficial", "deleteChat",
 		"refreshWeb", "refreshAllWeb", "exportChat", "mergeLibrary", "setSettings", "onlineExport",
-		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "startLogin", "logoutTdl", "rcloneUnmount", "editChatOrganization":
+		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "startLogin", "logoutTdl", "rcloneUnmount", "editChatOrganization", "skipMediaItems", "restoreSkippedMedia":
 		return true
 	}
 	return false
@@ -1185,7 +1194,7 @@ func needsOpenLibrary(method string) bool {
 	case "startImportJSON", "startImportOfficial", "startImportOfficialBatch", "startExportChat", "startRefreshWeb", "startRefreshAllWeb",
 		"startSyncAllMissing", "startMergeLibrary", "startOneClick", "importJSON", "importOfficial", "deleteChat",
 		"refreshWeb", "refreshAllWeb", "exportChat", "mergeLibrary", "onlineExport", "onlineExportPreview",
-		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "checkLibraryMetadata", "chatMedia", "homeStorage", "refreshHomeStorage", "refreshLibraryMediaSummaries", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
+		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "checkLibraryMetadata", "pendingMediaList", "skipMediaItems", "restoreSkippedMedia", "chatMedia", "homeStorage", "refreshHomeStorage", "refreshLibraryMediaSummaries", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
 		return true
 	}
 	return false
