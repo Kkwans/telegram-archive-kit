@@ -141,6 +141,7 @@ type SyncPlanHooks struct {
 	Check            func(context.Context, SyncPlan) error
 	Execute          func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint, func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error)
 	PreviewTarget    func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint) (SyncPlanPreview, error)
+	PeekPreview      func(token, planID, peer string) (SyncPlanCheckpoint, bool)
 	ConsumePreview   func(token, planID, peer string) (SyncPlanCheckpoint, bool)
 	DiscardPreview   func(token string)
 	CancelPreview    func()

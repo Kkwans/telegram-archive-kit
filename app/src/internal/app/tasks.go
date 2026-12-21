@@ -1013,6 +1013,8 @@ func (f *Facade) UpdatePlanTaskOutcome(planID, runID, taskID, state string, retr
 		target.setRetrying(retryCount, maxRetries, nextMs, detail)
 	case "failed":
 		target.setFinalPlanOutcome("failed", message, retryCount, maxRetries)
+	case "partial":
+		target.setFinalPlanOutcome("partial", message, retryCount, maxRetries)
 	case "stopped":
 		target.setFinalPlanOutcome("stopped", message, retryCount, maxRetries)
 	case "skipped":

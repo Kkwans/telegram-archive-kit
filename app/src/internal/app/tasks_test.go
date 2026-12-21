@@ -290,6 +290,25 @@ func TestTaskPauseAndPartialKeepProgress(t *testing.T) {
 	}
 }
 
+func TestUpdatePlanTaskOutcomeHandlesPartial(t *testing.T) {
+	f := &Facade{a: &App{ConfigDir: t.TempDir()}}
+	task := f.createTask("sync-plan", "每日同步 · 测试群", "测试群")
+	task.mu.Lock()
+	task.dto.PlanID = "plan-1"
+	task.dto.PlanRunID = "run-1"
+	task.mu.Unlock()
+	id := task.snapshot().ID
+
+	f.UpdatePlanTaskOutcome("plan-1", "run-1", id, "partial", 3, 3, time.Time{}, "仍有 1 个媒体待补齐（Telegram 限流）")
+	got := task.snapshot()
+	if got.State != "partial" || got.RetryCount != 3 || got.MaxRetries != 3 {
+		t.Fatalf("expected partial outcome on task, got %+v", got)
+	}
+	if got.Error == "" {
+		t.Fatalf("expected partial message preserved on task error field, got %+v", got)
+	}
+}
+
 func TestPauseCancelsAndUpdatesDetailImmediately(t *testing.T) {
 	f := &Facade{}
 	ctx, cancel := context.WithCancel(context.Background())

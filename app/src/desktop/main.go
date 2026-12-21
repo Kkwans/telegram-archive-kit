@@ -106,6 +106,7 @@ func main() {
 		Check:            bridge.checkSyncPlan,
 		Execute:          bridge.executeSyncPlan,
 		PreviewTarget:    bridge.previewSyncPlanTarget,
+		PeekPreview:      bridge.peekPlanPreview,
 		ConsumePreview:   bridge.consumePlanPreview,
 		DiscardPreview:   bridge.discardPlanPreview,
 		CancelPreview:    bridge.cancelPlanPreview,

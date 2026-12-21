@@ -243,6 +243,23 @@ func (b *Bridge) discardPlanPreview(token string) {
 	}
 }
 
+func (b *Bridge) peekPlanPreview(token, planID, peer string) (SyncPlanCheckpoint, bool) {
+	if token == "" {
+		return SyncPlanCheckpoint{}, false
+	}
+	b.planPreviewMu.Lock()
+	expired := b.prunePlanPreviewsLocked(time.Now())
+	item, ok := b.planPreviews[token]
+	b.planPreviewMu.Unlock()
+	for _, old := range expired {
+		removePlanStage(b.planStageDir(SyncPlan{ID: old.planID}, old.target, old.cp))
+	}
+	if !ok || item.planID != planID || item.peer != peer {
+		return SyncPlanCheckpoint{}, false
+	}
+	return cloneSyncCheckpoint(item.cp), true
+}
+
 func (b *Bridge) consumePlanPreview(token, planID, peer string) (SyncPlanCheckpoint, bool) {
 	if token == "" {
 		return SyncPlanCheckpoint{}, false
@@ -271,6 +288,18 @@ func (b *Bridge) previewSyncPlanTarget(ctx context.Context, plan SyncPlan, targe
 	if err := b.checkSyncPlanLocal(plan); err != nil {
 		return out, err
 	}
+	account := b.facade.AccountInfo()
+	profile := b.profile.Cached(account.Namespace)
+	if profile == nil || profile.UserID == 0 {
+		fetched, err := b.profile.Fetch(ctx, account.Namespace, b.facade.EffectiveProxy(), 8*time.Second)
+		if err != nil {
+			return out, classifySyncPlanArchiveError(err)
+		}
+		profile = &fetched
+	}
+	if strconv.FormatInt(profile.UserID, 10) != plan.AccountID {
+		return out, SyncPlanBlocked(SyncPlanBlockAccount, errPlanAccount.Error())
+	}
 	buf := make([]byte, 12)
 	if _, err := rand.Read(buf); err != nil {
 		return out, err
@@ -282,6 +311,8 @@ func (b *Bridge) previewSyncPlanTarget(ctx context.Context, plan SyncPlan, targe
 	if b.planPreviewCancel != nil {
 		b.planPreviewCancel()
 	}
+	b.planPreviewGen++
+	gen := b.planPreviewGen
 	b.planPreviewCancel = cancel
 	expired := b.prunePlanPreviewsLocked(time.Now())
 	b.planPreviewMu.Unlock()
@@ -291,11 +322,17 @@ func (b *Bridge) previewSyncPlanTarget(ctx context.Context, plan SyncPlan, targe
 	defer func() {
 		cancel()
 		b.planPreviewMu.Lock()
-		b.planPreviewCancel = nil
+		if b.planPreviewGen == gen {
+			b.planPreviewCancel = nil
+		}
 		b.planPreviewMu.Unlock()
 	}()
 
-	cp := SyncPlanCheckpoint{Cursor: baseCP.Cursor, WorkID: "preview-" + token}
+	cp := SyncPlanCheckpoint{
+		Cursor:       baseCP.Cursor,
+		PendingMedia: slices.Clone(baseCP.PendingMedia),
+		WorkID:       "preview-" + token,
+	}
 	dir := b.planStageDir(plan, target, cp)
 	input, err := b.stagePlanArchive(pCtx, plan, target, dir, &cp, func(next SyncPlanCheckpoint) error {
 		cp = next
@@ -308,7 +345,7 @@ func (b *Bridge) previewSyncPlanTarget(ctx context.Context, plan SyncPlan, targe
 	existing, _ := b.facade.PlanArchiveMessageIDs(input.ChatID, input.ChatType)
 	stats := countPlanStageStats(dir, plan.MediaKinds, existing)
 	out.AddedMessages = cp.AddedMessages
-	out.AddedMedia = cp.AddedMedia
+	out.AddedMedia = stats.images + stats.videos + stats.audio + stats.files
 	out.Images = stats.images
 	out.Videos = stats.videos
 	out.Audio = stats.audio

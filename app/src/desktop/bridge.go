@@ -55,6 +55,7 @@ type Bridge struct {
 	planPreviewMu     sync.Mutex
 	planPreviews      map[string]syncPlanStagedPreview
 	planPreviewCancel context.CancelFunc
+	planPreviewGen    uint64
 	remoteMediaSlots  chan struct{}
 	thumbFlights      sync.Map
 	remoteCacheSweeps sync.Map
@@ -608,6 +609,8 @@ func (b *Bridge) dispatch(ctx context.Context, method string, raw json.RawMessag
 		return b.facade.PreviewBackfill(p.Slug)
 	case "previewSyncAll":
 		return b.facade.PreviewSyncAll()
+	case "checkLibraryMetadata":
+		return b.facade.CheckLibraryMetadata()
 	case "setDownloadConfig":
 		return b.facade.SetDownloadConfig(takapp.DownloadConfigDTO{
 			Concurrent: p.Concurrent, Threads: p.Threads,
@@ -1182,7 +1185,7 @@ func needsOpenLibrary(method string) bool {
 	case "startImportJSON", "startImportOfficial", "startImportOfficialBatch", "startExportChat", "startRefreshWeb", "startRefreshAllWeb",
 		"startSyncAllMissing", "startMergeLibrary", "startOneClick", "importJSON", "importOfficial", "deleteChat",
 		"refreshWeb", "refreshAllWeb", "exportChat", "mergeLibrary", "onlineExport", "onlineExportPreview",
-		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "chatMedia", "homeStorage", "refreshHomeStorage", "refreshLibraryMediaSummaries", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
+		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "previewBackfill", "previewSyncAll", "checkLibraryMetadata", "chatMedia", "homeStorage", "refreshHomeStorage", "refreshLibraryMediaSummaries", "openLibrary", "revealChat", "verifyChat", "editChatOrganization":
 		return true
 	}
 	return false

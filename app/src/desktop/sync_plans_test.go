@@ -983,3 +983,90 @@ func TestSyncPlanFilteredRunNowConsumesPreviewsAndSkipsUnselected(t *testing.T) 
 		t.Fatalf("expected run succeeded, got %+v", run)
 	}
 }
+
+func TestSyncPlanPeekPreviewNotConsumedWhenCommitFails(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	var consumed []string
+	hooks := SyncPlanHooks{
+		PeekPreview: func(token, planID, peer string) (SyncPlanCheckpoint, bool) {
+			return SyncPlanCheckpoint{Stage: "staged", WorkID: "preview-" + token, AddedMessages: 3}, true
+		},
+		ConsumePreview: func(token, planID, peer string) (SyncPlanCheckpoint, bool) {
+			consumed = append(consumed, token)
+			return SyncPlanCheckpoint{Stage: "staged", WorkID: "preview-" + token, AddedMessages: 3}, true
+		},
+	}
+	s := syncTestService(t, dir, &now, hooks)
+	draft := syncTestDraft()
+	if err := s.save(t.Context(), draft, false); err != nil {
+		t.Fatal(err)
+	}
+	planID := s.snapshot().Plans[0].ID
+	s.write = func(string, []byte, os.FileMode) error {
+		return errors.New("disk full")
+	}
+	if err := s.runNow(planID, []string{"channel:10"}, map[string]string{"channel:10": "tok-10"}); err == nil {
+		t.Fatal("expected runNow to fail when commit fails")
+	}
+	if len(consumed) != 0 {
+		t.Fatalf("preview token must not be consumed before commit succeeds, got %v", consumed)
+	}
+	s.write = platform.AtomicWriteFile
+	if err := s.runNow(planID, []string{"channel:10"}, map[string]string{"channel:10": "tok-10"}); err != nil {
+		t.Fatalf("retry runNow failed: %v", err)
+	}
+	if !slices.Equal(consumed, []string{"tok-10"}) {
+		t.Fatalf("expected preview token consumed once after commit succeeded, got %v", consumed)
+	}
+}
+
+func TestSyncPlanRetryPreservesSkippedAndRestartFullReplacesPaused(t *testing.T) {
+	now := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	zero := 0
+	var executed []string
+	hooks := SyncPlanHooks{
+		Execute: func(_ context.Context, _ SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint, _ func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+			executed = append(executed, target.Peer)
+			if target.Peer == "channel:10" && len(executed) == 1 {
+				return SyncPlanTargetResult{}, SyncPlanFailed(SyncPlanBlockTarget, "target fail")
+			}
+			return SyncPlanTargetResult{Cursor: cp.Cursor + 1}, nil
+		},
+	}
+	s := syncTestService(t, dir, &now, hooks)
+	draft := syncTestDraft()
+	draft.MaxRetries = &zero
+	draft.Targets = append(draft.Targets, SyncPlanTargetInput{Peer: "channel:20"})
+	if err := s.save(t.Context(), draft, false); err != nil {
+		t.Fatal(err)
+	}
+	planID := s.snapshot().Plans[0].ID
+	// Run with channel:20 skipped before launch; channel:10 fails.
+	if err := s.runNow(planID, []string{"channel:10"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	syncTestRun(t, s)
+	if err := s.control("syncPlanRetry", planID); err != nil {
+		t.Fatal(err)
+	}
+	retryRun := s.snapshot().Runs[0]
+	if retryRun.Targets[1].State != "skipped" {
+		t.Fatalf("expected retry to keep pre-skipped target skipped, got %+v", retryRun.Targets[1])
+	}
+	// Pause the queued retry and restart full in one atomic step.
+	if err := s.control("syncPlanPauseRun", planID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.control("syncPlanRestartFull", planID); err != nil {
+		t.Fatal(err)
+	}
+	runs := s.snapshot().Runs
+	if runs[0].State != "queued" || runs[0].Targets[1].State != "queued" {
+		t.Fatalf("expected new full run queued with all targets, got %+v", runs[0])
+	}
+	if runs[1].State != "stopped" {
+		t.Fatalf("expected previous paused run stopped, got %+v", runs[1])
+	}
+}
