@@ -105,7 +105,9 @@ func classifySyncPlanArchiveError(err error) error {
 	if errors.As(err, &partial) {
 		msg := fmt.Sprintf("仍有 %d 个媒体待补齐", partial.Count)
 		if partial.Cause != nil {
-			if _, ok := tgerr.AsFloodWait(partial.Cause); ok {
+			if strings.Contains(partial.Cause.Error(), "单文件持续返回限流") {
+				msg += "（单文件持续返回限流 / 0 字节，可能已失效或受限，可查看详情并永久跳过）"
+			} else if _, ok := tgerr.AsFloodWait(partial.Cause); ok {
 				msg += "（Telegram 限流）"
 			} else if cause := strings.TrimSpace(strings.Split(partial.Cause.Error(), "\n")[0]); cause != "" {
 				if r := []rune(cause); len(r) > 80 {

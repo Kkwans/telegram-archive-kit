@@ -1779,6 +1779,7 @@ func downloadSingleMediaFile(
 		return nil
 	}
 
+	var zeroByteFloods atomic.Int32
 	fetchChunk := func(chunkCtx context.Context, offset int64, limit int) ([]byte, error) {
 		maxAttempts := max(6, req.MaxRetries+3)
 		chunkTimeout := 20 * time.Second
@@ -1797,6 +1798,7 @@ func downloadSingleMediaFile(
 		routeRecycles := 0
 		var floodWaited time.Duration
 		const maxFloodWaitTotal = 3 * time.Minute
+		const maxZeroByteFloods = 6
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
@@ -1900,6 +1902,11 @@ func downloadSingleMediaFile(
 			if d, ok := tgerr.AsFloodWait(uerr); ok {
 				if d > 90*time.Second {
 					return nil, friendlyOnlineError(uerr)
+				}
+				if pf.DoneBytes() == 0 && d <= 15*time.Second {
+					if n := zeroByteFloods.Add(1); n >= maxZeroByteFloods {
+						return nil, fmt.Errorf("单文件持续返回限流（0 字节，msg=%d · 可能已失效或受限）: %w", mf.MsgID, uerr)
+					}
 				}
 				pool.RecordFloodWait(dc, d)
 				waitStart := time.Now()
