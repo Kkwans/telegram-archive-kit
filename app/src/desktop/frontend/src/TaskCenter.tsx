@@ -43,6 +43,7 @@ import {
 import { call } from "./rpc";
 import { Select } from "./Select";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { PendingMediaDialog } from "./PendingMediaDialog";
 import { SyncPlans, type SyncPlanLocation } from "./SyncPlans";
 import type { Bootstrap, TaskDetail, TaskInfo, TaskRow } from "./types";
 import "./TaskDetails.css";
@@ -1073,6 +1074,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
   const [busyAction, setBusyAction] = useState<"" | "resume" | "rebuild" | "pause" | "stop" | "config" | "pause-batch" | "resume-batch">("");
   const [pauseRequested, setPauseRequested] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [pendingOpen, setPendingOpen] = useState(false);
   const [configDraft, setConfigDraft] = useState<DownloadConfigDraft>({
     concurrent: task.concurrent ?? 4, threads: task.threads ?? 4,
     stallTimeoutSeconds: 60, stalledFileRetries: 1, networkRetryMinutes: 30,
@@ -1123,7 +1125,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
     const done = Math.min(count, exactCounts || !task.doneStats ? recordDone : doneCounts[index]);
     const plannedBytes = task.planMediaBytes?.[group.key] ?? 0;
     const totalSize = plannedBytes >= doneSize ? plannedBytes : 0;
-    return { ...group, count, done, totalSize, doneSize };
+    return { ...group, count, done, totalSize, doneSize, staleTotal: plannedBytes > 0 && plannedBytes < doneSize };
   });
   const totalCount = sizedTotals.reduce((sum, item) => sum + item.count, 0);
   const planSuffix = task.chat ? ` · ${task.chat}` : "";
@@ -1486,17 +1488,28 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
       {showTransfer && !preparing && (totalCount > 0 || running || !!task.total) && (
         <div className="download-breakdown">
           {totalCount > 0 && <section className="panel download-media-panel">
-            <h3><ChartPie size={17} />本次媒体构成</h3>
+            <div className="download-media-panel-head">
+              <h3><ChartPie size={17} />本次媒体构成</h3>
+              {sameLibrary && chatSlug && !chatSlug.startsWith("online:") && (
+                <button type="button" className={`btn sm ${partial || failed ? "" : "ghost"}`} onClick={() => setPendingOpen(true)}>
+                  <ListTodo size={13} />
+                  {partial || failed ? "查看未完成 / 跳过管理" : "跳过管理"}
+                </button>
+              )}
+            </div>
             <div className="overview-grid">
-              {sizedTotals.map(({ key, icon: Icon, label, done, count, doneSize, totalSize }) => {
+              {sizedTotals.map(({ key, icon: Icon, label, done, count, doneSize, totalSize, staleTotal }) => {
                 const size = doneSize > 0 ? bytes(doneSize) : count > 0 && !done && !task.bytes ? "0 B" : "—";
                 const total = totalSize > 0 ? bytes(totalSize) : "—";
+                const sizeText = staleTotal && doneSize > 0
+                  ? `${size}（历史记录）`
+                  : count || doneSize ? (totalSize > 0 ? `${size} / ${total}` : size) : "—";
                 return <div className={`download-media-card ${key}`} key={key}>
                   <span className="download-media-icon"><Icon size={17} /></span>
                   <div>
                     <div className="overview-count">{label} <b>{done.toLocaleString()}</b> <span>/ {count.toLocaleString()}</span></div>
-                    <div className="overview-size" data-tip={`已下载 ${size} · 总大小 ${total}`}>
-                      {count || doneSize ? `${size} / ${total}` : "—"}
+                    <div className="overview-size" data-tip={staleTotal ? "旧版任务重试时仅保留了剩余分母，已显示累计完成大小" : `已下载 ${size} · 总大小 ${total}`}>
+                      {sizeText}
                     </div>
                   </div>
                 </div>;
@@ -1657,6 +1670,16 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         document.body
       )}
 
+      {pendingOpen && chatSlug && !chatSlug.startsWith("online:") && (
+        <PendingMediaDialog
+          slug={chatSlug}
+          chatName={task.chat || chatSlug}
+          taskId={task.id}
+          libraryKey={task.libraryKey}
+          onClose={() => setPendingOpen(false)}
+          toast={toast}
+        />
+      )}
       {showAll && createPortal(
         <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowAll(false); }}>
           <div className="modal task-records-modal" role="dialog" aria-modal="true" aria-labelledby="task-records-title">
