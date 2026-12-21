@@ -162,7 +162,7 @@ func main() {
 
 	const (
 		trayMenuWidth  = 228
-		trayMenuHeight = 286
+		trayMenuHeight = 296
 	)
 	trayWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "tray-menu",
