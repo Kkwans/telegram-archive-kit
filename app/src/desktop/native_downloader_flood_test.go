@@ -24,3 +24,27 @@ func TestNativeConnPoolSharedFloodCooldown(t *testing.T) {
 		t.Fatalf("expected DC 2 not to be affected by DC 5 cooldown, got %v", err)
 	}
 }
+
+func TestNativeConnPoolProgressiveFloodBackoffAndReset(t *testing.T) {
+	pool := newNativeConnPoolWithOpener(5, 4, nil)
+	before1 := time.Now()
+	pool.RecordFloodWait(5, time.Second)
+	d1 := time.Until(pool.floodUntil[5])
+	if d1 < 1800*time.Millisecond || d1 > 2200*time.Millisecond {
+		t.Fatalf("first flood cooldown should include +1s buffer (~2s), got %v (elapsed %v)", d1, time.Since(before1))
+	}
+
+	pool.RecordFloodWait(5, time.Second)
+	d2 := time.Until(pool.floodUntil[5])
+	if d2 < 2800*time.Millisecond || d2 > 3200*time.Millisecond {
+		t.Fatalf("second consecutive flood cooldown should include +2s buffer (~3s), got %v", d2)
+	}
+
+	pool.RecordFloodSuccess(5)
+	pool.floodMu.Lock()
+	streak := pool.floodStreak[5]
+	pool.floodMu.Unlock()
+	if streak != 0 {
+		t.Fatalf("expected flood streak reset to 0 after success, got %d", streak)
+	}
+}

@@ -194,8 +194,9 @@ type nativeConnPool struct {
 	epochCtx    context.Context
 	epochCancel context.CancelFunc
 
-	floodMu    sync.Mutex
-	floodUntil map[int]time.Time
+	floodMu     sync.Mutex
+	floodUntil  map[int]time.Time
+	floodStreak map[int]int
 
 	foreignInitMu sync.Mutex
 	notify        chan struct{}
@@ -440,8 +441,9 @@ func (p *nativeConnPool) openForeignViaClients(ctx context.Context, dcID int, sl
 	return client.DC(ctx, dcID, 1)
 }
 
-// RecordFloodWait records a shared per-DC cooldown so concurrent workers back
-// off together instead of repeatedly triggering FLOOD_WAIT on the same DC.
+// RecordFloodWait records a shared per-DC cooldown with progressive extra
+// backoff so concurrent workers back off together instead of repeatedly
+// triggering FLOOD_WAIT on the same DC.
 func (p *nativeConnPool) RecordFloodWait(dcID int, wait time.Duration) {
 	if p == nil || wait <= 0 {
 		return
@@ -452,13 +454,35 @@ func (p *nativeConnPool) RecordFloodWait(dcID int, wait time.Duration) {
 	if wait < time.Second {
 		wait = time.Second
 	}
-	until := time.Now().Add(wait + time.Second)
 	p.floodMu.Lock()
 	if p.floodUntil == nil {
 		p.floodUntil = make(map[int]time.Time)
 	}
+	if p.floodStreak == nil {
+		p.floodStreak = make(map[int]int)
+	}
+	streak := p.floodStreak[dcID] + 1
+	p.floodStreak[dcID] = streak
+	extra := time.Duration(min(5, streak)) * time.Second
+	until := time.Now().Add(wait + extra)
 	if until.After(p.floodUntil[dcID]) {
 		p.floodUntil[dcID] = until
+	}
+	p.floodMu.Unlock()
+}
+
+// RecordFloodSuccess resets the consecutive FLOOD_WAIT streak for dcID after a
+// request completes normally.
+func (p *nativeConnPool) RecordFloodSuccess(dcID int) {
+	if p == nil {
+		return
+	}
+	if dcID <= 0 {
+		dcID = p.homeDC
+	}
+	p.floodMu.Lock()
+	if len(p.floodStreak) > 0 {
+		delete(p.floodStreak, dcID)
 	}
 	p.floodMu.Unlock()
 }
@@ -1771,8 +1795,8 @@ func downloadSingleMediaFile(
 
 		var lastErr error
 		routeRecycles := 0
-		floodWaits := 0
-		const maxFloodWaits = 20
+		var floodWaited time.Duration
+		const maxFloodWaitTotal = 3 * time.Minute
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
@@ -1808,6 +1832,7 @@ func downloadSingleMediaFile(
 			cancel()
 
 			if uerr == nil {
+				pool.RecordFloodSuccess(dc)
 				lease.ReportSuccess()
 				lease.Release()
 				switch f := res.(type) {
@@ -1877,12 +1902,13 @@ func downloadSingleMediaFile(
 					return nil, friendlyOnlineError(uerr)
 				}
 				pool.RecordFloodWait(dc, d)
+				waitStart := time.Now()
 				tracker.SetDetail(fmt.Sprintf("Telegram 限流等待后重试（msg %d · DC %d · %ds）", mf.MsgID, dc, max(1, int(d.Seconds()))))
 				if werr := pool.WaitFloodCooldown(chunkCtx, dc); werr != nil {
 					return nil, werr
 				}
-				if floodWaits < maxFloodWaits {
-					floodWaits++
+				floodWaited += max(d, time.Since(waitStart))
+				if floodWaited <= maxFloodWaitTotal {
 					attempt--
 				}
 				continue
