@@ -1,7 +1,7 @@
 import { TaskChatButton, TaskChatContext } from "./TaskChatButton";
 import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Crosshair, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Crosshair, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video, X } from "lucide-react";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
@@ -213,7 +213,7 @@ function PlanSecondaryActions({ plan, action, busy, canPreview = false, onPrevie
 }) {
   return <>
     {!plan.activeRunId && action === "retry" && <button type="button" className={inline ? "btn ghost" : undefined} disabled={busy} data-tip="不沿用上一轮失败记录，重新全量运行本计划的全部聊天" onClick={() => onAct("run")}>
-      <Play size={14} /> 更新全量
+      <RefreshCw size={14} /> 更新全量
     </button>}
     {plan.activeRunId && action === "resume-run" && <button type="button" className={inline ? "btn ghost" : undefined} disabled={busy} data-tip="放弃当前暂停的断点轮次，立即重新全量运行" onClick={() => onAct("restartFull")}>
       <RefreshCw size={14} /> 放弃并更新全量
@@ -738,8 +738,102 @@ function TargetTable({
   onSkipTarget?: (target: Target) => void;
   onOpenTask: (id: string) => void;
 }) {
+  const [showSkipped, setShowSkipped] = useState(false);
+  const activeTargets = targets.filter((t) => t.state !== "skipped");
+  const skippedTargets = targets.filter((t) => t.state === "skipped");
+  const locatedInSkipped = Boolean(highlightedPeer && skippedTargets.some((t) => t.peer === highlightedPeer));
+  const skippedOpen = showSkipped || locatedInSkipped;
   if (!targets.length) return null;
   const showActions = canSkipRun && Boolean(onSkipTarget);
+  const renderRow = (target: Target) => {
+    const task = target.taskId ? tasks.get(target.taskId) : undefined;
+    const taskBytes = task?.planBytes || task?.totalBytes || 0;
+    const canOpen = !!task;
+    const open = () => { if (canOpen && target.taskId) onOpenTask(target.taskId); };
+    const counts = [task?.images ?? 0, task?.videos ?? 0, task?.audio ?? 0, task?.files ?? 0];
+    const canSkipThis = showActions && isSkippableTargetState(target.state);
+    const statusText = target.state === "retrying" && target.retryCount
+      ? `重试 ${target.retryCount}/${maxRetries}`
+      : undefined;
+    const isAbnormalState = target.state === "failed" || target.state === "partial" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped";
+    const reasonText = (target.message || task?.error || "").trim();
+    const reasonHeading = target.state === "failed"
+      ? "失败原因"
+      : target.state === "partial"
+        ? "待补齐原因"
+        : target.state === "retrying"
+          ? "重试原因"
+          : target.state === "blocked"
+            ? "等待原因"
+            : target.state === "skipped"
+              ? "跳过原因"
+              : undefined;
+    const statusTip = isAbnormalState
+      ? (reasonText || (target.state === "failed" ? "同步执行失败，未记录详细错误" : undefined))
+      : undefined;
+    const rowTip = [statusTip, canOpen ? "点击查看该聊天的任务详情" :
+      target.taskId ? "任务详情已不可用，仍可查看本轮同步结果" : ""].filter(Boolean).join("\n") || undefined;
+    const rowClass = [canOpen ? "plan-target-open" : "", highlightedPeer === target.peer ? "plan-target-locate" : "", target.state === "skipped" ? "plan-target-skipped" : ""].filter(Boolean).join(" ") || undefined;
+    return <tr key={target.peer} data-peer={target.peer} className={rowClass} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
+      if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault(); open();
+    }} onContextMenu={(e) => {
+      const items: ContextMenuItem[] = [
+        { type: "label", label: target.name || target.peer },
+        ...(canOpen ? [{
+          label: "查看任务详情",
+          icon: <ArrowUpRight size={14} />,
+          onSelect: open,
+        }] : []),
+        ...(canSkipThis ? [{
+          label: target.state === "running" ? "中止并跳过此聊天" : "本轮跳过此聊天",
+          icon: <SkipForward size={14} />,
+          onSelect: () => onSkipTarget?.(target),
+        }] : []),
+        { type: "divider" },
+        {
+          label: "复制聊天名称",
+          icon: <Copy size={14} />,
+          onSelect: () => void navigator.clipboard?.writeText(target.name || target.peer),
+        },
+        ...(reasonText ? [{
+          label: "复制失败 / 状态原因",
+          icon: <Copy size={14} />,
+          onSelect: () => void navigator.clipboard?.writeText(reasonText),
+        }] : []),
+      ];
+      openContextMenu(e, items);
+    }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
+      <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b>
+        <TaskChatButton compact slug={task?.slug || target.slug} name={target.name} peer={target.peer} chatId={task?.chatId} chatType={task?.chatType} />
+      </div></td>
+      <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
+      <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>
+      <td className="num">{taskBytes > 0 ? bytes(taskBytes) : "—"}</td>
+      <td className={`num ${target.missing ? "warn" : ""}`}>{target.missing?.toLocaleString() ?? "—"}</td>
+      <td className="num">{task?.elapsedMs ? duration(task.elapsedMs) : "—"}</td>
+      <td>{when(target.lastSuccessAt, "—")}</td>
+      <td data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.state ? <Status state={target.state} label={statusText} /> : "—"}</td>
+      {showActions && (
+        <td className="plan-target-action-cell" onClick={(e) => e.stopPropagation()}>
+          {canSkipThis ? (
+            <button
+              type="button"
+              className="btn sm ghost plan-skip-btn"
+              disabled={busy}
+              data-tip={target.state === "running" ? "中止当前聊天同步并继续下一个聊天" : "本轮跳过此聊天"}
+              onClick={(e) => { e.stopPropagation(); onSkipTarget?.(target); }}
+            >
+              <SkipForward size={12} /> 跳过
+            </button>
+          ) : (
+            <span className="muted">—</span>
+          )}
+        </td>
+      )}
+    </tr>;
+  };
+  const colSpan = showActions ? 9 : 8;
   return <div className="plan-targets" tabIndex={0} aria-label="逐聊天归档结果"><table className="table">
     <colgroup>
       <col className="plan-target-chat-col" />
@@ -753,94 +847,21 @@ function TargetTable({
       {showActions && <col className="plan-target-action-col" />}
     </colgroup>
     <thead><tr><th scope="col">聊天</th><th scope="col" className="num">新增媒体</th><th scope="col">媒体构成</th><th scope="col" className="num">计划大小</th><th scope="col" className="num">缺失</th><th scope="col" className="num">耗时</th><th scope="col">完成时间</th><th scope="col">状态</th>{showActions && <th scope="col">操作</th>}</tr></thead>
-    <tbody>{targets.map((target) => {
-      const task = target.taskId ? tasks.get(target.taskId) : undefined;
-      const taskBytes = task?.planBytes || task?.totalBytes || 0;
-      const canOpen = !!task;
-      const open = () => { if (canOpen && target.taskId) onOpenTask(target.taskId); };
-      const counts = [task?.images ?? 0, task?.videos ?? 0, task?.audio ?? 0, task?.files ?? 0];
-      const canSkipThis = showActions && isSkippableTargetState(target.state);
-      const statusText = target.state === "retrying" && target.retryCount
-        ? `重试 ${target.retryCount}/${maxRetries}`
-        : undefined;
-      const isAbnormalState = target.state === "failed" || target.state === "partial" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped";
-      const reasonText = (target.message || task?.error || "").trim();
-      const reasonHeading = target.state === "failed"
-        ? "失败原因"
-        : target.state === "partial"
-          ? "待补齐原因"
-          : target.state === "retrying"
-            ? "重试原因"
-            : target.state === "blocked"
-              ? "等待原因"
-              : target.state === "skipped"
-                ? "跳过原因"
-                : undefined;
-      const statusTip = isAbnormalState
-        ? (reasonText || (target.state === "failed" ? "同步执行失败，未记录详细错误" : undefined))
-        : undefined;
-      const rowTip = [statusTip, canOpen ? "点击查看该聊天的任务详情" :
-        target.taskId ? "任务详情已不可用，仍可查看本轮同步结果" : ""].filter(Boolean).join("\n") || undefined;
-      const rowClass = [canOpen ? "plan-target-open" : "", highlightedPeer === target.peer ? "plan-target-locate" : ""].filter(Boolean).join(" ") || undefined;
-      return <tr key={target.peer} data-peer={target.peer} className={rowClass} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault(); open();
-      }} onContextMenu={(e) => {
-        const items: ContextMenuItem[] = [
-          { type: "label", label: target.name || target.peer },
-          ...(canOpen ? [{
-            label: "查看任务详情",
-            icon: <ArrowUpRight size={14} />,
-            onSelect: open,
-          }] : []),
-          ...(canSkipThis ? [{
-            label: target.state === "running" ? "中止并跳过此聊天" : "本轮跳过此聊天",
-            icon: <SkipForward size={14} />,
-            onSelect: () => onSkipTarget?.(target),
-          }] : []),
-          { type: "divider" },
-          {
-            label: "复制聊天名称",
-            icon: <Copy size={14} />,
-            onSelect: () => void navigator.clipboard?.writeText(target.name || target.peer),
-          },
-          ...(reasonText ? [{
-            label: "复制失败 / 状态原因",
-            icon: <Copy size={14} />,
-            onSelect: () => void navigator.clipboard?.writeText(reasonText),
-          }] : []),
-        ];
-        openContextMenu(e, items);
-      }} data-tip={rowTip} data-tip-heading={statusTip ? reasonHeading : undefined}>
-        <td><div className="plan-target-name"><b data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.name || target.peer}</b>
-          <TaskChatButton compact slug={task?.slug || target.slug} name={target.name} peer={target.peer} chatId={task?.chatId} chatType={task?.chatType} />
-        </div></td>
-        <td className="num">{target.addedMedia?.toLocaleString() ?? "—"}</td>
-        <td>{task ? <div className="plan-target-media">{MEDIA.map(({ kind, label, icon: Icon }, index) => <span key={kind} title={`${label} ${counts[index]}`}><Icon size={12} className={`plan-media-icon ${kind}`} />{counts[index].toLocaleString()}</span>)}</div> : <span className="muted">—</span>}</td>
-        <td className="num">{taskBytes > 0 ? bytes(taskBytes) : "—"}</td>
-        <td className={`num ${target.missing ? "warn" : ""}`}>{target.missing?.toLocaleString() ?? "—"}</td>
-        <td className="num">{task?.elapsedMs ? duration(task.elapsedMs) : "—"}</td>
-        <td>{when(target.lastSuccessAt, "—")}</td>
-        <td data-tip={statusTip} data-tip-heading={statusTip ? reasonHeading : undefined}>{target.state ? <Status state={target.state} label={statusText} /> : "—"}</td>
-        {showActions && (
-          <td className="plan-target-action-cell" onClick={(e) => e.stopPropagation()}>
-            {canSkipThis ? (
-              <button
-                type="button"
-                className="btn sm ghost plan-skip-btn"
-                disabled={busy}
-                data-tip={target.state === "running" ? "中止当前聊天同步并继续下一个聊天" : "本轮跳过此聊天"}
-                onClick={(e) => { e.stopPropagation(); onSkipTarget?.(target); }}
-              >
-                <SkipForward size={12} /> 跳过
-              </button>
-            ) : (
-              <span className="muted">—</span>
-            )}
+    <tbody>
+      {activeTargets.map(renderRow)}
+      {skippedTargets.length > 0 && (
+        <tr className="plan-skipped-toggle-row">
+          <td colSpan={colSpan}>
+            <button type="button" className="plan-skipped-toggle" aria-expanded={skippedOpen} onClick={() => setShowSkipped((v) => !v)}>
+              {skippedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span>已跳过的聊天</span>
+              <b>{skippedTargets.length}</b>
+            </button>
           </td>
-        )}
-      </tr>;
-    })}</tbody>
+        </tr>
+      )}
+      {skippedOpen && skippedTargets.map(renderRow)}
+    </tbody>
   </table></div>;
 }
 

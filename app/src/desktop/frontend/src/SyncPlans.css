@@ -213,6 +213,11 @@
 #task-plans .plan-targets tbody tr:hover { background: var(--surface-2); }
 #task-plans .plan-targets tr.plan-target-open { cursor: pointer; }
 #task-plans .plan-targets tr.plan-target-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#task-plans .plan-targets tr.plan-target-skipped { opacity: .68; }
+#task-plans .plan-targets tr.plan-skipped-toggle-row > td { padding: 0; background: var(--surface-2); }
+.plan-skipped-toggle { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 560; text-align: left; cursor: pointer; }
+.plan-skipped-toggle:hover { color: var(--text); background: var(--surface-3); }
+.plan-skipped-toggle b { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--surface-3); color: var(--muted); font-variant-numeric: tabular-nums; }
 #task-plans .plan-target-name { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
 #task-plans .plan-target-name > b { font-weight: 650; }
 #task-plans .plan-targets .plan-status { margin-inline: auto; font-size: 12px; white-space: nowrap; }
