@@ -194,6 +194,9 @@ type nativeConnPool struct {
 	epochCtx    context.Context
 	epochCancel context.CancelFunc
 
+	floodMu    sync.Mutex
+	floodUntil map[int]time.Time
+
 	foreignInitMu sync.Mutex
 	notify        chan struct{}
 }
@@ -435,6 +438,55 @@ func (p *nativeConnPool) openForeignViaClients(ctx context.Context, dcID int, sl
 	// Always use max=1 per slot so gotd pool.DC never hits multi-conn checkout
 	// slot leaks; parallelism comes from opening multiple independent slots.
 	return client.DC(ctx, dcID, 1)
+}
+
+// RecordFloodWait records a shared per-DC cooldown so concurrent workers back
+// off together instead of repeatedly triggering FLOOD_WAIT on the same DC.
+func (p *nativeConnPool) RecordFloodWait(dcID int, wait time.Duration) {
+	if p == nil || wait <= 0 {
+		return
+	}
+	if dcID <= 0 {
+		dcID = p.homeDC
+	}
+	if wait < time.Second {
+		wait = time.Second
+	}
+	until := time.Now().Add(wait + time.Second)
+	p.floodMu.Lock()
+	if p.floodUntil == nil {
+		p.floodUntil = make(map[int]time.Time)
+	}
+	if until.After(p.floodUntil[dcID]) {
+		p.floodUntil[dcID] = until
+	}
+	p.floodMu.Unlock()
+}
+
+// WaitFloodCooldown waits until any active shared cooldown for dcID expires.
+func (p *nativeConnPool) WaitFloodCooldown(ctx context.Context, dcID int) error {
+	if p == nil {
+		return nil
+	}
+	if dcID <= 0 {
+		dcID = p.homeDC
+	}
+	for {
+		p.floodMu.Lock()
+		until := p.floodUntil[dcID]
+		p.floodMu.Unlock()
+		remaining := time.Until(until)
+		if remaining <= 0 {
+			return nil
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
 }
 
 func (p *nativeConnPool) Acquire(ctx context.Context, dcID int) (*nativeLease, error) {
@@ -1720,13 +1772,16 @@ func downloadSingleMediaFile(
 		var lastErr error
 		routeRecycles := 0
 		floodWaits := 0
-		const maxFloodWaits = 12
+		const maxFloodWaits = 20
 		for attempt := 0; attempt < maxAttempts; attempt++ {
 			if chunkCtx.Err() != nil {
 				return nil, chunkCtx.Err()
 			}
-			epochCtx := pool.EpochContext()
 			loc, dc := getLocDC()
+			if werr := pool.WaitFloodCooldown(chunkCtx, dc); werr != nil {
+				return nil, werr
+			}
+			epochCtx := pool.EpochContext()
 			lease, aerr := pool.Acquire(chunkCtx, dc)
 			if aerr != nil {
 				lastErr = aerr
@@ -1817,15 +1872,20 @@ func downloadSingleMediaFile(
 					return nil, uerr
 				}
 			}
-			if retry, werr := waitFlood(chunkCtx, uerr); retry {
-				tracker.SetDetail(fmt.Sprintf("Telegram 限流等待后重试（msg %d）", mf.MsgID))
+			if d, ok := tgerr.AsFloodWait(uerr); ok {
+				if d > 90*time.Second {
+					return nil, friendlyOnlineError(uerr)
+				}
+				pool.RecordFloodWait(dc, d)
+				tracker.SetDetail(fmt.Sprintf("Telegram 限流等待后重试（msg %d · DC %d · %ds）", mf.MsgID, dc, max(1, int(d.Seconds()))))
+				if werr := pool.WaitFloodCooldown(chunkCtx, dc); werr != nil {
+					return nil, werr
+				}
 				if floodWaits < maxFloodWaits {
 					floodWaits++
 					attempt--
 				}
 				continue
-			} else if werr != uerr {
-				return nil, werr
 			}
 
 			tracker.SetDetail(fmt.Sprintf("分块重试中（msg %d · DC %d · %d/%d）：%v", mf.MsgID, dc, attempt+1, maxAttempts, uerr))
