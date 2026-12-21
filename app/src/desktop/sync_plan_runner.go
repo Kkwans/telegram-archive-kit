@@ -57,11 +57,29 @@ func advanceSyncRunTarget(run *syncRunRecord, now time.Time) {
 		finishSyncRun(run, "failed", message, now)
 		return
 	}
+	partials := 0
+	firstPartial := -1
 	skipped := 0
-	for _, t := range run.Targets {
-		if t.State == "skipped" {
+	for i, t := range run.Targets {
+		if t.State == "partial" {
+			if firstPartial < 0 {
+				firstPartial = i
+			}
+			partials++
+		} else if t.State == "skipped" {
 			skipped++
 		}
+	}
+	if partials > 0 {
+		run.BlockedReason = run.Targets[firstPartial].BlockedReason
+		message := fmt.Sprintf("同步完成（%d 个聊天有媒体待补齐）", partials)
+		if len(run.Targets) == 1 {
+			message = run.Targets[firstPartial].Message
+		} else if skipped > 0 {
+			message = fmt.Sprintf("同步完成（%d 个聊天有媒体待补齐，已跳过 %d 个）", partials, skipped)
+		}
+		finishSyncRun(run, "partial", message, now)
+		return
 	}
 	msg := "同步完成"
 	if skipped > 0 {
@@ -466,7 +484,11 @@ func applySyncRunError(state *syncPlanDiskState, run *syncRunRecord, target *Syn
 		(typed.blocked && target.State == "running" && typed.reason != SyncPlanBlockBusy)
 	if budgeted {
 		if target.RetryCount >= maxRetries {
-			target.State = "failed"
+			if typed.reason == SyncPlanReasonMedia {
+				target.State = "partial"
+			} else {
+				target.State = "failed"
+			}
 			target.Message = fmt.Sprintf("%s（已重试 %d 次）", typed.message, target.RetryCount)
 			advanceSyncRunTarget(run, now)
 			return

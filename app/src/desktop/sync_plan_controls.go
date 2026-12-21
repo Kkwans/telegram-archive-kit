@@ -21,12 +21,15 @@ func (s *SyncPlanService) RPC(ctx context.Context, method string, raw json.RawMe
 		return s.snapshot(), nil
 	}
 	var p struct {
-		ID       string           `json:"id"`
-		Peer     string           `json:"peer"`
-		Plan     syncPlanDraft    `json:"plan"`
-		RunNow   bool             `json:"runNow"`
-		Enabled  *bool            `json:"enabled"`
-		Schedule SyncPlanSchedule `json:"schedule"`
+		ID       string            `json:"id"`
+		Peer     string            `json:"peer"`
+		Peers    []string          `json:"peers"`
+		Previews map[string]string `json:"previews"`
+		Tokens   []string          `json:"tokens"`
+		Plan     syncPlanDraft     `json:"plan"`
+		RunNow   bool              `json:"runNow"`
+		Enabled  *bool             `json:"enabled"`
+		Schedule SyncPlanSchedule  `json:"schedule"`
 	}
 	if len(raw) != 0 {
 		if err := json.Unmarshal(raw, &p); err != nil {
@@ -47,7 +50,23 @@ func (s *SyncPlanService) RPC(ctx context.Context, method string, raw json.RawMe
 		return syncPlanSchedulePreview{NextRunAt: next.at}, nil
 	case "syncPlanSave":
 		err = s.save(ctx, p.Plan, p.RunNow)
-	case "syncPlanRunNow", "syncPlanPause", "syncPlanResume", "syncPlanStop", "syncPlanPauseRun", "syncPlanResumeRun", "syncPlanRetry", "syncPlanDelete":
+	case "syncPlanPreviewTarget":
+		return s.previewTarget(ctx, p.ID, p.Peer)
+	case "syncPlanPreviewCancel":
+		if s.hooks.CancelPreview != nil {
+			s.hooks.CancelPreview()
+		}
+		return map[string]bool{"ok": true}, nil
+	case "syncPlanPreviewDiscard":
+		if s.hooks.DiscardPreview != nil {
+			for _, token := range p.Tokens {
+				s.hooks.DiscardPreview(token)
+			}
+		}
+		return map[string]bool{"ok": true}, nil
+	case "syncPlanRunNow":
+		err = s.runNow(p.ID, p.Peers, p.Previews)
+	case "syncPlanPause", "syncPlanResume", "syncPlanStop", "syncPlanPauseRun", "syncPlanResumeRun", "syncPlanRetry", "syncPlanDelete":
 		err = s.control(method, p.ID)
 	case "syncPlanSkipTarget":
 		err = s.skipTarget(p.ID, p.Peer)
@@ -369,6 +388,10 @@ func syncPlanConflicts(plan SyncPlan, plans []syncPlanRecord) error {
 }
 
 func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Time, from *syncRunRecord) {
+	s.enqueueFiltered(index, trigger, scheduled, from, nil)
+}
+
+func (s *syncPlanDiskState) enqueueFiltered(index int, trigger string, scheduled time.Time, from *syncRunRecord, include map[string]bool) {
 	p := &s.Plans[index]
 	run := syncRunRecord{
 		SyncPlanRun: SyncPlanRun{
@@ -378,6 +401,13 @@ func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Ti
 		},
 	}
 	for _, target := range p.Targets {
+		if len(include) > 0 && !include[target.Peer] {
+			run.Targets = append(run.Targets, SyncPlanRunTarget{
+				Peer: target.Peer, Name: target.Name, Slug: target.Slug, State: "skipped", Cursor: target.Cursor,
+				LastSuccessAt: target.LastSuccessAt, Message: "启动前已跳过",
+			})
+			continue
+		}
 		if from != nil {
 			i := slices.IndexFunc(from.Targets, func(t SyncPlanRunTarget) bool { return t.Peer == target.Peer && t.State == "succeeded" })
 			if i >= 0 {
@@ -397,6 +427,113 @@ func (s *syncPlanDiskState) enqueue(index int, trigger string, scheduled time.Ti
 		run.Targets = append(run.Targets, entry)
 	}
 	s.Runs = append(s.Runs, run)
+}
+
+func (s *SyncPlanService) previewTarget(ctx context.Context, id, peer string) (SyncPlanPreview, error) {
+	if s.hooks.PreviewTarget == nil {
+		return SyncPlanPreview{}, errors.New("当前客户端不支持同步前增量统计")
+	}
+	peer = strings.TrimSpace(peer)
+	if peer == "" {
+		return SyncPlanPreview{}, errors.New("缺少要统计的聊天标识")
+	}
+	s.mu.Lock()
+	planIdx := s.state.planIndex(id)
+	if planIdx < 0 {
+		s.mu.Unlock()
+		return SyncPlanPreview{}, errors.New("同步计划不存在")
+	}
+	record := s.state.Plans[planIdx]
+	targetIdx := slices.IndexFunc(record.Targets, func(t SyncPlanTarget) bool { return t.Peer == peer })
+	if targetIdx < 0 {
+		s.mu.Unlock()
+		return SyncPlanPreview{}, errors.New("在计划中找不到该聊天")
+	}
+	plan := cloneSyncPlan(record.SyncPlan)
+	target := record.Targets[targetIdx]
+	cp := cloneSyncCheckpoint(record.Work[peer])
+	s.mu.Unlock()
+	return s.hooks.PreviewTarget(ctx, plan, target, cp)
+}
+
+func (s *SyncPlanService) runNow(id string, peers []string, previews map[string]string) error {
+	if len(peers) == 0 && len(previews) == 0 {
+		return s.control("syncPlanRunNow", id)
+	}
+	s.mu.Lock()
+	var discardUnused []string
+	defer func() {
+		s.mu.Unlock()
+		if s.hooks.DiscardPreview != nil {
+			for _, token := range discardUnused {
+				s.hooks.DiscardPreview(token)
+			}
+		}
+	}()
+	if s.closing {
+		for _, token := range previews {
+			discardUnused = append(discardUnused, token)
+		}
+		return errors.New("客户端正在退出")
+	}
+	if err := s.flushLocked(); err != nil {
+		for _, token := range previews {
+			discardUnused = append(discardUnused, token)
+		}
+		return err
+	}
+	state := s.state.clone()
+	index := state.planIndex(id)
+	if index < 0 {
+		for _, token := range previews {
+			discardUnused = append(discardUnused, token)
+		}
+		return errors.New("同步计划不存在")
+	}
+	if state.pendingIndex(id) >= 0 {
+		for _, token := range previews {
+			discardUnused = append(discardUnused, token)
+		}
+		return errors.New("当前已有同步正在进行，请先等待或停止后再运行")
+	}
+	record := &state.Plans[index]
+	include := make(map[string]bool, len(peers))
+	for _, peer := range peers {
+		peer = strings.TrimSpace(peer)
+		if peer == "" {
+			continue
+		}
+		if slices.ContainsFunc(record.Targets, func(t SyncPlanTarget) bool { return t.Peer == peer }) {
+			include[peer] = true
+		}
+	}
+	if len(include) == 0 {
+		for _, token := range previews {
+			discardUnused = append(discardUnused, token)
+		}
+		return errors.New("请至少勾选一个要同步的聊天")
+	}
+	if record.Work == nil {
+		record.Work = make(map[string]SyncPlanCheckpoint)
+	}
+	for peer, token := range previews {
+		if !include[peer] {
+			discardUnused = append(discardUnused, token)
+			continue
+		}
+		if token == "" || s.hooks.ConsumePreview == nil {
+			continue
+		}
+		if cp, ok := s.hooks.ConsumePreview(token, record.ID, peer); ok {
+			record.Work[peer] = cp
+		}
+	}
+	state.enqueueFiltered(index, "manual", time.Time{}, nil, include)
+	if err := s.commitLocked(state); err != nil {
+		return err
+	}
+	s.notify()
+	return nil
 }
 
 func (s *SyncPlanService) control(method, id string) error {
@@ -444,7 +581,7 @@ func (s *SyncPlanService) control(method, id string) error {
 			break
 		}
 		last := state.newestRunIndex(id)
-		if last < 0 || (state.Runs[last].State != "failed" && state.Runs[last].State != "stopped") {
+		if last < 0 || (state.Runs[last].State != "failed" && state.Runs[last].State != "stopped" && state.Runs[last].State != "partial") {
 			return errors.New("没有可重试的执行")
 		}
 		if state.Runs[last].Revision != record.Revision {

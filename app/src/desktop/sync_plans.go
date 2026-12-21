@@ -119,11 +119,31 @@ type SyncPlanTargetResult struct {
 	PendingMedia                               []string
 }
 
+type SyncPlanPreview struct {
+	Token         string `json:"token,omitempty"`
+	Peer          string `json:"peer"`
+	Name          string `json:"name"`
+	Slug          string `json:"slug,omitempty"`
+	AddedMessages int    `json:"addedMessages"`
+	AddedMedia    int    `json:"addedMedia"`
+	Images        int    `json:"images"`
+	Videos        int    `json:"videos"`
+	Audio         int    `json:"audio"`
+	Files         int    `json:"files"`
+	Bytes         int64  `json:"bytes"`
+	Missing       int    `json:"missing"`
+	UpToDate      bool   `json:"upToDate"`
+}
+
 type SyncPlanHooks struct {
 	CurrentLibraryID func() string
 	Bind             func(context.Context, []SyncPlanTargetInput) (SyncPlanBinding, error)
 	Check            func(context.Context, SyncPlan) error
 	Execute          func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint, func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error)
+	PreviewTarget    func(context.Context, SyncPlan, SyncPlanTarget, SyncPlanCheckpoint) (SyncPlanPreview, error)
+	ConsumePreview   func(token, planID, peer string) (SyncPlanCheckpoint, bool)
+	DiscardPreview   func(token string)
+	CancelPreview    func()
 	Pause            func(planID, runID, taskID string) bool
 	TaskOutcome      func(planID, runID, taskID, state string, retryCount, maxRetries int, retryAt time.Time, message string)
 	GetLaunchOnLogin func() (bool, error)

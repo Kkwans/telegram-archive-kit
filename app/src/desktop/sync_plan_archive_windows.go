@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -197,6 +198,201 @@ func (b *Bridge) executeSyncPlan(ctx context.Context, plan SyncPlan, target Sync
 func (b *Bridge) planStageDir(plan SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint) string {
 	key := sha256.Sum256([]byte(plan.ID + "\x00" + target.Peer + "\x00" + cp.WorkID))
 	return filepath.Join(b.facade.ConfigDir(), "sync-plan-work", hex.EncodeToString(key[:]))
+}
+
+type syncPlanStagedPreview struct {
+	planID    string
+	peer      string
+	target    SyncPlanTarget
+	cp        SyncPlanCheckpoint
+	createdAt time.Time
+}
+
+func (b *Bridge) prunePlanPreviewsLocked(now time.Time) []syncPlanStagedPreview {
+	var expired []syncPlanStagedPreview
+	for token, item := range b.planPreviews {
+		if now.Sub(item.createdAt) > 30*time.Minute {
+			expired = append(expired, item)
+			delete(b.planPreviews, token)
+		}
+	}
+	return expired
+}
+
+func (b *Bridge) cancelPlanPreview() {
+	b.planPreviewMu.Lock()
+	cancel := b.planPreviewCancel
+	b.planPreviewMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (b *Bridge) discardPlanPreview(token string) {
+	if token == "" {
+		return
+	}
+	b.planPreviewMu.Lock()
+	item, ok := b.planPreviews[token]
+	if ok {
+		delete(b.planPreviews, token)
+	}
+	b.planPreviewMu.Unlock()
+	if ok {
+		removePlanStage(b.planStageDir(SyncPlan{ID: item.planID}, item.target, item.cp))
+	}
+}
+
+func (b *Bridge) consumePlanPreview(token, planID, peer string) (SyncPlanCheckpoint, bool) {
+	if token == "" {
+		return SyncPlanCheckpoint{}, false
+	}
+	b.planPreviewMu.Lock()
+	expired := b.prunePlanPreviewsLocked(time.Now())
+	item, ok := b.planPreviews[token]
+	if ok {
+		delete(b.planPreviews, token)
+	}
+	b.planPreviewMu.Unlock()
+	for _, old := range expired {
+		removePlanStage(b.planStageDir(SyncPlan{ID: old.planID}, old.target, old.cp))
+	}
+	if !ok || item.planID != planID || item.peer != peer {
+		if ok {
+			removePlanStage(b.planStageDir(SyncPlan{ID: item.planID}, item.target, item.cp))
+		}
+		return SyncPlanCheckpoint{}, false
+	}
+	return item.cp, true
+}
+
+func (b *Bridge) previewSyncPlanTarget(ctx context.Context, plan SyncPlan, target SyncPlanTarget, baseCP SyncPlanCheckpoint) (SyncPlanPreview, error) {
+	out := SyncPlanPreview{Peer: target.Peer, Name: target.Name, Slug: target.Slug}
+	if err := b.checkSyncPlanLocal(plan); err != nil {
+		return out, err
+	}
+	buf := make([]byte, 12)
+	if _, err := rand.Read(buf); err != nil {
+		return out, err
+	}
+	token := hex.EncodeToString(buf)
+
+	pCtx, cancel := context.WithCancel(ctx)
+	b.planPreviewMu.Lock()
+	if b.planPreviewCancel != nil {
+		b.planPreviewCancel()
+	}
+	b.planPreviewCancel = cancel
+	expired := b.prunePlanPreviewsLocked(time.Now())
+	b.planPreviewMu.Unlock()
+	for _, old := range expired {
+		removePlanStage(b.planStageDir(SyncPlan{ID: old.planID}, old.target, old.cp))
+	}
+	defer func() {
+		cancel()
+		b.planPreviewMu.Lock()
+		b.planPreviewCancel = nil
+		b.planPreviewMu.Unlock()
+	}()
+
+	cp := SyncPlanCheckpoint{Cursor: baseCP.Cursor, WorkID: "preview-" + token}
+	dir := b.planStageDir(plan, target, cp)
+	input, err := b.stagePlanArchive(pCtx, plan, target, dir, &cp, func(next SyncPlanCheckpoint) error {
+		cp = next
+		return nil
+	}, func(takapp.PreparationProgress) {})
+	if err != nil {
+		removePlanStage(dir)
+		return out, classifySyncPlanArchiveError(err)
+	}
+	existing, _ := b.facade.PlanArchiveMessageIDs(input.ChatID, input.ChatType)
+	stats := countPlanStageStats(dir, plan.MediaKinds, existing)
+	out.AddedMessages = cp.AddedMessages
+	out.AddedMedia = cp.AddedMedia
+	out.Images = stats.images
+	out.Videos = stats.videos
+	out.Audio = stats.audio
+	out.Files = stats.files
+	out.Bytes = stats.bytes
+	if plan.IncludeHistory && target.Slug != "" && len(plan.MediaKinds) > 0 {
+		if bf, err := b.facade.PreviewBackfill(target.Slug); err == nil {
+			addHist := 0
+			if slices.Contains(plan.MediaKinds, "image") {
+				addHist += bf.Images
+			}
+			if slices.Contains(plan.MediaKinds, "video") {
+				addHist += bf.Videos
+			}
+			if slices.Contains(plan.MediaKinds, "audio") {
+				addHist += bf.Audio
+			}
+			if slices.Contains(plan.MediaKinds, "file") {
+				addHist += bf.Files + bf.Other
+			}
+			out.Missing = addHist
+		}
+	}
+	out.UpToDate = out.AddedMessages == 0 && len(cp.PendingMedia) == 0 && out.Missing == 0
+	if out.UpToDate {
+		removePlanStage(dir)
+		return out, nil
+	}
+	out.Token = token
+	b.planPreviewMu.Lock()
+	if b.planPreviews == nil {
+		b.planPreviews = make(map[string]syncPlanStagedPreview)
+	}
+	b.planPreviews[token] = syncPlanStagedPreview{
+		planID: plan.ID, peer: target.Peer, target: target, cp: cp, createdAt: time.Now(),
+	}
+	b.planPreviewMu.Unlock()
+	return out, nil
+}
+
+type planStageStats struct {
+	images, videos, audio, files int
+	bytes                        int64
+}
+
+func countPlanStageStats(dir string, kinds []string, existing map[string]bool) planStageStats {
+	var out planStageStats
+	pages, err := planStagePages(dir)
+	if err != nil {
+		return out
+	}
+	for _, offset := range pages {
+		raw, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("page-%d.json", offset)))
+		if err != nil {
+			continue
+		}
+		var page []json.RawMessage
+		if json.Unmarshal(raw, &page) != nil {
+			continue
+		}
+		for _, msg := range page {
+			id, kind := plannedMedia(msg)
+			if id == "" || existing[id] || kind == "" || !slices.Contains(kinds, kind) {
+				continue
+			}
+			switch kind {
+			case "image":
+				out.images++
+			case "video":
+				out.videos++
+			case "audio":
+				out.audio++
+			default:
+				out.files++
+			}
+			var sz struct {
+				FileSize int64 `json:"file_size"`
+			}
+			if json.Unmarshal(msg, &sz) == nil && sz.FileSize > 0 {
+				out.bytes += sz.FileSize
+			}
+		}
+	}
+	return out
 }
 
 func (b *Bridge) discardPlanStage(plan SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint) {

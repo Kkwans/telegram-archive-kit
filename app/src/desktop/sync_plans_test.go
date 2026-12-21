@@ -883,3 +883,103 @@ func TestSyncPlanSkipRunningAndQueuedTargets(t *testing.T) {
 	}
 	t.Fatalf("sync plan run did not finish after skipping targets: %+v", s.snapshot().Runs[0])
 }
+
+func TestSyncPlanPartialMediaDoesNotFailRunOrTarget(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	zero := 0
+	hooks := SyncPlanHooks{
+		Execute: func(_ context.Context, _ SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint, _ func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+			if target.Peer == "channel:10" {
+				return SyncPlanTargetResult{Cursor: cp.Cursor + 1, Missing: 1}, SyncPlanFailed(SyncPlanReasonMedia, "仍有 1 个媒体待补齐（Telegram 限流）")
+			}
+			return SyncPlanTargetResult{Cursor: cp.Cursor + 1}, nil
+		},
+	}
+	s := syncTestService(t, dir, &now, hooks)
+	draft := syncTestDraft()
+	draft.MaxRetries = &zero
+	draft.Targets = append(draft.Targets, SyncPlanTargetInput{Peer: "channel:20"})
+	if err := s.save(t.Context(), draft, true); err != nil {
+		t.Fatal(err)
+	}
+	syncTestRun(t, s)
+	syncTestRun(t, s)
+	run := s.snapshot().Runs[0]
+	if run.Targets[0].State != "partial" {
+		t.Fatalf("expected target 0 state partial, got %+v", run.Targets[0])
+	}
+	if run.Targets[1].State != "succeeded" {
+		t.Fatalf("expected target 1 state succeeded, got %+v", run.Targets[1])
+	}
+	if run.State != "partial" {
+		t.Fatalf("expected run state partial (not failed), got %+v", run)
+	}
+	// Retry from partial must succeed and keep completed target 1.
+	if err := s.control("syncPlanRetry", run.PlanID); err != nil {
+		t.Fatalf("retry from partial failed: %v", err)
+	}
+	// Full manual run must also remain available.
+	if err := s.control("syncPlanStop", run.PlanID); err != nil {
+		t.Fatalf("stop retry failed: %v", err)
+	}
+	if err := s.runNow(run.PlanID, nil, nil); err != nil {
+		t.Fatalf("full runNow after partial failed: %v", err)
+	}
+}
+
+func TestSyncPlanFilteredRunNowConsumesPreviewsAndSkipsUnselected(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	var consumed []string
+	var discarded []string
+	var executed []string
+	var seenStage string
+	hooks := SyncPlanHooks{
+		ConsumePreview: func(token, planID, peer string) (SyncPlanCheckpoint, bool) {
+			consumed = append(consumed, token+":"+peer)
+			return SyncPlanCheckpoint{Stage: "staged", WorkID: "preview-" + token, AddedMessages: 5}, true
+		},
+		DiscardPreview: func(token string) {
+			discarded = append(discarded, token)
+		},
+		Execute: func(_ context.Context, _ SyncPlan, target SyncPlanTarget, cp SyncPlanCheckpoint, _ func(SyncPlanCheckpoint) error) (SyncPlanTargetResult, error) {
+			executed = append(executed, target.Peer)
+			seenStage = cp.Stage
+			return SyncPlanTargetResult{Cursor: cp.Cursor + 1}, nil
+		},
+	}
+	s := syncTestService(t, dir, &now, hooks)
+	draft := syncTestDraft()
+	draft.Targets = append(draft.Targets, SyncPlanTargetInput{Peer: "channel:20"})
+	if err := s.save(t.Context(), draft, false); err != nil {
+		t.Fatal(err)
+	}
+	planID := s.snapshot().Plans[0].ID
+	if err := s.runNow(planID, []string{"channel:10"}, map[string]string{
+		"channel:10": "tok-10",
+		"channel:20": "tok-20",
+	}); err != nil {
+		t.Fatalf("filtered runNow failed: %v", err)
+	}
+	if !slices.Equal(consumed, []string{"tok-10:channel:10"}) {
+		t.Fatalf("unexpected consumed previews: %v", consumed)
+	}
+	if !slices.Equal(discarded, []string{"tok-20"}) {
+		t.Fatalf("unexpected discarded previews: %v", discarded)
+	}
+	syncTestRun(t, s)
+	run := s.snapshot().Runs[0]
+	if !slices.Equal(executed, []string{"channel:10"}) {
+		t.Fatalf("expected only channel:10 executed, got %v", executed)
+	}
+	if seenStage != "staged" {
+		t.Fatalf("expected preview checkpoint stage 'staged', got %q", seenStage)
+	}
+	if run.Targets[1].State != "skipped" {
+		t.Fatalf("expected unselected channel:20 marked skipped, got %+v", run.Targets[1])
+	}
+	if run.State != "succeeded" {
+		t.Fatalf("expected run succeeded, got %+v", run)
+	}
+}

@@ -1,6 +1,7 @@
 import { TaskChatButton, TaskChatContext } from "./TaskChatButton";
 import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video } from "lucide-react";
+import { createPortal } from "react-dom";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Crosshair, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video, X } from "lucide-react";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
@@ -40,7 +41,7 @@ const MEDIA = [
 type MediaKind = typeof MEDIA[number]["kind"];
 type FirstScope = "30d" | "now" | "all";
 type Schedule = { frequency: "daily" | "weekly"; time: string; weekday?: number; weekdays?: number[] };
-type PlanState = "idle" | "paused" | "queued" | "running" | "pausing" | "retrying" | "blocked" | "failed" | "stopping" | "stopped" | "succeeded" | "skipping" | "skipped";
+type PlanState = "idle" | "paused" | "queued" | "running" | "pausing" | "retrying" | "blocked" | "failed" | "partial" | "stopping" | "stopped" | "succeeded" | "skipping" | "skipped";
 
 interface Target {
   peer: string;
@@ -109,7 +110,7 @@ const STATES: Record<PlanState, { label: string; tone: string }> = {
   idle: { label: "待运行", tone: "" }, paused: { label: "已暂停", tone: "paused" },
   queued: { label: "排队中", tone: "running" }, running: { label: "运行中", tone: "running" }, pausing: { label: "正在暂停", tone: "paused" },
   retrying: { label: "等待重试", tone: "partial" }, blocked: { label: "需要处理", tone: "partial" },
-  failed: { label: "失败", tone: "failed" }, stopping: { label: "正在停止", tone: "running" }, stopped: { label: "已停止", tone: "stopped" },
+  failed: { label: "失败", tone: "failed" }, partial: { label: "部分完成", tone: "partial" }, stopping: { label: "正在停止", tone: "running" }, stopped: { label: "已停止", tone: "stopped" },
   succeeded: { label: "完成", tone: "done" },
   skipping: { label: "正在跳过", tone: "paused" }, skipped: { label: "已跳过", tone: "stopped" },
 };
@@ -183,30 +184,39 @@ const RUN_ACTIONS = {
 function planRunAction(plan: Plan, latest?: PlanRun): RunAction {
   if (latest?.state === "paused" && plan.activeRunId) return "resume-run";
   if (plan.activeRunId && latest?.state !== "blocked" && latest?.state !== "stopping") return "pause-run";
-  if (latest && (plan.activeRunId ? latest.state === "blocked" : latest.state === "failed" || latest.state === "stopped")) {
+  if (latest && (plan.activeRunId ? latest.state === "blocked" : latest.state === "failed" || latest.state === "stopped" || latest.state === "partial")) {
     return latest.revision !== plan.revision ? "run" : "retry";
   }
   return plan.activeRunId ? "stop" : "run";
 }
 
-function PlanRunButton({ action, primary, disabled, onAct }: { action: RunAction; primary?: boolean; disabled: boolean; onAct: (action: PlanAction) => void }) {
+function PlanRunButton({ action, labelOverride, primary, disabled, onAct }: { action: RunAction; labelOverride?: string; primary?: boolean; disabled: boolean; onAct: (action: PlanAction) => void }) {
   const { label, icon: Icon } = RUN_ACTIONS[action];
+  const displayLabel = labelOverride ?? (action === "retry" && !primary ? "重试" : label);
   const planAction: PlanAction = action === "pause-run" ? "pauseRun" : action === "resume-run" ? "resumeRun" : action;
   return <button type="button" className={`btn ${action === "stop" ? "stop-action" : primary && action !== "pause-run" ? "primary" : ""}`}
-    data-tip={action === "retry" ? "重试最近一轮的失败项" : action === "pause-run" ? "暂停当前轮次并保留断点" : action === "resume-run" ? "从当前断点继续，不重新扫描" : undefined} disabled={disabled} onClick={() => onAct(planAction)}>
-    <Icon size={14} /> {action === "retry" && !primary ? "重试" : label}
+    data-tip={action === "retry" ? "重试最近一轮未完成的聊天" : action === "pause-run" ? "暂停当前轮次并保留断点" : action === "resume-run" ? "从当前断点继续，不重新扫描" : undefined} disabled={disabled} onClick={() => onAct(planAction)}>
+    <Icon size={14} /> {displayLabel}
   </button>;
 }
 
-function PlanSecondaryActions({ plan, action, busy, onAct, onDelete, inline = false }: {
+function PlanSecondaryActions({ plan, action, busy, canPreview = false, onPreview, onAct, onDelete, inline = false }: {
   plan: Plan;
   action: RunAction;
   busy: boolean;
+  canPreview?: boolean;
+  onPreview?: () => void;
   onAct: (action: PlanAction) => void;
   onDelete: () => void;
   inline?: boolean;
 }) {
   return <>
+    {!plan.activeRunId && action === "retry" && <button type="button" className={inline ? "btn ghost" : undefined} disabled={busy} data-tip="不沿用上一轮失败记录，重新全量运行本计划的全部聊天" onClick={() => onAct("run")}>
+      <Play size={14} /> 更新全量
+    </button>}
+    {!plan.activeRunId && onPreview && <button type="button" className={inline ? "btn ghost" : undefined} disabled={busy || !canPreview} data-tip="先统计全部聊天的更新增量，再勾选需要同步的聊天" onClick={onPreview}>
+      <ListChecks size={14} /> 统计后同步
+    </button>}
     {plan.activeRunId && action !== "stop" && <button type="button" className={inline ? "btn ghost" : undefined} disabled={busy || plan.state === "stopping" || plan.state === "pausing"} onClick={() => onAct("stop")}>
       <Square size={14} /> 停止本次
     </button>}
@@ -217,10 +227,12 @@ function PlanSecondaryActions({ plan, action, busy, onAct, onDelete, inline = fa
   </>;
 }
 
-function PlanMoreActions({ plan, action, busy, onAct, onEdit, onDelete }: {
+function PlanMoreActions({ plan, action, busy, canPreview = false, onPreview, onAct, onEdit, onDelete }: {
   plan: Plan;
   action: RunAction;
   busy: boolean;
+  canPreview?: boolean;
+  onPreview?: () => void;
   onAct: (action: PlanAction) => void;
   onEdit?: () => void;
   onDelete: () => void;
@@ -243,7 +255,7 @@ function PlanMoreActions({ plan, action, busy, onAct, onEdit, onDelete }: {
     <summary className="btn sm ghost" ref={trigger} aria-label={`${plan.name}的更多操作`}><Ellipsis size={15} aria-hidden="true" /> 更多</summary>
     <div className="plan-more-menu">
       {onEdit && <button type="button" disabled={busy || !!plan.activeRunId} onClick={() => run(onEdit)}><Pencil size={14} /> 编辑计划</button>}
-      <PlanSecondaryActions plan={plan} action={action} busy={busy} onAct={(value) => run(() => onAct(value))} onDelete={() => run(onDelete)} />
+      <PlanSecondaryActions plan={plan} action={action} busy={busy} canPreview={canPreview} onPreview={onPreview ? () => run(onPreview) : undefined} onAct={(value) => run(() => onAct(value))} onDelete={() => run(onDelete)} />
     </div>
   </details>;
 }
@@ -264,6 +276,7 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
   const [data, setData] = useState<PlanList | null>(null);
   const [error, setError] = useState("");
   const [editor, setEditor] = useState<Plan | "new" | null>(null);
+  const [previewPlan, setPreviewPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<Plan | null>(null);
   const request = useRef(0);
@@ -379,6 +392,18 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
   };
   const errorNotice = (error || data?.error) && <div className="plan-inline-notice" role="alert"><AlertCircle size={15} /><span>{error || data?.error}</span><button type="button" className="btn sm ghost" onClick={() => void read()}><RefreshCw size={12} /> 重新读取</button></div>;
   const deletion = <ConfirmDialog compact open={!!confirmDelete} title={`删除计划「${confirmDelete?.name ?? ""}」？`} message="将停止定时运行。已归档的消息、媒体和任务记录会保留。" confirmLabel="删除计划" danger onCancel={() => setConfirmDelete(null)} onConfirm={() => { const plan = confirmDelete; setConfirmDelete(null); if (plan) void act(plan, "delete"); }} />;
+  const previewDialog = previewPlan && <PlanPreviewDialog
+    plan={previewPlan}
+    onClose={() => setPreviewPlan(null)}
+    onStarted={async (peers, previews) => {
+      const targetPlan = previewPlan;
+      if (!await mutate(`${targetPlan.id}:preview-run`, "syncPlanRunNow", { id: targetPlan.id, peers, previews })) return false;
+      setPreviewPlan(null);
+      onNavigate({ planId: targetPlan.id });
+      toast(`同步已加入队列（${peers.length} 个聊天）`);
+      return true;
+    }}
+  />;
 
   const openChatDetail = useContext(TaskChatContext);
   if (editor) return <PlanEditor plan={editor === "new" ? undefined : editor} plans={plans} boot={boot} currentLibraryId={data?.currentLibraryId} saving={busy === "save"} onAccount={onAccount} onCancel={closeEditor} onSave={save} />;
@@ -386,6 +411,8 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
     {errorNotice}
     {selectedPlan ? <TaskChatContext.Provider value={selectedPlan.libraryId === data?.currentLibraryId ? openChatDetail : null}>
       <PlanDetails plan={selectedPlan} runs={runsByPlan.get(selectedPlan.id) ?? []} tasks={tasks} location={location} busy={!!busy}
+      canPreview={selectedPlan.libraryId === data?.currentLibraryId && !!boot?.hasSession}
+      onPreview={() => setPreviewPlan(selectedPlan)}
       onNavigate={onNavigate} onBack={closePlan} onEdit={() => setEditor(selectedPlan)} onAct={(action) => void act(selectedPlan, action)}
       onSkipTarget={(target) => void skipTarget(selectedPlan, target)}
       onDelete={() => setConfirmDelete(selectedPlan)} onAccount={onAccount} onLibrary={onLibrary} onRemote={onRemote} onOpenTask={onOpenTask} /></TaskChatContext.Provider> : <>
@@ -394,6 +421,7 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
         !error && <div className="panel plan-loading" role="status" aria-label="正在读取同步计划"><div><span className="skeleton-line w-160" /><span className="skeleton-line w-80" /></div></div>}
     </>}
     {deletion}
+    {previewDialog}
   </section>;
 
   return <>
@@ -418,8 +446,11 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
             <div className="plan-row-time plan-next-run"><span className="plan-time-label">下次运行</span><b>{plan.enabled ? when(plan.nextRunAt, "待排程") : "已暂停"}</b></div>
             <div className="plan-row-time plan-last-run"><span className="plan-time-label">最近运行</span><b>{when(latest?.startedAt || latest?.scheduledAt, latest ? "等待开始" : "尚未运行")}</b>{latest && latest.state !== plan.state && <span className="plan-last-result">{STATES[latest.state]?.label ?? latest.state}</span>}</div>
             <div className="plan-row-actions">
-              <PlanRunButton action={action} disabled={!!busy || plan.state === "stopping" || plan.state === "pausing"} onAct={(value) => void act(plan, value)} />
-              <PlanMoreActions plan={plan} action={action} busy={!!busy} onAct={(value) => void act(plan, value)}
+              <PlanRunButton action={action} labelOverride={action === "retry" && latest?.state === "partial" ? "重试未完成" : undefined} disabled={!!busy || plan.state === "stopping" || plan.state === "pausing"} onAct={(value) => void act(plan, value)} />
+              <PlanMoreActions plan={plan} action={action} busy={!!busy}
+                canPreview={plan.libraryId === data?.currentLibraryId && !!boot?.hasSession}
+                onPreview={() => setPreviewPlan(plan)}
+                onAct={(value) => void act(plan, value)}
                 onEdit={() => { onNavigate({ planId: plan.id }); setEditor(plan); }} onDelete={() => setConfirmDelete(plan)} />
             </div>
           </div>
@@ -429,6 +460,7 @@ export function SyncPlans({ boot, tasks, location, onNavigate, onAccount, onLibr
       <CalendarClock size={28} /><p>还没有同步计划</p><span>选择聊天、同步内容与运行时间，让 TAK 按计划归档。</span>
     </section>)}
     {deletion}
+    {previewDialog}
   </>;
 }
 
@@ -440,12 +472,14 @@ function runDate(run: PlanRun) {
   return when(run.startedAt || run.scheduledAt, "等待开始");
 }
 
-function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, onEdit, onAct, onSkipTarget, onDelete, onAccount, onLibrary, onRemote, onOpenTask }: {
+function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview, onNavigate, onBack, onEdit, onAct, onSkipTarget, onDelete, onAccount, onLibrary, onRemote, onOpenTask }: {
   plan: Plan;
   runs: PlanRun[];
   tasks: TaskInfo[];
   location: SyncPlanLocation;
   busy: boolean;
+  canPreview: boolean;
+  onPreview: () => void;
   onNavigate: (location: SyncPlanLocation) => void;
   onBack: () => void;
   onEdit: () => void;
@@ -492,7 +526,49 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
   const sparkPoints = sparkValues.map((value, index) => `${(index / Math.max(1, sparkValues.length - 1) * 100).toFixed(2)},${(26 - Math.min(1, value / sparkMax) * 24).toFixed(2)}`).join(" ");
   const speedParts = rateParts(speedNow);
   const failedCount = targets.filter((target) => target.state === "failed").length;
+  const partialCount = targets.filter((target) => target.state === "partial").length;
   const elapsed = run?.startedAt && run.finishedAt ? Date.parse(run.finishedAt) - Date.parse(run.startedAt) : 0;
+  const activeRun = useMemo(() => (plan.activeRunId ? runs.find((item) => item.id === plan.activeRunId) : undefined), [runs, plan.activeRunId]);
+  const activeTarget = useMemo(() => {
+    const pool = activeRun?.targets ?? targets;
+    return pool.find((t) => t.state === "running" || t.state === "pausing" || t.state === "skipping")
+      ?? pool.find((t) => t.state === "retrying" || t.state === "blocked");
+  }, [activeRun, targets]);
+  const [highlightedPeer, setHighlightedPeer] = useState("");
+  const pendingLocatePeer = useRef<string>("");
+  const highlightTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
+
+  const flashTargetRow = useCallback((peer: string) => {
+    const selectorPeer = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(peer) : peer.replace(/"/g, '\\"');
+    const row = document.querySelector<HTMLTableRowElement>(`#task-plans .plan-targets tr[data-peer="${selectorPeer}"]`);
+    if (!row) return false;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.focus({ preventScroll: true });
+    setHighlightedPeer(peer);
+    window.clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => setHighlightedPeer(""), 1800);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (!pendingLocatePeer.current) return;
+    if (flashTargetRow(pendingLocatePeer.current)) {
+      pendingLocatePeer.current = "";
+    }
+  }, [run?.id, targets, flashTargetRow]);
+
+  const locateCurrentTarget = () => {
+    if (!activeTarget) return;
+    if (activeRun && run?.id !== activeRun.id) {
+      pendingLocatePeer.current = activeTarget.peer;
+      onNavigate({ ...location, failedOnly: false, runId: activeRun.id });
+      return;
+    }
+    if (!flashTargetRow(activeTarget.peer)) {
+      pendingLocatePeer.current = activeTarget.peer;
+    }
+  };
   const selectRun = (runId: string) => onNavigate({ ...location, runId });
   const filterRuns = (failedOnly: boolean) => {
     const next = failedOnly && run?.state !== "failed" ? runs.find((item) => item.state === "failed") : run;
@@ -504,8 +580,8 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
       <button type="button" className="btn ghost plan-detail-back" onClick={onBack}><ArrowLeft size={15} /> 返回同步计划</button>
       <div className="plan-row-actions plan-detail-actions">
         <button id={`sync-plan-edit-${plan.id}`} type="button" className="btn" disabled={busy || !!plan.activeRunId} onClick={onEdit}><Pencil size={14} /> 编辑计划</button>
-        <PlanSecondaryActions plan={plan} action={action} busy={busy} onAct={onAct} onDelete={onDelete} inline />
-        <PlanRunButton primary action={action} disabled={busy || plan.state === "stopping" || plan.state === "pausing"} onAct={onAct} />
+        <PlanSecondaryActions plan={plan} action={action} busy={busy} canPreview={canPreview} onPreview={onPreview} onAct={onAct} onDelete={onDelete} inline />
+        <PlanRunButton primary action={action} labelOverride={action === "retry" && latest?.state === "partial" ? "重试未完成" : undefined} disabled={busy || plan.state === "stopping" || plan.state === "pausing"} onAct={onAct} />
       </div>
     </div>
     <header className="panel plan-detail-heading">
@@ -551,9 +627,9 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
       </aside>
       {run ? <section className="panel plan-run-result" aria-label="本轮运行结果">
         <header><div><h3>本轮运行结果</h3><p><time>{runDate(run)}</time> · {runTrigger(run)}{elapsed > 0 && ` · 耗时 ${duration(elapsed).replace(/h/g, " 小时").replace(/m/g, " 分").replace(/s/g, " 秒")}`}</p></div>
-          <Status state={run.state} label={run.state === "failed" && failedCount ? `${failedCount} 个聊天失败` : undefined} />
+          <Status state={run.state} label={run.state === "failed" && failedCount ? `${failedCount} 个聊天失败` : run.state === "partial" && partialCount ? `${partialCount} 个聊天部分完成` : undefined} />
         </header>
-        {(message || run.retryAt) && <div className={`plan-inline-notice plan-run-notice${run.state === "failed" ? " is-failed" : run.state === "retrying" ? " is-warn" : ""}`} role="status">
+        {(message || run.retryAt) && <div className={`plan-inline-notice plan-run-notice${run.state === "failed" ? " is-failed" : run.state === "retrying" || run.state === "partial" ? " is-warn" : ""}`} role="status">
           <AlertCircle size={16} /><span>{message}{run.retryAt && ` 下次重试 ${when(run.retryAt, "待排程")}。`}</span>
           {recovery && <button id="sync-plan-recovery" type="button" className="btn sm ghost" onClick={() => { selectRun(run.id); recovery.open(); }}>{recovery.label} <ArrowUpRight size={13} /></button>}
         </div>}
@@ -581,12 +657,20 @@ function PlanDetails({ plan, runs, tasks, location, busy, onNavigate, onBack, on
           </div>}
         </>}
         {targets.length ? <>
-          <div className="plan-results-heading"><h4>聊天结果</h4><span>{targets.length.toLocaleString()} 个聊天</span></div>
+          <div className="plan-results-heading">
+            <div className="plan-results-heading-left"><h4>聊天结果</h4><span>{targets.length.toLocaleString()} 个聊天</span></div>
+            {activeTarget && (
+              <button type="button" className="btn sm ghost plan-locate-btn" onClick={locateCurrentTarget} data-tip={`滚动并高亮「${activeTarget.name || activeTarget.peer}」`}>
+                <Crosshair size={13} /> 定位当前任务
+              </button>
+            )}
+          </div>
           <TargetTable
             targets={targets}
             tasks={taskById}
             maxRetries={plan.maxRetries ?? 3}
-            canSkipRun={Boolean(run && run.id === plan.activeRunId && run.state !== "stopping" && run.state !== "stopped" && run.state !== "succeeded" && run.state !== "failed")}
+            highlightedPeer={highlightedPeer}
+            canSkipRun={Boolean(run && run.id === plan.activeRunId && run.state !== "stopping" && run.state !== "stopped" && run.state !== "succeeded" && run.state !== "failed" && run.state !== "partial")}
             busy={busy}
             onSkipTarget={onSkipTarget}
             onOpenTask={(id) => { selectRun(run.id); onOpenTask(id); }}
@@ -608,6 +692,7 @@ function TargetTable({
   targets,
   tasks,
   maxRetries = 3,
+  highlightedPeer = "",
   canSkipRun = false,
   busy = false,
   onSkipTarget,
@@ -616,6 +701,7 @@ function TargetTable({
   targets: Target[];
   tasks: Map<string, TaskInfo>;
   maxRetries?: number;
+  highlightedPeer?: string;
   canSkipRun?: boolean;
   busy?: boolean;
   onSkipTarget?: (target: Target) => void;
@@ -646,23 +732,26 @@ function TargetTable({
       const statusText = target.state === "retrying" && target.retryCount
         ? `重试 ${target.retryCount}/${maxRetries}`
         : undefined;
-      const isAbnormalState = target.state === "failed" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped";
+      const isAbnormalState = target.state === "failed" || target.state === "partial" || target.state === "blocked" || target.state === "retrying" || target.state === "skipped";
       const reasonText = (target.message || task?.error || "").trim();
       const reasonHeading = target.state === "failed"
         ? "失败原因"
-        : target.state === "retrying"
-          ? "重试原因"
-          : target.state === "blocked"
-            ? "等待原因"
-            : target.state === "skipped"
-              ? "跳过原因"
-              : undefined;
+        : target.state === "partial"
+          ? "待补齐原因"
+          : target.state === "retrying"
+            ? "重试原因"
+            : target.state === "blocked"
+              ? "等待原因"
+              : target.state === "skipped"
+                ? "跳过原因"
+                : undefined;
       const statusTip = isAbnormalState
         ? (reasonText || (target.state === "failed" ? "同步执行失败，未记录详细错误" : undefined))
         : undefined;
       const rowTip = [statusTip, canOpen ? "点击查看该聊天的任务详情" :
         target.taskId ? "任务详情已不可用，仍可查看本轮同步结果" : ""].filter(Boolean).join("\n") || undefined;
-      return <tr key={target.peer} className={canOpen ? "plan-target-open" : ""} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
+      const rowClass = [canOpen ? "plan-target-open" : "", highlightedPeer === target.peer ? "plan-target-locate" : ""].filter(Boolean).join(" ") || undefined;
+      return <tr key={target.peer} data-peer={target.peer} className={rowClass} tabIndex={canOpen ? 0 : undefined} aria-label={canOpen ? `查看 ${target.name || target.peer} 的任务详情` : undefined} onClick={open} onKeyDown={(event) => {
         if (event.target !== event.currentTarget || !canOpen || event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); open();
       }} onContextMenu={(e) => {
@@ -1017,4 +1106,255 @@ function PlanEditor({ plan, plans, boot, currentLibraryId, saving, onAccount, on
       </div>
     </footer>
   </form>;
+}
+
+interface PlanPreviewResult {
+  token?: string;
+  peer: string;
+  name: string;
+  slug?: string;
+  addedMessages: number;
+  addedMedia: number;
+  images: number;
+  videos: number;
+  audio: number;
+  files: number;
+  bytes: number;
+  missing: number;
+  upToDate: boolean;
+}
+
+interface PlanPreviewRow {
+  target: Target;
+  status: "pending" | "checking" | "ready" | "up-to-date" | "failed";
+  selected: boolean;
+  preview?: PlanPreviewResult;
+  error?: string;
+}
+
+function PlanPreviewDialog({ plan, onClose, onStarted }: {
+  plan: Plan;
+  onClose: () => void;
+  onStarted: (peers: string[], previews: Record<string, string>) => Promise<boolean>;
+}) {
+  const [rows, setRows] = useState<PlanPreviewRow[]>(() =>
+    (plan.targets ?? []).map((target) => ({ target, status: "pending", selected: false }))
+  );
+  const [scanIndex, setScanIndex] = useState(0);
+  const [scanning, setScanning] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState("");
+  const alive = useRef(true);
+  const started = useRef(false);
+  const tokenMap = useRef(new Map<string, string>());
+
+  const discardTokens = () => {
+    const tokens = Array.from(tokenMap.current.values());
+    tokenMap.current.clear();
+    if (tokens.length > 0) {
+      void call("syncPlanPreviewDiscard", { tokens }).catch(() => undefined);
+    }
+  };
+
+  useEffect(() => () => {
+    alive.current = false;
+    if (!started.current) {
+      void call("syncPlanPreviewCancel").catch(() => undefined);
+      discardTokens();
+    }
+  }, []);
+
+  const close = () => {
+    if (starting) return;
+    alive.current = false;
+    if (scanning) void call("syncPlanPreviewCancel").catch(() => undefined);
+    if (!started.current) discardTokens();
+    onClose();
+  };
+
+  useEffect(() => {
+    const run = async () => {
+      const list = plan.targets ?? [];
+      for (let i = 0; i < list.length; i++) {
+        if (!alive.current) return;
+        const target = list[i];
+        setRows((cur) => cur.map((r) => r.target.peer === target.peer ? { ...r, status: "checking", error: undefined } : r));
+        try {
+          const preview = await call<PlanPreviewResult>("syncPlanPreviewTarget", { id: plan.id, peer: target.peer });
+          if (!alive.current) {
+            if (preview.token) void call("syncPlanPreviewDiscard", { tokens: [preview.token] }).catch(() => undefined);
+            return;
+          }
+          if (preview.token) tokenMap.current.set(target.peer, preview.token);
+          const ready = !preview.upToDate;
+          setRows((cur) => cur.map((r) => r.target.peer === target.peer ? {
+            ...r, status: ready ? "ready" : "up-to-date", selected: ready, preview,
+          } : r));
+        } catch (err) {
+          if (!alive.current) return;
+          setRows((cur) => cur.map((r) => r.target.peer === target.peer ? {
+            ...r, status: "failed", selected: false, error: (err as Error).message,
+          } : r));
+        }
+        setScanIndex(i + 1);
+      }
+      if (alive.current) setScanning(false);
+    };
+    void run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectedRows = rows.filter((r) => r.selected);
+  const readyCount = rows.filter((r) => r.status === "ready").length;
+  const upToDateCount = rows.filter((r) => r.status === "up-to-date").length;
+  const failedCount = rows.filter((r) => r.status === "failed").length;
+  const totals = selectedRows.reduce((acc, r) => {
+    const p = r.preview;
+    if (!p) return acc;
+    acc.messages += p.addedMessages;
+    acc.media += p.addedMedia;
+    acc.images += p.images;
+    acc.videos += p.videos;
+    acc.audio += p.audio;
+    acc.files += p.files;
+    acc.bytes += p.bytes;
+    acc.missing += p.missing;
+    return acc;
+  }, { messages: 0, media: 0, images: 0, videos: 0, audio: 0, files: 0, bytes: 0, missing: 0 });
+  const scanPercent = rows.length ? Math.round(scanIndex * 100 / rows.length) : 0;
+
+  const toggleRow = (peer: string) => {
+    if (starting) return;
+    setRows((cur) => cur.map((r) => r.target.peer === peer && r.status !== "pending" && r.status !== "checking"
+      ? { ...r, selected: !r.selected } : r));
+  };
+  const selectAllReady = () => {
+    if (starting) return;
+    setRows((cur) => cur.map((r) => ({ ...r, selected: r.status === "ready" })));
+  };
+  const clearAll = () => {
+    if (starting) return;
+    setRows((cur) => cur.map((r) => ({ ...r, selected: false })));
+  };
+
+  const start = async () => {
+    if (scanning || starting || selectedRows.length === 0) return;
+    setStarting(true);
+    setError("");
+    try {
+      const peers = selectedRows.map((r) => r.target.peer);
+      const previews: Record<string, string> = {};
+      for (const r of selectedRows) {
+        if (r.preview?.token) previews[r.target.peer] = r.preview.token;
+      }
+      const ok = await onStarted(peers, previews);
+      if (ok) {
+        started.current = true;
+        tokenMap.current.clear();
+      } else {
+        setStarting(false);
+      }
+    } catch (err) {
+      setStarting(false);
+      setError((err as Error).message);
+    }
+  };
+
+  return createPortal(
+    <div className="modal-backdrop" role="presentation">
+      <div className="modal export-preview-modal all-update-modal" role="dialog" aria-modal="true" aria-labelledby="plan-preview-title">
+        <div className="export-preview-head">
+          <span className="online-avatar" style={{ background: "linear-gradient(135deg, #5a7bff, #7c5cff)" }}><ListChecks size={18} /></span>
+          <div className="export-preview-head-text">
+            <span className="export-preview-kicker">统计后同步</span>
+            <h2 id="plan-preview-title">{plan.name}</h2>
+            <p>先逐个统计全部聊天的更新增量，再按勾选结果执行同步。取消勾选的聊天本轮会直接跳过，原有的「立即运行」方式不受影响。</p>
+          </div>
+          <button type="button" className="icon-btn" aria-label="关闭统计弹窗" disabled={starting} onClick={close}><X size={15} /></button>
+        </div>
+
+        <div className="all-update-progress" role="status">
+          <div><i style={{ width: `${scanning ? Math.max(2, scanPercent) : 100}%` }} /></div>
+          <span>{scanning ? `统计中 ${scanIndex} / ${rows.length}` : `统计完成 · ${readyCount} 个有更新`}</span>
+        </div>
+
+        <div className="all-update-summary">
+          <div className="all-update-summary-main">
+            <span>已选待同步</span>
+            <b>{selectedRows.length}<em> / {rows.length}</em></b>
+            <small>{scanning ? `已统计 ${scanIndex} / ${rows.length}` : `${upToDateCount} 个已最新${failedCount ? ` · ${failedCount} 个统计失败` : ""}`}</small>
+          </div>
+          <div><span>新增消息</span><b>{totals.messages.toLocaleString()}</b><small>来自已选聊天</small></div>
+          <div><span>新增媒体</span><b>{totals.media.toLocaleString()}</b><small>{totals.missing > 0 ? `含历史缺失 ${totals.missing.toLocaleString()}` : "按计划类型统计"}</small></div>
+          <div><span>预计大小</span><b>{totals.bytes > 0 ? bytes(totals.bytes) : "—"}</b><small>仅含已知大小</small></div>
+        </div>
+
+        <div className="all-update-types" aria-label="媒体构成">
+          <span><Image size={13} /> 图片 <b>{totals.images.toLocaleString()}</b></span>
+          <span><Video size={13} /> 视频 <b>{totals.videos.toLocaleString()}</b></span>
+          <span><Music size={13} /> 音频 <b>{totals.audio.toLocaleString()}</b></span>
+          <span><FileText size={13} /> 文件 <b>{totals.files.toLocaleString()}</b></span>
+          <div className="plan-preview-select-actions">
+            <button type="button" className="btn sm ghost" disabled={scanning || starting} onClick={selectAllReady}>全选待更新</button>
+            <button type="button" className="btn sm ghost" disabled={scanning || starting} onClick={clearAll}>全不选</button>
+          </div>
+        </div>
+
+        {error && <div className="plan-inline-notice is-failed" role="alert"><AlertCircle size={15} /><span>{error}</span></div>}
+
+        <div className="all-update-table">
+          <div className="all-update-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th className="plan-preview-check" scope="col">同步</th>
+                  <th scope="col">聊天</th>
+                  <th scope="col" className="num">新增消息</th>
+                  <th scope="col" className="num">新增媒体</th>
+                  <th scope="col" className="num">历史缺失</th>
+                  <th scope="col" className="num">预计大小</th>
+                  <th scope="col">状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const canToggle = row.status !== "pending" && row.status !== "checking";
+                  const p = row.preview;
+                  const stateLabel = row.status === "pending" ? "等待统计"
+                    : row.status === "checking" ? "统计中…"
+                    : row.status === "ready" ? (row.selected ? "待同步" : "已跳过")
+                    : row.status === "up-to-date" ? "已是最新"
+                    : "统计失败";
+                  const stateTone = row.status === "ready" ? (row.selected ? "running" : "stopped")
+                    : row.status === "up-to-date" ? "done"
+                    : row.status === "failed" ? "failed"
+                    : row.status === "checking" ? "running" : "";
+                  return <tr key={row.target.peer} className={canToggle && !row.selected ? "plan-preview-row-skipped" : undefined} data-tip={row.error || undefined}>
+                    <td className="plan-preview-check">
+                      <input type="checkbox" aria-label={`同步 ${row.target.name || row.target.peer}`} checked={row.selected} disabled={!canToggle || starting} onChange={() => toggleRow(row.target.peer)} />
+                    </td>
+                    <td><b>{row.target.name || row.target.peer}</b></td>
+                    <td className="num">{p ? p.addedMessages.toLocaleString() : "—"}</td>
+                    <td className="num">{p ? p.addedMedia.toLocaleString() : "—"}</td>
+                    <td className={`num ${p?.missing ? "warn" : ""}`}>{p ? p.missing.toLocaleString() : "—"}</td>
+                    <td className="num">{p && p.bytes > 0 ? bytes(p.bytes) : "—"}</td>
+                    <td><span className={`task-state plan-status ${stateTone}`}>{row.status === "checking" ? <Loader2 size={12} className="spin" /> : <span className="plan-status-dot" />}{stateLabel}</span></td>
+                  </tr>;
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="modal-actions">
+          <button type="button" className="btn ghost" disabled={starting} onClick={close}>取消</button>
+          <button type="button" className="btn primary" disabled={scanning || starting || selectedRows.length === 0} onClick={() => void start()}>
+            {starting ? <Loader2 size={14} className="spin" /> : <Play size={14} />}
+            开始同步（{selectedRows.length} 个聊天）
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
 }

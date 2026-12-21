@@ -52,6 +52,9 @@ type Bridge struct {
 	previewProgress   OnlineExportProgress
 	previewCancel     context.CancelFunc
 	previewGeneration uint64
+	planPreviewMu     sync.Mutex
+	planPreviews      map[string]syncPlanStagedPreview
+	planPreviewCancel context.CancelFunc
 	remoteMediaSlots  chan struct{}
 	thumbFlights      sync.Map
 	remoteCacheSweeps sync.Map
