@@ -1307,7 +1307,6 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
         </button>
         <div className="actions">
           {sameLibrary && !batchTask && <TaskChatButton slug={task.slug} chatId={task.chatId} name={task.chat} libraryKey={task.libraryKey} chatType={task.chatType} />}
-          {planned && <button className="btn ghost" onClick={() => onOpenPlans(task.planId, task.planRunId)}><CalendarClock size={13} /> 查看同步计划</button>}
           {!planned && !batchTask && task.kind !== "sync-all" && running && !building && !pausing && (
             <button className="btn ghost" onClick={openConfig}>
               <SlidersHorizontal size={13} /> 下载配置
@@ -1361,6 +1360,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
               暂停
             </button>
           ))}
+          {planned && <button className="btn primary" onClick={() => onOpenPlans(task.planId, task.planRunId)}><CalendarClock size={13} /> 查看同步计划</button>}
         </div>
       </div>
 
