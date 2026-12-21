@@ -863,10 +863,62 @@ func (a *App) readWorkspaces() ([]WorkspaceMeta, error) {
 	return a.scanWorkspaces(false)
 }
 
+// WorkspaceMetadataIssue describes a damaged or unreadable workspace.json file.
+type WorkspaceMetadataIssue struct {
+	Slug  string `json:"slug"`
+	Size  int64  `json:"size"`
+	Error string `json:"error"`
+}
+
+// LibraryMetadataReport summarizes a read-only metadata integrity scan.
+type LibraryMetadataReport struct {
+	Total   int                      `json:"total"`
+	Valid   int                      `json:"valid"`
+	Missing int                      `json:"missing"`
+	Damaged []WorkspaceMetadataIssue `json:"damaged"`
+}
+
+// CheckLibraryMetadata inspects workspace.json across every chat directory
+// without modifying or deleting any file.
+func (a *App) CheckLibraryMetadata() (LibraryMetadataReport, error) {
+	var report LibraryMetadataReport
+	chatsDir := a.chatsDir()
+	entries, err := os.ReadDir(chatsDir)
+	if err != nil {
+		return report, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		report.Total++
+		_, err := a.readWorkspaceMeta(e.Name())
+		if err == nil {
+			report.Valid++
+			continue
+		}
+		if os.IsNotExist(err) {
+			report.Missing++
+			continue
+		}
+		var size int64
+		if info, statErr := os.Stat(filepath.Join(chatsDir, e.Name(), "workspace.json")); statErr == nil {
+			size = info.Size()
+		}
+		report.Damaged = append(report.Damaged, WorkspaceMetadataIssue{
+			Slug:  e.Name(),
+			Size:  size,
+			Error: err.Error(),
+		})
+	}
+	return report, nil
+}
+
 // Listing readable chats can tolerate an individual damaged workspace. A
 // persistent projection must never replace a valid list with a partial scan.
 func (a *App) scanWorkspaces(requireComplete bool) ([]WorkspaceMeta, error) {
 	var out []WorkspaceMeta
+	var damaged []WorkspaceMetadataIssue
 	entries, err := os.ReadDir(a.chatsDir())
 	if err != nil {
 		return nil, err
@@ -880,8 +932,23 @@ func (a *App) scanWorkspaces(requireComplete bool) ([]WorkspaceMeta, error) {
 			m.Slug = e.Name()
 			out = append(out, m)
 		} else if requireComplete && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("读取聊天 %s 的元数据失败，原档案库索引已保留：%w", e.Name(), err)
+			damaged = append(damaged, WorkspaceMetadataIssue{Slug: e.Name(), Error: err.Error()})
 		}
+	}
+	if len(damaged) == 1 {
+		return nil, fmt.Errorf("读取聊天 %s 的元数据失败，原档案库索引已保留：%s", damaged[0].Slug, damaged[0].Error)
+	}
+	if len(damaged) > 1 {
+		preview := make([]string, 0, min(3, len(damaged)))
+		for _, item := range damaged[:min(3, len(damaged))] {
+			preview = append(preview, item.Slug)
+		}
+		suffix := ""
+		if len(damaged) > 3 {
+			suffix = " 等"
+		}
+		return nil, fmt.Errorf("有 %d 个聊天的元数据读取失败，原档案库索引已保留：%s%s（首个错误：%s）",
+			len(damaged), strings.Join(preview, "、"), suffix, damaged[0].Error)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {

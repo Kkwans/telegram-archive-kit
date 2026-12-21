@@ -3989,6 +3989,30 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
       setBusy("");
     }
   };
+  const checkMetadata = async () => {
+    if (busy) return;
+    setBusy("check-meta");
+    try {
+      const report = await call<{
+        total: number;
+        valid: number;
+        missing: number;
+        damaged?: Array<{ slug: string; size: number; error: string }>;
+      }>("checkLibraryMetadata", { libraryKey: ctx.boot?.libraryKey });
+      const damaged = report.damaged ?? [];
+      if (damaged.length === 0) {
+        toast(`元数据检查通过：${report.valid}/${report.total} 个正常${report.missing ? `，${report.missing} 个缺少元数据` : ""}`);
+      } else {
+        const preview = damaged.slice(0, 3).map((d) => `${d.slug}（${d.size}B）`).join("、");
+        const suffix = damaged.length > 3 ? " 等" : "";
+        toast(`发现 ${damaged.length} 个损坏的 workspace.json：${preview}${suffix}`, true);
+      }
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setBusy("");
+    }
+  };
   const verifySelected = async () => {
     if (selectedChats.length === 0) return;
     setBusy("bulk");
@@ -4316,6 +4340,9 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
         <div className="panel-head">
           <h3>聊天管理</h3>
           <div className="panel-head-actions">
+            <button className="btn sm ghost" disabled={!boot?.libraryRoot || remoteOffline || !!busy} onClick={() => void checkMetadata()} data-tip="只读扫描全部聊天的 workspace.json 是否损坏或为空">
+              <ShieldCheck size={13} /> 检查元数据
+            </button>
             <button className="btn sm ghost" onClick={ctx.openChatOrganizer}>
               <FolderTree size={13} /> 整理分组
             </button>

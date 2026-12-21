@@ -362,6 +362,25 @@ func (f *Facade) ListChats() []ChatDTO {
 	return result.Chats
 }
 
+// CheckLibraryMetadata performs a read-only workspace.json integrity scan for
+// the currently selected library.
+func (f *Facade) CheckLibraryMetadata() (LibraryMetadataReport, error) {
+	if f.ManagedRemoteUnavailable() {
+		f.TryResumeRemoteLibrary()
+	}
+	if f.ManagedRemoteUnavailable() {
+		return LibraryMetadataReport{}, errors.New("远程档案库等待重连")
+	}
+	f.mu.Lock()
+	root := f.a.Settings.LibraryRoot
+	f.mu.Unlock()
+	if root == "" {
+		return LibraryMetadataReport{}, errors.New("请先打开一个档案库")
+	}
+	a := &App{Settings: Settings{LibraryRoot: root}}
+	return a.CheckLibraryMetadata()
+}
+
 // LibraryChats refreshes workspace metadata independently of fast task polling.
 func (f *Facade) LibraryChats() (LibraryChatsDTO, error) {
 	if f.ManagedRemoteUnavailable() {

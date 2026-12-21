@@ -245,3 +245,39 @@ func TestWorkspaceBuildRejectsConflictingSource(t *testing.T) {
 		t.Fatal("overwrote the existing viewer")
 	}
 }
+
+func TestWorkspaceMetadataReportAndAggregatedError(t *testing.T) {
+	a := integrityApp(t)
+	writeTestWorkspace(t, a.Settings.LibraryRoot, "chat_ok", "OK")
+	integrityFile(t, a.workspaceMetaPath("chat_zero"), "")
+	integrityFile(t, a.workspaceMetaPath("chat_bad"), "{broken")
+
+	report, err := a.CheckLibraryMetadata()
+	if err != nil {
+		t.Fatalf("CheckLibraryMetadata failed: %v", err)
+	}
+	if report.Total != 3 || report.Valid != 1 || len(report.Damaged) != 2 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if _, err := a.scanWorkspaces(true); err == nil {
+		t.Fatal("expected scanWorkspaces(true) to fail when damaged files exist")
+	} else if got := err.Error(); !containsAll(got, "2 个聊天", "chat_bad", "chat_zero") {
+		t.Fatalf("expected aggregated metadata error, got %q", got)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
