@@ -11,7 +11,7 @@
 .scroll > .task-center-workspace:has(.plan-editor),
 .task-center-workspace > .task-center-content:has(.plan-editor) { flex: 1 1 0; min-height: 0; }
 
-#task-plans .plan-list { --plan-columns: minmax(190px, 1fr) 90px 146px 158px 156px; overflow: visible; }
+#task-plans .plan-list { --plan-columns: minmax(190px, 1fr) 90px 146px 158px 168px; overflow: visible; }
 #task-plans :is(.plan-list-heading, .plan-row) { display: grid; grid-template-columns: var(--plan-columns); align-items: center; gap: 14px; padding: 12px 16px; }
 #task-plans .plan-list-heading {
   padding-block: 10px;
@@ -32,7 +32,7 @@
 #task-plans .plan-row-time > b { font-size: 12px; font-weight: 550; white-space: nowrap; }
 #task-plans .plan-row-time > .plan-time-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #task-plans .plan-row-time > .plan-last-result { font-size: 11px; white-space: nowrap; }
-#task-plans .plan-row > .plan-row-actions { display: grid; grid-template-columns: 80px 60px; align-items: center; gap: 5px; justify-self: center; }
+#task-plans .plan-row > .plan-row-actions { display: grid; grid-template-columns: minmax(84px, auto) 64px; align-items: center; gap: 5px; justify-self: center; }
 #task-plans .plan-row > .plan-row-actions > .btn { justify-content: center; height: 32px; padding-inline: 6px; white-space: nowrap; }
 #task-plans .plan-row > .plan-status { justify-self: center; }
 #task-plans .plan-toolbar { padding-block: 2px 4px; }
@@ -139,22 +139,43 @@
 .plan-speed-card.average > span { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .plan-speed-card.average > b { font-size: 22px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .plan-speed-card.average > small { color: var(--faint); font-size: 10.5px; line-height: 1.5; }
-.plan-results-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 3px; }
+.plan-results-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 3px; }
 .plan-results-heading-left { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .plan-results-heading h4 { margin: 0; font-size: 14px; font-weight: 680; }
 .plan-results-heading span { font-size: 12px; color: var(--muted); }
-.plan-locate-btn { height: 26px; padding: 0 9px; font-size: 11.5px; gap: 5px; }
+.plan-locate-btn { height: 26px; padding: 0 9px; font-size: 11.5px; gap: 5px; flex: none; }
 .plan-results-heading + .plan-targets { margin-top: -4px; }
+.plan-active-banner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 7%, var(--surface)); font-size: 12px; color: var(--text); }
+.plan-active-banner > svg { flex: none; color: var(--accent); }
+.plan-active-banner > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
 #task-plans .plan-targets tr.plan-target-locate {
   background: color-mix(in srgb, var(--accent) 16%, var(--surface));
   outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
   outline-offset: -2px;
   transition: background-color 180ms ease;
 }
-.plan-preview-check { width: 36px; text-align: center; }
-.plan-preview-check input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; accent-color: var(--accent); }
-.plan-preview-row-skipped { opacity: .62; }
-.plan-preview-select-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+/* Portal-scoped styles for PlanPreviewDialog (rendered outside #task-plans). */
+.plan-preview-modal .plan-preview-check { width: 42px; text-align: center; }
+.plan-preview-modal .plan-preview-check input[type="checkbox"] { width: 15px; height: 15px; cursor: pointer; accent-color: var(--accent); vertical-align: middle; }
+.plan-preview-modal .plan-preview-row-skipped { opacity: .62; }
+.plan-preview-modal .plan-preview-select-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.plan-preview-modal .plan-preview-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plan-preview-modal .plan-preview-toolbar .task-search { flex: 1 1 200px; min-width: 160px; max-width: 320px; height: 30px; }
+.plan-preview-modal .plan-preview-table { width: 100%; min-width: 680px; table-layout: fixed; border-collapse: collapse; }
+.plan-preview-modal .plan-preview-table th { position: sticky; top: 0; z-index: 1; background: var(--surface-2); font-weight: 600; white-space: nowrap; }
+.plan-preview-modal .plan-preview-table :is(th, td) { padding: 8px 8px; font-size: 12px; vertical-align: middle; }
+.plan-preview-modal .plan-preview-table td.plan-preview-chat-cell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-preview-modal .plan-preview-table td.warn { color: var(--danger); font-weight: 600; }
+.plan-preview-modal .plan-preview-table td.num, .plan-preview-modal .plan-preview-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.plan-preview-modal .plan-preview-table .plan-preview-col-check { width: 42px; }
+.plan-preview-modal .plan-preview-table .plan-preview-col-chat { width: auto; }
+.plan-preview-modal .plan-preview-table .plan-preview-col-num { width: 82px; }
+.plan-preview-modal .plan-preview-table .plan-preview-col-size { width: 92px; }
+.plan-preview-modal .plan-preview-table .plan-preview-col-status { width: 108px; }
+.plan-preview-modal .plan-inline-notice { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; background: var(--surface-2); }
+.plan-preview-modal .plan-inline-notice.is-failed { background: color-mix(in srgb, var(--danger) 8%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 28%, var(--line)); color: var(--danger); }
+.plan-preview-modal .plan-inline-notice.is-warn { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 26%, var(--line)); color: var(--text); }
+.plan-preview-modal .plan-preview-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) {
   #task-plans .plan-targets tr.plan-target-locate { transition: none; }
 }
@@ -162,14 +183,14 @@
 #task-plans .plan-run-notice { background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 20%, var(--line)); }
 #task-plans .plan-targets { border-radius: 8px; overflow-x: auto; }
 #task-plans .plan-targets table { width: 100%; min-width: 760px; table-layout: fixed; }
-.plan-target-chat-col { width: 15%; }
-.plan-target-status-col { width: 11%; }
-.plan-target-action-col { width: 82px; }
-.plan-target-time-col { width: 14%; }
-.plan-target-count-col { width: 8%; }
-.plan-target-media-col { width: 19%; }
-.plan-target-size-col { width: 10%; }
-.plan-target-duration-col { width: 9%; }
+.plan-target-chat-col { width: auto; }
+.plan-target-status-col { width: 88px; }
+.plan-target-action-col { width: 72px; }
+.plan-target-time-col { width: 112px; }
+.plan-target-count-col { width: 64px; }
+.plan-target-media-col { width: 132px; }
+.plan-target-size-col { width: 74px; }
+.plan-target-duration-col { width: 68px; }
 .plan-target-action-cell { text-align: center; }
 .plan-skip-btn { height: 24px; padding: 0 8px; font-size: 11px; gap: 4px; }
 #task-plans .plan-targets :is(th, td) { padding: 8px 6px; font-size: 11.5px; }
@@ -355,7 +376,7 @@ dialog.task-info-modal[open] { display: flex; flex-direction: column; gap: 12px;
 .task-info-modal .task-info-detail { overflow-wrap: anywhere; line-height: 1.6; }
 
 @container (max-width: 1010px) {
-  #task-plans .plan-list { --plan-columns: minmax(158px,1fr) 76px 123px 140px 146px; }
+  #task-plans .plan-list { --plan-columns: minmax(158px,1fr) 76px 123px 140px 158px; }
   #task-plans :is(.plan-row, .plan-list-heading) { gap: 10px; padding-inline: 12px; }
   #task-plans .plan-editor { --editor-pad: 13px; }
   #task-records .task-toolbar .tabs-pill { flex-basis: 100%; width: fit-content; max-width: fit-content; }
