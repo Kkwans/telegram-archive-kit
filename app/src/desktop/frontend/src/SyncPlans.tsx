@@ -1,7 +1,7 @@
 import { TaskChatButton, TaskChatContext } from "./TaskChatButton";
 import { useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, Crosshair, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowUpRight, CalendarCheck, CalendarClock, Check, CheckCircle2, ChevronLeft, ChevronRight, Clock, Copy, Crosshair, Database, Ellipsis, FileText, Image, ListChecks, Loader2, Megaphone, MessageCircle, Music, Pause, Pencil, Play, Plus, RefreshCw, Search, SkipForward, Square, Trash2, UsersRound, Video, X } from "lucide-react";
 import { openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { bytes, dateTime, duration, rate, rateParts } from "./format";
@@ -558,12 +558,18 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
   useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
 
   const flashTargetRow = useCallback((peer: string) => {
-    const selectorPeer = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(peer) : peer.replace(/"/g, '\\"');
-    const row = document.querySelector<HTMLTableRowElement>(`#task-plans .plan-targets tr[data-peer="${selectorPeer}"]`);
-    if (!row) return false;
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    const scrollToPeer = () => {
+      const selectorPeer = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(peer) : peer.replace(/"/g, '\\"');
+      const row = document.querySelector<HTMLTableRowElement>(`#task-plans .plan-targets tr[data-peer="${selectorPeer}"]`);
+      if (row) row.scrollIntoView({ behavior: "smooth", block: "center" });
+      return Boolean(row);
+    };
+    const found = scrollToPeer();
     setHighlightedPeer("");
-    requestAnimationFrame(() => setHighlightedPeer(peer));
+    requestAnimationFrame(() => {
+      setHighlightedPeer(peer);
+      if (!found) requestAnimationFrame(scrollToPeer);
+    });
     window.clearTimeout(highlightTimer.current);
     highlightTimer.current = window.setTimeout(() => setHighlightedPeer(""), 2000);
     return true;
@@ -687,20 +693,14 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
             <div className="plan-speed-card average"><span>平均速度</span><b>{rate(avgSpeed)}</b><small>累计 {bytes(downloadedBytes)} · 活跃 {duration(activeElapsedMs)}</small></div>
           </div>}
         </>}
-        {targets.length ? <>
-          <div className="plan-results-heading">
-            <div className="plan-results-heading-left"><h4>聊天结果</h4><span>{targets.length.toLocaleString()} 个聊天</span></div>
-            {activeTarget && (
-              <button type="button" className="btn sm ghost plan-locate-btn" onClick={locateCurrentTarget} data-tip={`滚动并高亮「${activeTarget.name || activeTarget.peer}」`}>
-                <Crosshair size={13} /> 定位当前任务
-              </button>
-            )}
-          </div>
-          <TargetTable
+        {targets.length ? (
+          <TargetSection
             targets={targets}
             tasks={taskById}
             maxRetries={plan.maxRetries ?? 3}
             highlightedPeer={highlightedPeer}
+            activeTarget={activeTarget}
+            onLocateActive={locateCurrentTarget}
             isRetryRun={run.trigger === "retry"}
             runStartedAt={run.startedAt}
             canSkipRun={Boolean(run && run.id === plan.activeRunId && run.state !== "stopping" && run.state !== "stopped" && run.state !== "succeeded" && run.state !== "failed" && run.state !== "partial")}
@@ -708,7 +708,7 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
             onSkipTarget={onSkipTarget}
             onOpenTask={(id) => { selectRun(run.id); onOpenTask(id); }}
           />
-        </> : <p className="plan-run-empty muted">本轮还没有逐聊天结果。</p>}
+        ) : <p className="plan-run-empty muted">本轮还没有逐聊天结果。</p>}
       </section> : <div className="panel plan-run-empty task-empty"><p>没有失败或部分完成的运行记录</p><button type="button" className="btn sm" onClick={() => filterRuns(false)}>查看全部结果</button></div>}
     </div> : <>
       <div className="panel task-empty"><p>计划尚未运行</p><span>运行后可在这里查看逐聊天结果与任务详情。</span></div>
@@ -721,11 +721,23 @@ function isSkippableTargetState(state?: PlanState): boolean {
   return state === "queued" || state === "running" || state === "retrying" || state === "blocked" || state === "paused";
 }
 
-function TargetTable({
+type TargetViewFilter = "current" | "done" | "skipped" | "all";
+
+function isInheritedDoneTarget(t: Target, isRetryRun: boolean, runStartMs: number): boolean {
+  if (!isRetryRun || t.state !== "succeeded") return false;
+  if (!runStartMs || Number.isNaN(runStartMs)) return true;
+  if (!t.lastSuccessAt) return false;
+  const doneMs = Date.parse(t.lastSuccessAt);
+  return !Number.isNaN(doneMs) && doneMs < runStartMs;
+}
+
+function TargetSection({
   targets,
   tasks,
   maxRetries = 3,
   highlightedPeer = "",
+  activeTarget,
+  onLocateActive,
   isRetryRun = false,
   runStartedAt,
   canSkipRun = false,
@@ -737,6 +749,8 @@ function TargetTable({
   tasks: Map<string, TaskInfo>;
   maxRetries?: number;
   highlightedPeer?: string;
+  activeTarget?: Target;
+  onLocateActive?: () => void;
   isRetryRun?: boolean;
   runStartedAt?: string;
   canSkipRun?: boolean;
@@ -744,23 +758,135 @@ function TargetTable({
   onSkipTarget?: (target: Target) => void;
   onOpenTask: (id: string) => void;
 }) {
-  const [showSkipped, setShowSkipped] = useState(false);
-  const [showInheritedDone, setShowInheritedDone] = useState(false);
   const runStartMs = runStartedAt ? Date.parse(runStartedAt) : 0;
-  const isInheritedDone = (t: Target) => {
-    if (!isRetryRun || t.state !== "succeeded") return false;
-    if (!runStartMs || Number.isNaN(runStartMs)) return true;
-    if (!t.lastSuccessAt) return false;
-    const doneMs = Date.parse(t.lastSuccessAt);
-    return !Number.isNaN(doneMs) && doneMs < runStartMs;
-  };
-  const inheritedDoneTargets = targets.filter(isInheritedDone);
+  const inheritedDoneTargets = targets.filter((t) => isInheritedDoneTarget(t, isRetryRun, runStartMs));
   const skippedTargets = targets.filter((t) => t.state === "skipped");
-  const activeTargets = targets.filter((t) => t.state !== "skipped" && !isInheritedDone(t));
-  const locatedInSkipped = Boolean(highlightedPeer && skippedTargets.some((t) => t.peer === highlightedPeer));
-  const locatedInDone = Boolean(highlightedPeer && inheritedDoneTargets.some((t) => t.peer === highlightedPeer));
-  const skippedOpen = showSkipped || locatedInSkipped;
-  const doneOpen = showInheritedDone || locatedInDone;
+  const currentTargets = targets.filter((t) => t.state !== "skipped" && !isInheritedDoneTarget(t, isRetryRun, runStartMs));
+  const hasGroups = inheritedDoneTargets.length > 0 || skippedTargets.length > 0;
+  const [view, setView] = useState<TargetViewFilter>("current");
+
+  // Auto-switch away from empty/hidden view when locate points into another bucket or bucket disappears.
+  const effectiveView: TargetViewFilter = !hasGroups
+    ? "all"
+    : view === "done" && inheritedDoneTargets.length === 0
+      ? "current"
+      : view === "skipped" && skippedTargets.length === 0
+        ? "current"
+        : view;
+
+  const locateBucketOf = (peer: string): TargetViewFilter | null =>
+    currentTargets.some((t) => t.peer === peer)
+      ? "current"
+      : inheritedDoneTargets.some((t) => t.peer === peer)
+        ? "done"
+        : skippedTargets.some((t) => t.peer === peer)
+          ? "skipped"
+          : null;
+
+  const locatedBucket = highlightedPeer ? locateBucketOf(highlightedPeer) : null;
+  const activeView: TargetViewFilter = locatedBucket && effectiveView !== "all" && effectiveView !== locatedBucket
+    ? locatedBucket
+    : effectiveView;
+
+  const handleLocate = () => {
+    if (activeTarget) {
+      const bucket = locateBucketOf(activeTarget.peer);
+      if (bucket && view !== "all" && view !== bucket) setView(bucket);
+    }
+    onLocateActive?.();
+  };
+
+  useEffect(() => {
+    if (!highlightedPeer) return;
+    const selectorPeer = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(highlightedPeer) : highlightedPeer.replace(/"/g, '\\"');
+    const row = document.querySelector<HTMLTableRowElement>(`#task-plans .plan-targets tr[data-peer="${selectorPeer}"]`);
+    row?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [highlightedPeer, activeView]);
+
+  const visibleTargets = activeView === "current"
+    ? currentTargets
+    : activeView === "done"
+      ? inheritedDoneTargets
+      : activeView === "skipped"
+        ? skippedTargets
+        : targets;
+
+  const summaryText = hasGroups && activeView === "current"
+    ? `${currentTargets.length.toLocaleString()} / ${targets.length.toLocaleString()} 个聊天`
+    : `${visibleTargets.length.toLocaleString()} 个聊天`;
+
+  return <>
+    <div className="plan-results-heading">
+      <div className="plan-results-heading-left">
+        <h4>聊天结果</h4>
+        <span>{summaryText}</span>
+      </div>
+      <div className="plan-results-heading-right">
+        {hasGroups && (
+          <div className="plan-target-filter" role="tablist" aria-label="筛选聊天结果">
+            <button type="button" role="tab" aria-selected={activeView === "current"} onClick={() => setView("current")}>
+              本轮 <span>{currentTargets.length}</span>
+            </button>
+            {inheritedDoneTargets.length > 0 && (
+              <button type="button" role="tab" aria-selected={activeView === "done"} onClick={() => setView("done")}>
+                已完成 <span>{inheritedDoneTargets.length}</span>
+              </button>
+            )}
+            {skippedTargets.length > 0 && (
+              <button type="button" role="tab" aria-selected={activeView === "skipped"} onClick={() => setView("skipped")}>
+                已跳过 <span>{skippedTargets.length}</span>
+              </button>
+            )}
+            <button type="button" role="tab" aria-selected={activeView === "all"} onClick={() => setView("all")}>
+              全部 <span>{targets.length}</span>
+            </button>
+          </div>
+        )}
+        {activeTarget && onLocateActive && (
+          <button type="button" className="btn sm ghost plan-locate-btn" onClick={handleLocate} data-tip={`滚动并高亮「${activeTarget.name || activeTarget.peer}」`}>
+            <Crosshair size={13} /> 定位当前任务
+          </button>
+        )}
+      </div>
+    </div>
+    {visibleTargets.length > 0 ? (
+      <TargetTable
+        targets={visibleTargets}
+        tasks={tasks}
+        maxRetries={maxRetries}
+        highlightedPeer={highlightedPeer}
+        canSkipRun={canSkipRun}
+        busy={busy}
+        onSkipTarget={onSkipTarget}
+        onOpenTask={onOpenTask}
+      />
+    ) : (
+      <div className="plan-targets-empty muted">
+        本轮没有待处理聊天{inheritedDoneTargets.length > 0 || skippedTargets.length > 0 ? "，可切换上方标签查看其他记录。" : "。"}
+      </div>
+    )}
+  </>;
+}
+
+function TargetTable({
+  targets,
+  tasks,
+  maxRetries = 3,
+  highlightedPeer = "",
+  canSkipRun = false,
+  busy = false,
+  onSkipTarget,
+  onOpenTask,
+}: {
+  targets: Target[];
+  tasks: Map<string, TaskInfo>;
+  maxRetries?: number;
+  highlightedPeer?: string;
+  canSkipRun?: boolean;
+  busy?: boolean;
+  onSkipTarget?: (target: Target) => void;
+  onOpenTask: (id: string) => void;
+}) {
   if (!targets.length) return null;
   const showActions = canSkipRun && Boolean(onSkipTarget);
   const renderRow = (target: Target) => {
@@ -851,46 +977,10 @@ function TargetTable({
       )}
     </tr>;
   };
-  const colSpan = showActions ? 9 : 8;
   return <div className="plan-targets" tabIndex={0} aria-label="逐聊天归档结果"><table className="table">
-    <colgroup>
-      <col className="plan-target-chat-col" />
-      <col className="plan-target-count-col" />
-      <col className="plan-target-media-col" />
-      <col className="plan-target-size-col" />
-      <col className="plan-target-count-col" />
-      <col className="plan-target-duration-col" />
-      <col className="plan-target-time-col" />
-      <col className="plan-target-status-col" />
-      {showActions && <col className="plan-target-action-col" />}
-    </colgroup>
     <thead><tr><th scope="col">聊天</th><th scope="col" className="num">新增媒体</th><th scope="col">媒体构成</th><th scope="col" className="num">计划大小</th><th scope="col" className="num">缺失</th><th scope="col" className="num">耗时</th><th scope="col">完成时间</th><th scope="col">状态</th>{showActions && <th scope="col">操作</th>}</tr></thead>
     <tbody>
-      {activeTargets.map(renderRow)}
-      {inheritedDoneTargets.length > 0 && (
-        <tr className="plan-skipped-toggle-row">
-          <td colSpan={colSpan}>
-            <button type="button" className="plan-skipped-toggle" aria-expanded={doneOpen} onClick={() => setShowInheritedDone((v) => !v)}>
-              {doneOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <span>上一轮已完成的聊天</span>
-              <b>{inheritedDoneTargets.length}</b>
-            </button>
-          </td>
-        </tr>
-      )}
-      {doneOpen && inheritedDoneTargets.map(renderRow)}
-      {skippedTargets.length > 0 && (
-        <tr className="plan-skipped-toggle-row">
-          <td colSpan={colSpan}>
-            <button type="button" className="plan-skipped-toggle" aria-expanded={skippedOpen} onClick={() => setShowSkipped((v) => !v)}>
-              {skippedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <span>已跳过的聊天</span>
-              <b>{skippedTargets.length}</b>
-            </button>
-          </td>
-        </tr>
-      )}
-      {skippedOpen && skippedTargets.map(renderRow)}
+      {targets.map(renderRow)}
     </tbody>
   </table></div>;
 }
