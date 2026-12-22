@@ -701,6 +701,8 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
             tasks={taskById}
             maxRetries={plan.maxRetries ?? 3}
             highlightedPeer={highlightedPeer}
+            isRetryRun={run.trigger === "retry"}
+            runStartedAt={run.startedAt}
             canSkipRun={Boolean(run && run.id === plan.activeRunId && run.state !== "stopping" && run.state !== "stopped" && run.state !== "succeeded" && run.state !== "failed" && run.state !== "partial")}
             busy={busy}
             onSkipTarget={onSkipTarget}
@@ -724,6 +726,8 @@ function TargetTable({
   tasks,
   maxRetries = 3,
   highlightedPeer = "",
+  isRetryRun = false,
+  runStartedAt,
   canSkipRun = false,
   busy = false,
   onSkipTarget,
@@ -733,16 +737,30 @@ function TargetTable({
   tasks: Map<string, TaskInfo>;
   maxRetries?: number;
   highlightedPeer?: string;
+  isRetryRun?: boolean;
+  runStartedAt?: string;
   canSkipRun?: boolean;
   busy?: boolean;
   onSkipTarget?: (target: Target) => void;
   onOpenTask: (id: string) => void;
 }) {
   const [showSkipped, setShowSkipped] = useState(false);
-  const activeTargets = targets.filter((t) => t.state !== "skipped");
+  const [showInheritedDone, setShowInheritedDone] = useState(false);
+  const runStartMs = runStartedAt ? Date.parse(runStartedAt) : 0;
+  const isInheritedDone = (t: Target) => {
+    if (!isRetryRun || t.state !== "succeeded") return false;
+    if (!runStartMs || Number.isNaN(runStartMs)) return true;
+    if (!t.lastSuccessAt) return false;
+    const doneMs = Date.parse(t.lastSuccessAt);
+    return !Number.isNaN(doneMs) && doneMs < runStartMs;
+  };
+  const inheritedDoneTargets = targets.filter(isInheritedDone);
   const skippedTargets = targets.filter((t) => t.state === "skipped");
+  const activeTargets = targets.filter((t) => t.state !== "skipped" && !isInheritedDone(t));
   const locatedInSkipped = Boolean(highlightedPeer && skippedTargets.some((t) => t.peer === highlightedPeer));
+  const locatedInDone = Boolean(highlightedPeer && inheritedDoneTargets.some((t) => t.peer === highlightedPeer));
   const skippedOpen = showSkipped || locatedInSkipped;
+  const doneOpen = showInheritedDone || locatedInDone;
   if (!targets.length) return null;
   const showActions = canSkipRun && Boolean(onSkipTarget);
   const renderRow = (target: Target) => {
@@ -849,6 +867,18 @@ function TargetTable({
     <thead><tr><th scope="col">聊天</th><th scope="col" className="num">新增媒体</th><th scope="col">媒体构成</th><th scope="col" className="num">计划大小</th><th scope="col" className="num">缺失</th><th scope="col" className="num">耗时</th><th scope="col">完成时间</th><th scope="col">状态</th>{showActions && <th scope="col">操作</th>}</tr></thead>
     <tbody>
       {activeTargets.map(renderRow)}
+      {inheritedDoneTargets.length > 0 && (
+        <tr className="plan-skipped-toggle-row">
+          <td colSpan={colSpan}>
+            <button type="button" className="plan-skipped-toggle" aria-expanded={doneOpen} onClick={() => setShowInheritedDone((v) => !v)}>
+              {doneOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <span>上一轮已完成的聊天</span>
+              <b>{inheritedDoneTargets.length}</b>
+            </button>
+          </td>
+        </tr>
+      )}
+      {doneOpen && inheritedDoneTargets.map(renderRow)}
       {skippedTargets.length > 0 && (
         <tr className="plan-skipped-toggle-row">
           <td colSpan={colSpan}>
