@@ -192,7 +192,6 @@
   #task-plans .plan-targets tr.plan-target-locate > td { animation: none; background-color: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 }
 #task-plans .plan-inline-notice { padding: 8px 10px; gap: 8px; font-size: 12px; }
-#task-plans .plan-run-notice { background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border-color: color-mix(in srgb, var(--warn) 20%, var(--line)); }
 #task-plans .plan-targets { border-radius: 8px; overflow-x: auto; max-width: 100%; }
 #task-plans .plan-targets table { width: 100%; min-width: 0; table-layout: auto; border-collapse: collapse; }
 .plan-target-action-cell { text-align: center; }

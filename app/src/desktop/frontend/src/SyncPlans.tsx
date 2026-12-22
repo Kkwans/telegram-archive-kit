@@ -631,7 +631,7 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
         </div>
       </dl>
     </header>
-    {currentReason && <div className="plan-inline-notice plan-run-notice" role="status">
+    {currentReason && <div className="plan-inline-notice plan-run-notice is-warn" role="status">
       <AlertCircle size={16} /><span>{plan.message || REASONS[currentReason]}</span>
       {currentRecovery && <button id="sync-plan-recovery" type="button" className="btn sm ghost" onClick={() => { if (run) selectRun(run.id); currentRecovery.open(); }}>{currentRecovery.label} <ArrowUpRight size={13} /></button>}
     </div>}
@@ -666,10 +666,12 @@ function PlanDetails({ plan, runs, tasks, location, busy, canPreview, onPreview,
         <header><div><h3>本轮运行结果</h3><p><time>{runDate(run)}</time> · {runTrigger(run)}{elapsed > 0 && ` · 耗时 ${duration(elapsed).replace(/h/g, " 小时").replace(/m/g, " 分").replace(/s/g, " 秒")}`}</p></div>
           <Status state={run.state} label={run.state === "failed" && failedCount ? `${failedCount} 个聊天失败` : run.state === "partial" && partialCount ? `${partialCount} 个聊天部分完成` : undefined} />
         </header>
-        {(message || run.retryAt) && <div className={`plan-inline-notice plan-run-notice${run.state === "failed" ? " is-failed" : run.state === "retrying" || run.state === "partial" ? " is-warn" : ""}`} role="status">
-          <AlertCircle size={16} /><span>{message}{run.retryAt && ` 下次重试 ${when(run.retryAt, "待排程")}。`}</span>
-          {recovery && <button id="sync-plan-recovery" type="button" className="btn sm ghost" onClick={() => { selectRun(run.id); recovery.open(); }}>{recovery.label} <ArrowUpRight size={13} /></button>}
-        </div>}
+        {(recovery || run.retryAt || (message && (run.state === "failed" || run.state === "blocked" || run.state === "retrying"))) && (
+          <div className={`plan-inline-notice plan-run-notice${run.state === "failed" ? " is-failed" : run.state === "blocked" || run.state === "retrying" || run.state === "partial" ? " is-warn" : ""}`} role="status">
+            <AlertCircle size={16} /><span>{message}{run.retryAt && ` 下次重试 ${when(run.retryAt, "待排程")}。`}</span>
+            {recovery && <button id="sync-plan-recovery" type="button" className="btn sm ghost" onClick={() => { selectRun(run.id); recovery.open(); }}>{recovery.label} <ArrowUpRight size={13} /></button>}
+          </div>
+        )}
         {!!targets.length && <>
           <dl className="plan-run-totals four" aria-label="本轮汇总">
             {([{ field: "addedMessages", label: "新增消息", unit: "条" }, { field: "addedMedia", label: "新增媒体", unit: "个" }] as const).map(({ field, label, unit }) => {
