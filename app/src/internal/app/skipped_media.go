@@ -9,12 +9,26 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"telegramarchivekit/internal/platform"
 )
 
 const skippedMediaFileName = "skipped-media.json"
+
+var skippedMediaMu sync.Mutex
+
+// skippedMediaApp snapshots App settings under f.mu so skip/restore calls
+// preserve ExpectedLibraryID without racing concurrent settings changes.
+func (f *Facade) skippedMediaApp() (*App, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.a == nil || f.a.Settings.LibraryRoot == "" {
+		return nil, errors.New("当前尚未选择档案库")
+	}
+	return appAtLibrary(f.a, f.a.Settings.LibraryRoot), nil
+}
 
 // SkippedMediaEntry records one message's media permanently ignored by the user.
 type SkippedMediaEntry struct {
@@ -202,14 +216,14 @@ func (f *Facade) SkipMediaItems(slug string, entries []SkippedMediaEntry, taskID
 	if f.ManagedRemoteUnavailable() {
 		return PendingMediaReport{}, errors.New("远程档案库等待重连")
 	}
-	root := f.libraryRoot()
-	if root == "" {
-		return PendingMediaReport{}, errors.New("当前尚未选择档案库")
-	}
-	if _, err := checkedWorkspaceDir(root, slug); err != nil {
+	a, err := f.skippedMediaApp()
+	if err != nil {
 		return PendingMediaReport{}, err
 	}
-	a := appAtLibrary(f.a, root)
+	if _, err := checkedWorkspaceDir(a.Settings.LibraryRoot, slug); err != nil {
+		return PendingMediaReport{}, err
+	}
+	skippedMediaMu.Lock()
 	current := a.readSkippedMedia(slug)
 	byID := make(map[string]SkippedMediaEntry, len(current)+len(entries))
 	for _, item := range current {
@@ -231,8 +245,10 @@ func (f *Facade) SkipMediaItems(slug string, entries []SkippedMediaEntry, taskID
 	for _, item := range byID {
 		merged = append(merged, item)
 	}
-	if err := a.writeSkippedMedia(slug, merged); err != nil {
-		return PendingMediaReport{}, err
+	writeErr := a.writeSkippedMedia(slug, merged)
+	skippedMediaMu.Unlock()
+	if writeErr != nil {
+		return PendingMediaReport{}, writeErr
 	}
 	return f.PendingMediaList(slug, taskID)
 }
@@ -245,26 +261,28 @@ func (f *Facade) RestoreSkippedMedia(slug string, ids []string, taskID string) (
 	if f.ManagedRemoteUnavailable() {
 		return PendingMediaReport{}, errors.New("远程档案库等待重连")
 	}
-	root := f.libraryRoot()
-	if root == "" {
-		return PendingMediaReport{}, errors.New("当前尚未选择档案库")
-	}
-	if _, err := checkedWorkspaceDir(root, slug); err != nil {
+	a, err := f.skippedMediaApp()
+	if err != nil {
 		return PendingMediaReport{}, err
 	}
-	a := appAtLibrary(f.a, root)
+	if _, err := checkedWorkspaceDir(a.Settings.LibraryRoot, slug); err != nil {
+		return PendingMediaReport{}, err
+	}
 	remove := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if trimmed := strings.TrimSpace(id); trimmed != "" {
 			remove[trimmed] = true
 		}
 	}
+	skippedMediaMu.Lock()
 	current := a.readSkippedMedia(slug)
 	kept := slices.DeleteFunc(current, func(item SkippedMediaEntry) bool {
 		return remove[item.ID]
 	})
-	if err := a.writeSkippedMedia(slug, kept); err != nil {
-		return PendingMediaReport{}, err
+	writeErr := a.writeSkippedMedia(slug, kept)
+	skippedMediaMu.Unlock()
+	if writeErr != nil {
+		return PendingMediaReport{}, writeErr
 	}
 	return f.PendingMediaList(slug, taskID)
 }

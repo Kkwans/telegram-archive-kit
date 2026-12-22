@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync"
 	"testing"
 )
 
@@ -63,5 +65,47 @@ func TestSkippedMediaFiltersPlannedAndRestores(t *testing.T) {
 	}
 	if len(report.Pending) != 2 || len(report.Skipped) != 0 {
 		t.Fatalf("expected 2 pending and 0 skipped after restore, got %+v", report)
+	}
+}
+
+func TestSkippedMediaConcurrentSkipsDoNotLoseEntries(t *testing.T) {
+	a := integrityApp(t)
+	slug := "chat_skip_concurrent"
+	if err := os.MkdirAll(a.workspaceDir(slug), 0755); err != nil {
+		t.Fatal(err)
+	}
+	integrityFile(t, a.workspaceMetaPath(slug), `{"slug":"chat_skip_concurrent","chat":{"id":"100","name":"Concurrent Skip"}}`)
+	integrityFile(t, a.sourcePath(slug), `{"id":100,"messages":[
+		{"id":1,"media_type":"photo","photo":"1.jpg","file_size":10},
+		{"id":2,"media_type":"photo","photo":"2.jpg","file_size":10},
+		{"id":3,"media_type":"photo","photo":"3.jpg","file_size":10},
+		{"id":4,"media_type":"photo","photo":"4.jpg","file_size":10},
+		{"id":5,"media_type":"photo","photo":"5.jpg","file_size":10},
+		{"id":6,"media_type":"photo","photo":"6.jpg","file_size":10}
+	]}`)
+
+	f := &Facade{a: a}
+	const count = 6
+	errs := make(chan error, count)
+	var wg sync.WaitGroup
+	for i := 1; i <= count; i++ {
+		id := strconv.Itoa(i)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.SkipMediaItems(slug, []SkippedMediaEntry{{ID: id, Name: id + ".jpg", Kind: "image", Size: 10}}, "")
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent SkipMediaItems failed: %v", err)
+		}
+	}
+	saved := a.readSkippedMedia(slug)
+	if len(saved) != count {
+		t.Fatalf("expected all %d skipped entries preserved, got %d: %+v", count, len(saved), saved)
 	}
 }

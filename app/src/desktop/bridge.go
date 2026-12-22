@@ -1183,7 +1183,7 @@ func archiveMutation(method string) bool {
 	case "startImportJSON", "startImportOfficial", "startImportOfficialBatch", "startExportChat", "startRefreshWeb", "startRefreshAllWeb",
 		"startSyncAllMissing", "startMergeLibrary", "startOneClick", "importJSON", "importOfficial", "deleteChat",
 		"refreshWeb", "refreshAllWeb", "exportChat", "mergeLibrary", "setSettings", "onlineExport",
-		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "startLogin", "logoutTdl", "rcloneUnmount", "editChatOrganization", "skipMediaItems", "restoreSkippedMedia":
+		"startOnlineUpdateBatch", "resumeOnlineUpdateBatch", "retryOnlineUpdateBatch", "startLogin", "logoutTdl", "rcloneUnmount", "editChatOrganization":
 		return true
 	}
 	return false
