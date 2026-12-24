@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Aperture, Archive, ArrowUpRight, ChevronDown, GalleryVerticalEnd, Globe } from "lucide-react";
+import { Aperture, Archive, ArrowUpRight, Check, ChevronDown, GalleryVerticalEnd, Globe } from "lucide-react";
 import type { PageCtx } from "./pages";
 import { call } from "./rpc";
 import "./OfflineViewerButton.css";
@@ -17,12 +17,41 @@ const THEME_ICONS = {
   gallery: Aperture,
 } as const;
 
-type ThemeKey = keyof typeof webThemes;
+export type WebThemeKey = keyof typeof webThemes;
+const LOCAL_THEME_KEY = "tak-local-web-theme";
+
+export function readPreferredWebTheme(): WebThemeKey {
+  try {
+    const raw = localStorage.getItem(LOCAL_THEME_KEY);
+    if (raw === "classic" || raw === "reader" || raw === "gallery") return raw;
+  } catch {
+    // Ignore storage failures.
+  }
+  return "classic";
+}
+
+function savePreferredWebTheme(theme: WebThemeKey) {
+  try {
+    localStorage.setItem(LOCAL_THEME_KEY, theme);
+  } catch {
+    // Ignore storage failures.
+  }
+}
+
+export function openLibraryWeb(slug = "", opts?: { theme?: WebThemeKey; libraryKey?: string }) {
+  const theme = opts?.theme ?? readPreferredWebTheme();
+  return call("openLibrary", {
+    slug: slug || "",
+    theme,
+    ...(opts?.libraryKey ? { libraryKey: opts.libraryKey } : {}),
+  });
+}
 
 export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost" }: {
   ctx: PageCtx; slug?: string; variant?: "ghost" | "primary" | "sm primary";
 }) {
   const [open, setOpen] = useState(false);
+  const [preferred, setPreferred] = useState<WebThemeKey>(() => readPreferredWebTheme());
   const [pos, setPos] = useState<{ left: number; top: number; upward: boolean } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
@@ -31,9 +60,13 @@ export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost
   const disabled = !ctx.boot?.libraryRoot;
   const expanded = open && !disabled;
 
-  const openTheme = useCallback((theme: ThemeKey) => {
+  const openTheme = useCallback((theme: WebThemeKey, persist = false) => {
     setOpen(false);
-    void call("openLibrary", { slug: theme === "classic" ? slug || "" : "", theme })
+    if (persist) {
+      savePreferredWebTheme(theme);
+      setPreferred(theme);
+    }
+    void openLibraryWeb(slug || "", { theme })
       .catch((err: Error) => ctx.toast(err.message, true));
   }, [ctx, slug]);
 
@@ -98,8 +131,8 @@ export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost
         type="button"
         className={"btn offline-viewer-main " + variant}
         disabled={disabled}
-        onClick={() => openTheme("classic")}
-        data-tip="用经典版打开本地档案库网页"
+        onClick={() => openTheme(preferred)}
+        data-tip={`用${webThemes[preferred].name}打开本地档案库网页${slug ? "（定位到当前聊天）" : ""}`}
       >
         <Globe size={14} />打开档案库网页
       </button>
@@ -112,7 +145,7 @@ export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-controls={expanded ? menuId : undefined}
-        data-tip="切换网页版本（经典版 / 映序 / 拾光）"
+        data-tip="切换默认网页版本（经典版 / 映序 / 拾光）"
         onClick={() => setOpen((v) => !v)}
       >
         <ChevronDown size={14} className="offline-viewer-chevron" />
@@ -128,25 +161,29 @@ export function OfflineViewerButton({ ctx, slug = ctx.selected, variant = "ghost
         >
           <div className="offline-viewer-menu-head">
             <strong>选择本地网页版本</strong>
-            <span>无需启动部署</span>
+            <span>记住为默认</span>
           </div>
-          {(Object.entries(webThemes) as Array<[ThemeKey, typeof webThemes[ThemeKey]]>).map(([key, entry]) => {
+          {(Object.entries(webThemes) as Array<[WebThemeKey, typeof webThemes[WebThemeKey]]>).map(([key, entry]) => {
             const Icon = THEME_ICONS[key];
+            const isPreferred = key === preferred;
             return (
               <button
                 key={key}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={isPreferred}
                 data-theme-key={key}
-                className="offline-viewer-option"
-                onClick={() => openTheme(key)}
+                className={`offline-viewer-option${isPreferred ? " is-preferred" : ""}`}
+                onClick={() => openTheme(key, true)}
               >
                 <span className={`offline-viewer-icon is-${key}`}><Icon size={15} /></span>
                 <span className="offline-viewer-copy">
                   <b>{entry.name}</b>
                   <small>{entry.description}</small>
                 </span>
-                <ArrowUpRight size={14} className="offline-viewer-arrow" />
+                {isPreferred
+                  ? <Check size={14} className="offline-viewer-check" />
+                  : <ArrowUpRight size={14} className="offline-viewer-arrow" />}
               </button>
             );
           })}

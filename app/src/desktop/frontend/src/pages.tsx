@@ -80,7 +80,7 @@ import { pinyin } from "pinyin-pro";
 import { call } from "./rpc";
 import { chatDisplayName } from "./chatDisplay";
 import { Select } from "./Select";
-import { OfflineViewerButton } from "./OfflineViewerButton";
+import { OfflineViewerButton, openLibraryWeb } from "./OfflineViewerButton";
 import { applyRangeSelect } from "./selection";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RemoteConnections, type SavedRemoteConnection } from "./RemoteConnections";
@@ -849,7 +849,7 @@ function SelectedChat({ ctx }: { ctx: PageCtx }) {
             <button className="btn sm ghost" onClick={() => call("revealChat", { slug: current.slug })}>
               <FolderOpen size={12} /> 打开目录
             </button>
-            <button className="btn sm ghost" onClick={() => call("openLibrary", { slug: current.slug })}>
+            <button className="btn sm ghost" onClick={() => openLibraryWeb(current.slug).catch((err: Error) => toast(err.message, true))}>
               <Globe size={12} /> 打开档案库网页
             </button>
             <button className="btn sm ghost" onClick={exportChat}>
@@ -4505,7 +4505,7 @@ export function Library({ ctx, remoteRequest = 0, onRemoteHandled, onRemoteClose
                         {
                           label: "打开档案库网页",
                           icon: <Globe size={14} />,
-                          onSelect: () => call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true)),
+                          onSelect: () => openLibraryWeb(c.slug).catch((err: Error) => toast(err.message, true)),
                         },
                         {
                           label: "在资源管理器中打开目录",

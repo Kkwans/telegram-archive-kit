@@ -1408,7 +1408,7 @@ func (a *App) actionOpenLibrary(slug string) {
 func localFileURL(path, chatSlug string) string {
 	target := archive.PathToFileURL(path)
 	if chatSlug != "" {
-		target += "#" + (&url.URL{Fragment: "chat=" + chatSlug}).EscapedFragment()
+		target += "#chat=" + strings.ReplaceAll(url.QueryEscape(chatSlug), "+", "%20")
 	}
 	return target
 }

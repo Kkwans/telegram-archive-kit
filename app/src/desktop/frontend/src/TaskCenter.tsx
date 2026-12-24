@@ -41,6 +41,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { call } from "./rpc";
+import { openLibraryWeb } from "./OfflineViewerButton";
 import { Select } from "./Select";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PendingMediaDialog } from "./PendingMediaDialog";
@@ -1323,7 +1324,7 @@ export function TaskDetailView({ task, taskIds, sameLibrary, onBack, onOpenTask,
           {sameLibrary && !batchTask && chatSlug && (
             <button
               className="btn ghost"
-              onClick={() => call("openLibrary", { slug: chatSlug, libraryKey: task.libraryKey }).catch((e: Error) => toast(e.message, true))}
+              onClick={() => openLibraryWeb(chatSlug, { libraryKey: task.libraryKey }).catch((e: Error) => toast(e.message, true))}
             >
               <Globe size={13} /> 打开档案库网页
             </button>
@@ -2027,7 +2028,7 @@ export function TasksPage({
   });
   const modalOpenWeb = () => {
     if (!modalChatSlug || modalChatSlug.startsWith("online:")) return;
-    void call("openLibrary", { slug: modalChatSlug, theme: "classic" }).catch((e: Error) => toast(e.message, true));
+    void openLibraryWeb(modalChatSlug, { libraryKey: modalTask?.libraryKey }).catch((e: Error) => toast(e.message, true));
   };
   const modalHeading = modalTask ? (modalChat || taskTitle(modalTask)) : "";
   const modalCards = modalTask ? taskInfoCards(modalTask) : [];

@@ -311,16 +311,17 @@
 @media(hover:none),(pointer:coarse){
  html,body,.shell,.sidebar,.topbar,button,a,input,select,[role="button"],.brand-logo,.mobile-menu,.merge-picker,.iconbtn,.chat,.home-card{ -webkit-tap-highlight-color:transparent!important; }
  button,a,[role="button"],.brand-logo,.merge-picker{touch-action:manipulation}
+}
 
 /* Edition switcher for Classic web viewer (reads window.__TAK_THEMES__) */
 .theme-switch-slot[hidden]{display:none!important}
 .theme-switch-slot{flex:0 0 auto;display:flex;align-items:center}
 .theme-switch-control{position:relative;display:flex;align-items:center}
-.theme-switch-picker{height:38px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;border-radius:12px;border:1px solid rgba(102,126,234,.22);background:rgba(255,255,255,.72);color:#465694;font:inherit;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,box-shadow .15s ease}
-.theme-switch-picker:hover{background:rgba(239,243,255,.92);border-color:rgba(102,126,234,.36)}
-.theme-switch-picker:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(102,126,234,.32)}
-.theme-switch-picker>svg{width:15px;height:15px;flex:0 0 15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.theme-switch-picker>.tak-chevron{width:14px;height:14px;flex:0 0 14px;opacity:.75;transition:transform .16s ease}
+.theme-switch-picker{height:38px;display:inline-flex;align-items:center;gap:6px;padding:0 11px;border-radius:11px;border:1px solid rgba(102,126,234,.18);background:rgba(255,255,255,.66);color:#5262a0;font:inherit;font-size:12px;font-weight:650;line-height:1;white-space:nowrap;cursor:pointer;transition:background .15s ease,border-color .15s ease,box-shadow .15s ease}
+.theme-switch-picker:hover{background:rgba(255,255,255,.92);border-color:rgba(102,126,234,.32);box-shadow:0 0 0 3px rgba(102,126,234,.08)}
+.theme-switch-picker:focus-visible{outline:none;box-shadow:0 0 0 2px rgba(102,126,234,.36)}
+.theme-switch-picker>svg{width:15px;height:15px;flex:0 0 15px;display:block;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.theme-switch-picker>.tak-chevron{width:14px;height:14px;flex:0 0 14px;opacity:.72;transition:transform .16s ease}
 .theme-switch-picker[aria-expanded=true]>.tak-chevron{transform:rotate(180deg)}
 .theme-switch-options{position:absolute;right:0;top:calc(100% + 9px);z-index:30;width:236px}
 .theme-switch-options[hidden]{display:none!important}
@@ -345,7 +346,6 @@
 .theme-switch-options a:hover,.theme-switch-options a:focus-visible{outline:none;background:rgba(102,126,234,.12);color:#3a4fb3}
 .theme-switch-options button.is-current{background:rgba(102,126,234,.12);color:#3e53b5;cursor:default}
 @media(max-width:640px){.theme-switch-picker>span{display:none}.theme-switch-picker{width:34px;height:34px;padding:0;justify-content:center}}
-}
 
 
 /* RC-7: restore the two-line desktop card and full-width content grid.

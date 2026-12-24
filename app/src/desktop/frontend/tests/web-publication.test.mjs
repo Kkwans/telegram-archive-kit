@@ -97,7 +97,7 @@ test("local edition choices work without publishing or changing the network draf
     const option = document.querySelector(`.offline-viewer-menu button[data-theme-key="${name}"]`);
     assert.ok(option, `missing theme option: ${name}`);
     await click(option);
-    assert.deepEqual(requests.at(-1), { method: "openLibrary", params: { slug: "", theme: name } });
+    assert.deepEqual(requests.at(-1), { method: "openLibrary", params: { slug: chat.slug, theme: name } });
   }
   assert.equal(requests.some(r => ["webPublishStart", "webPublishSave"].includes(r.method)), false);
   assert.equal(document.querySelector(".publish-footer"), null);

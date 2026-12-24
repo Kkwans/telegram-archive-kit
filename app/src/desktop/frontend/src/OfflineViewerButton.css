@@ -109,6 +109,15 @@ html[data-theme="dark"] .offline-viewer-menu {
   background: var(--accent-soft);
 }
 
+.offline-viewer-option.is-preferred {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.offline-viewer-check {
+  flex: none;
+  color: var(--accent);
+}
+
 .offline-viewer-icon {
   width: 30px;
   height: 30px;

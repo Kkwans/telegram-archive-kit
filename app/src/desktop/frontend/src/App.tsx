@@ -1,4 +1,5 @@
 import { AppTooltip } from "./AppTooltip";
+import { openLibraryWeb } from "./OfflineViewerButton";
 import { ContextMenuHost, openContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { Activity, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
@@ -785,7 +786,7 @@ export default function App() {
         label: "打开当前聊天的档案库网页",
         hint: "浏览器",
         section: "操作",
-        run: () => call("openLibrary", { slug: selected }).catch((e: Error) => toast(e.message, true)),
+        run: () => openLibraryWeb(selected).catch((e: Error) => toast(e.message, true)),
       });
       actions.push({
         id: "act-dir",
@@ -1079,7 +1080,7 @@ export default function App() {
               label: "打开档案库网页",
               icon: <Globe size={14} />,
               onSelect: () => {
-                call("openLibrary", { slug: c.slug }).catch((err: Error) => toast(err.message, true));
+                openLibraryWeb(c.slug).catch((err: Error) => toast(err.message, true));
               },
             },
             {
