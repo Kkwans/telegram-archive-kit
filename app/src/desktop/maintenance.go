@@ -32,15 +32,35 @@ func desktopCacheBaseDir() string {
 	return filepath.Join(base, "TelegramArchiveKit")
 }
 
-func (b *Bridge) maintenancePaths() (logsDir, desktopLogPath, configDir, tempCacheDir, partCacheDir string) {
+func (b *Bridge) maintenancePaths() (logsDir, desktopLogPath, configDir string, tempCacheDirs []string, partCacheDir string) {
 	if b.facade != nil {
 		logsDir = b.facade.LogsDir()
 		configDir = b.facade.ConfigDir()
 	}
+	seen := make(map[string]bool)
+	addTemp := func(dir string) {
+		if strings.TrimSpace(dir) == "" {
+			return
+		}
+		key := strings.ToLower(filepath.Clean(dir))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		tempCacheDirs = append(tempCacheDirs, filepath.Clean(dir))
+	}
+	// Include both current Local cache paths and legacy Roaming paths so
+	// existing playback-cache and remote-cache directories are always visible
+	// and cleanable.
 	if cacheBase := desktopCacheBaseDir(); cacheBase != "" {
 		desktopLogPath = filepath.Join(cacheBase, "desktop.log")
-		tempCacheDir = filepath.Join(cacheBase, "remote-cache")
+		addTemp(filepath.Join(cacheBase, "remote-cache"))
+		addTemp(filepath.Join(cacheBase, "playback-cache"))
 		partCacheDir = filepath.Join(cacheBase, "dl-cache")
+	}
+	if configDir != "" {
+		addTemp(filepath.Join(configDir, "remote-cache"))
+		addTemp(filepath.Join(configDir, "playback-cache"))
 	}
 	return
 }
@@ -70,7 +90,7 @@ func measureDirFiles(root string, filter func(path string, info fs.FileInfo) boo
 }
 
 func (b *Bridge) maintenanceStats() MaintenanceStatsDTO {
-	logsDir, desktopLogPath, configDir, tempCacheDir, partCacheDir := b.maintenancePaths()
+	logsDir, desktopLogPath, configDir, tempCacheDirs, partCacheDir := b.maintenancePaths()
 	var out MaintenanceStatsDTO
 
 	lb, lc := measureDirFiles(logsDir, func(path string, _ fs.FileInfo) bool {
@@ -103,7 +123,11 @@ func (b *Bridge) maintenanceStats() MaintenanceStatsDTO {
 		}
 	}
 
-	out.TempCacheBytes, out.TempCacheCount = measureDirFiles(tempCacheDir, nil)
+	for _, dir := range tempCacheDirs {
+		tb, tc := measureDirFiles(dir, nil)
+		out.TempCacheBytes += tb
+		out.TempCacheCount += tc
+	}
 	out.PartCacheBytes, out.PartCacheCount = measureDirFiles(partCacheDir, nil)
 	return out
 }
@@ -194,7 +218,7 @@ func truncateDesktopLog(path string, keepTailBytes int64) int64 {
 }
 
 func (b *Bridge) cleanMaintenance(target string, olderThanHours int) MaintenanceCleanResultDTO {
-	logsDir, desktopLogPath, configDir, tempCacheDir, partCacheDir := b.maintenancePaths()
+	logsDir, desktopLogPath, configDir, tempCacheDirs, partCacheDir := b.maintenancePaths()
 	var cutoff time.Time
 	if olderThanHours > 0 {
 		cutoff = time.Now().Add(-time.Duration(olderThanHours) * time.Hour)
@@ -250,13 +274,19 @@ func (b *Bridge) cleanMaintenance(target string, olderThanHours int) Maintenance
 		}
 	}
 
+	cleanTempCaches := func() {
+		for _, dir := range tempCacheDirs {
+			r, f := cleanFilesInDir(dir, cutoff, 0, nil)
+			removed += r
+			freed += f
+		}
+	}
+
 	switch strings.TrimSpace(strings.ToLower(target)) {
 	case "logs":
 		cleanLogs()
 	case "temp-cache":
-		r, f := cleanFilesInDir(tempCacheDir, cutoff, 0, nil)
-		removed += r
-		freed += f
+		cleanTempCaches()
 	case "part-cache":
 		protect := time.Duration(0)
 		if b.facade != nil && b.facade.Running() {
@@ -267,9 +297,7 @@ func (b *Bridge) cleanMaintenance(target string, olderThanHours int) Maintenance
 		freed += f
 	case "all":
 		cleanLogs()
-		r, f := cleanFilesInDir(tempCacheDir, cutoff, 0, nil)
-		removed += r
-		freed += f
+		cleanTempCaches()
 	}
 
 	return MaintenanceCleanResultDTO{

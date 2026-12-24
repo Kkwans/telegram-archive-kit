@@ -6174,9 +6174,9 @@ export function SettingsPage({ ctx }: { ctx: PageCtx }) {
                     </button>
                   </SettingsRow>
                   <SettingsRow
-                    label="临时浏览与缩略图缓存"
+                    label="临时浏览与播放缓存"
                     meta={maintStats ? `${bytes(maintStats.tempCacheBytes)} · ${maintStats.tempCacheCount} 个文件` : "正在统计…"}
-                    tip="远程库浏览时产生的本地临时缓存，清理后仅在下次查看时按需重新读取。"
+                    tip="远程库浏览 cache 与桌面端视频 faststart 播放缓存（含旧 Roaming 目录遗留），清理后按需重新生成。"
                   >
                     <button
                       className="btn sm ghost"

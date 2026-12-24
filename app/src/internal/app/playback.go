@@ -47,10 +47,16 @@ func (f *Facade) PlayableMediaPath(ctx context.Context, root, slug, rel string, 
 		return abs, nil
 	}
 	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%d|%d", abs, st.Size(), st.ModTime().UnixNano())))
-	cacheDir := filepath.Join(f.a.ConfigDir, "playback-cache")
-	dst := filepath.Join(cacheDir, hex.EncodeToString(sum[:])+ext)
+	cacheDir := playbackCacheDir(f.a.ConfigDir)
+	name := hex.EncodeToString(sum[:]) + ext
+	dst := filepath.Join(cacheDir, name)
 	if fileExists(dst) {
 		return dst, nil
+	}
+	if legacyDir := filepath.Join(f.a.ConfigDir, "playback-cache"); legacyDir != cacheDir {
+		if legacyDst := filepath.Join(legacyDir, name); fileExists(legacyDst) {
+			return legacyDst, nil
+		}
 	}
 	if hasFaststart(abs) {
 		return abs, nil
@@ -158,6 +164,16 @@ func hasFaststart(path string) bool {
 		pos += boxLen
 	}
 	return false
+}
+
+func playbackCacheDir(configDir string) string {
+	// Keep test and explicit TAK_CONFIG_DIR overrides self-contained.
+	if strings.TrimSpace(os.Getenv("TAK_CONFIG_DIR")) == "" {
+		if base, err := os.UserCacheDir(); err == nil && base != "" {
+			return filepath.Join(base, "TelegramArchiveKit", "playback-cache")
+		}
+	}
+	return filepath.Join(configDir, "playback-cache")
 }
 
 func prunePlaybackCache(dir string, limit int64) {

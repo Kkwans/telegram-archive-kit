@@ -232,7 +232,38 @@ func writeOrganizationJSON(root string, value any) error {
 	if !bytes.Equal(written, data) {
 		return errors.New("远程档案库未完整保存聊天整理数据，原设置已保留")
 	}
-	return os.Rename(temp, path)
+	if err := os.Rename(temp, path); err != nil {
+		return err
+	}
+	pruneOrganizationSnapshots(dir, 20)
+	return nil
+}
+
+// pruneOrganizationSnapshots keeps the newest valid snapshots so remote
+// libraries stay tidy while preserving rollback history.
+func pruneOrganizationSnapshots(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	var valid []string
+	for i := len(entries) - 1; i >= 0; i-- {
+		entry := entries[i]
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "snapshot-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		full := filepath.Join(dir, entry.Name())
+		var candidate chatGroupFile
+		if ok, err := readOrganizationJSON(full, &candidate); err == nil && ok && validateChatOrganization(&candidate) == nil {
+			valid = append(valid, full)
+		}
+	}
+	for i := keep; i < len(valid); i++ {
+		_ = os.Remove(valid[i])
+	}
 }
 
 func organizationName(value string, allowEmpty bool, limit int) (string, error) {
